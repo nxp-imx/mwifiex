@@ -3503,8 +3503,15 @@ int woal_cfg80211_mgmt_tx(struct wiphy *wiphy,
 			  bool dont_wait_for_ack,
 #endif
 #endif
+#if KERNEL_VERSION(7, 2, 0) <= CFG80211_VERSION_CODE
+			  u64 cookie)
+{
+	u64 *cookie_ptr = &cookie;
+#else
 			  u64 *cookie)
 {
+	u64 *cookie_ptr = cookie;
+#endif
 #if KERNEL_VERSION(3, 6, 0) <= CFG80211_VERSION_CODE
 	struct net_device *dev = wdev->netdev;
 #endif
@@ -3731,14 +3738,14 @@ int woal_cfg80211_mgmt_tx(struct wiphy *wiphy,
 	}
 #endif
 
-#if KERNEL_VERSION(3, 8, 0) > LINUX_VERSION_CODE
-	*cookie = random32() | 1;
+#if KERNEL_VERSION(7, 2, 0) <= CFG80211_VERSION_CODE
+	/* cfg80211 pre-assigns the cookie since v7.2; do not overwrite it. */
+#elif KERNEL_VERSION(3, 8, 0) > LINUX_VERSION_CODE
+	*cookie_ptr = random32() | 1;
+#elif KERNEL_VERSION(6, 1, 0) > LINUX_VERSION_CODE
+	*cookie_ptr = prandom_u32() | 1;
 #else
-#if KERNEL_VERSION(6, 1, 0) > LINUX_VERSION_CODE
-	*cookie = prandom_u32() | 1;
-#else
-	*cookie = get_random_u32() | 1;
-#endif
+	*cookie_ptr = get_random_u32() | 1;
 #endif
 
 #if CFG80211_VERSION_CODE >= KERNEL_VERSION(5, 3, 0)
@@ -3753,13 +3760,13 @@ int woal_cfg80211_mgmt_tx(struct wiphy *wiphy,
 					sizeof(moal_802_11_action_header))) {
 			PRINTM(MINFO,
 			       "NAN: set tx duration expired for cookie=%llx\n",
-			       *cookie);
+			       *cookie_ptr);
 			send_tx_expired = true;
 		}
 	}
 #endif
 
-	ret = woal_mgmt_tx(priv, buf, len, chan, *cookie, wait,
+	ret = woal_mgmt_tx(priv, buf, len, chan, *cookie_ptr, wait,
 			   send_tx_expired);
 
 done:

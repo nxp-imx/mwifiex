@@ -274,7 +274,11 @@ woal_cfg80211_remain_on_channel(struct wiphy *wiphy,
 #if CFG80211_VERSION_CODE < KERNEL_VERSION(3, 8, 0)
 				enum nl80211_channel_type channel_type,
 #endif
+#if CFG80211_VERSION_CODE >= KERNEL_VERSION(7, 2, 0)
+				unsigned int duration, u64 cookie
+#else
 				unsigned int duration, u64 *cookie
+#endif
 #if (defined(ANDROID_SDK_VERSION) && (ANDROID_SDK_VERSION >= 36) &&            \
      (CFG80211_VERSION_CODE >= KERNEL_VERSION(6, 18, 21))) ||                  \
 	(CFG80211_VERSION_CODE >= KERNEL_VERSION(7, 1, 0))
@@ -7938,7 +7942,11 @@ woal_cfg80211_remain_on_channel(struct wiphy *wiphy, struct wireless_dev *wdev,
 #if CFG80211_VERSION_CODE < KERNEL_VERSION(3, 8, 0)
 				enum nl80211_channel_type channel_type,
 #endif
+#if CFG80211_VERSION_CODE >= KERNEL_VERSION(7, 2, 0)
+				unsigned int duration, u64 cookie
+#else
 				unsigned int duration, u64 *cookie
+#endif
 #if (defined(ANDROID_SDK_VERSION) && (ANDROID_SDK_VERSION >= 36) &&            \
      (CFG80211_VERSION_CODE >= KERNEL_VERSION(6, 18, 21))) ||                  \
 	(CFG80211_VERSION_CODE >= KERNEL_VERSION(7, 1, 0))
@@ -7979,10 +7987,15 @@ woal_cfg80211_remain_on_channel(struct wiphy *wiphy, struct net_device *dev,
 	int ret = 0;
 	t_u8 status = 1;
 	moal_private *remain_priv = NULL;
+#if CFG80211_VERSION_CODE >= KERNEL_VERSION(7, 2, 0)
+	u64 *cookie_ptr = &cookie;
+#else
+	u64 *cookie_ptr = cookie;
+#endif
 
 	ENTER();
 
-	if (!chan || !cookie) {
+	if (!chan || !cookie_ptr) {
 		PRINTM(MERROR, "Invalid parameter for remain on channel\n");
 		ret = -EFAULT;
 		goto done;
@@ -8036,18 +8049,18 @@ woal_cfg80211_remain_on_channel(struct wiphy *wiphy, struct net_device *dev,
 
 	/* remain on channel operation success */
 	/* we need update the value cookie */
-#if LINUX_VERSION_CODE < KERNEL_VERSION(3, 8, 0)
-	*cookie = (u64)random32() | 1;
+#if CFG80211_VERSION_CODE >= KERNEL_VERSION(7, 2, 0)
+	/* cfg80211 pre-assigns the cookie since v7.2; do not overwrite it. */
+#elif LINUX_VERSION_CODE < KERNEL_VERSION(3, 8, 0)
+	*cookie_ptr = (u64)random32() | 1;
+#elif LINUX_VERSION_CODE < KERNEL_VERSION(6, 1, 0)
+	*cookie_ptr = (u64)prandom_u32() | 1;
 #else
-#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 1, 0)
-	*cookie = (u64)prandom_u32() | 1;
-#else
-	*cookie = (u64)get_random_u32() | 1;
-#endif
+	*cookie_ptr = (u64)get_random_u32() | 1;
 #endif
 	priv->phandle->remain_on_channel = MTRUE;
 	priv->phandle->remain_bss_index = priv->bss_index;
-	priv->phandle->cookie = *cookie;
+	priv->phandle->cookie = *cookie_ptr;
 #if CFG80211_VERSION_CODE < KERNEL_VERSION(3, 8, 0)
 	priv->phandle->channel_type = channel_type;
 #endif
@@ -8068,7 +8081,7 @@ woal_cfg80211_remain_on_channel(struct wiphy *wiphy, struct net_device *dev,
 #else
 		priv->wdev,
 #endif
-		*cookie, chan,
+		*cookie_ptr, chan,
 #if CFG80211_VERSION_CODE < KERNEL_VERSION(3, 8, 0)
 		channel_type,
 #endif
@@ -11561,7 +11574,11 @@ done:
  */
 static int woal_cfg80211_probe_client(struct wiphy *wiphy,
 				      struct net_device *dev, const u8 *peer,
+#if CFG80211_VERSION_CODE >= KERNEL_VERSION(7, 2, 0)
+				      u64 cookie)
+#else
 				      u64 *cookie)
+#endif
 {
 	return -1;
 }
