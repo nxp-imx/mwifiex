@@ -859,8 +859,25 @@ static int woal_pcie_suspend(struct pci_dev *pdev, pm_message_t state)
 	pci_enable_wake(pdev, pci_choose_state(pdev, state), 1);
 	pci_save_state(pdev);
 	ref_handle = (moal_handle *)handle->pref_mac;
-	if (ref_handle && ref_handle->is_suspended)
+	if (ref_handle && ref_handle->is_suspended) {
+		/*
+		 * Both MACs (PCI functions) of a dual-MAC device share the same
+		 * physical device/power domain. Only the last function to
+		 * suspend may lower the power state. The peer function that
+		 * suspended earlier skipped pci_set_power_state() (its ref was
+		 * not yet suspended), so it is still in D0. Power down BOTH
+		 * pci_devs here, otherwise the peer stays in D0 and blocks the
+		 * host bridge from entering D3cold.
+		 */
+		pcie_service_card *ref_card =
+			(pcie_service_card *)ref_handle->card;
+
+		if (ref_card && ref_card->dev)
+			pci_set_power_state(ref_card->dev,
+					    pci_choose_state(ref_card->dev,
+							     state));
 		pci_set_power_state(pdev, pci_choose_state(pdev, state));
+	}
 done:
 	PRINTM(MCMND, "<--- Leave woal_pcie_suspend --->\n");
 	LEAVE();
