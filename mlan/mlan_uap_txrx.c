@@ -73,7 +73,15 @@ static mlan_status wlan_upload_uap_rx_packet(pmlan_adapter pmadapter,
 		       "pmbuf->data_len is smaller than prx_pd->rx_pkt_offset\n");
 		pmbuf->status_code = MLAN_ERROR_PKT_INVALID;
 	}
-	pmbuf->data_offset += prx_pd->rx_pkt_offset;
+
+	if (!wlan_secure_add(&pmbuf->data_offset, prx_pd->rx_pkt_offset,
+			     &pmbuf->data_offset, TYPE_UINT32)) {
+		PRINTM(MERROR, "uAP Rx Error: data_offset overflow detected\n");
+		pmbuf->status_code = MLAN_ERROR_PKT_INVALID;
+		ret = MLAN_STATUS_FAILURE;
+		pmadapter->ops.data_complete(pmadapter, pmbuf, ret);
+		goto done;
+	}
 	pmbuf->pparent = MNULL;
 
 	DBG_HEXDUMP(MDAT_D, "uAP RxPD", (t_u8 *)prx_pd,
@@ -89,8 +97,8 @@ static mlan_status wlan_upload_uap_rx_packet(pmlan_adapter pmadapter,
 	PRINTM(MDATA, "%lu.%06lu : Data => kernel seq_num=%d tid=%d\n",
 	       pmbuf->out_ts_sec, pmbuf->out_ts_usec, prx_pd->seq_num,
 	       prx_pd->priority);
-	ret = pmadapter->callbacks.moal_recv_packet(pmadapter->pmoal_handle,
-						    pmbuf);
+	ret = pmadapter->callbacks.moal_recv_packet(
+		pmadapter->pmoal_handle, pmbuf, pmadapter->rx_buf_size);
 	if (ret == MLAN_STATUS_FAILURE) {
 		PRINTM(MERROR,
 		       "uAP Rx Error: moal_recv_packet returned error\n");
@@ -105,6 +113,7 @@ static mlan_status wlan_upload_uap_rx_packet(pmlan_adapter pmadapter,
 							pmadapter->rx_data_ep,
 							ret);
 #endif
+done:
 	LEAVE();
 
 	return ret;
@@ -119,17 +128,19 @@ static mlan_status wlan_upload_uap_rx_packet(pmlan_adapter pmadapter,
  *
  *  @param priv	   A pointer to mlan_private structure
  *  @param pmbuf   A pointer to the mlan_buffer for process
+ *  @param pra_list A pointer to raListTbl
  *
  *  @return        headptr or MNULL
  */
-t_void *wlan_ops_uap_process_txpd(t_void *priv, pmlan_buffer pmbuf)
+t_void *wlan_ops_uap_process_txpd(t_void *priv, pmlan_buffer pmbuf,
+				  t_void *pra_list)
 {
 	pmlan_private pmpriv = (pmlan_private)priv;
 	TxPD *plocal_tx_pd;
 	t_u8 *head_ptr = MNULL;
 	t_u32 pkt_type;
 	t_u32 tx_control;
-	t_u8 radio_idx = 0;
+	t_u8 radio_idx = DEFAULT_RADIO_IDX;
 	t_u8 dst_mac[MLAN_MAC_ADDR_LENGTH];
 	tx_ctrl *ctrl;
 
@@ -226,8 +237,8 @@ t_void *wlan_ops_uap_process_txpd(t_void *priv, pmlan_buffer pmbuf)
 				   sizeof(dst_mac), sizeof(dst_mac));
 			plocal_tx_pd->tx_control |=
 				(wlan_ieee_rateid_to_mrvl_rateid(
-					 pmpriv, pmbuf->u.tx_info.data_rate,
-					 dst_mac)
+					 pmpriv, pmbuf->link_idx,
+					 pmbuf->u.tx_info.data_rate, dst_mac)
 				 << 16);
 			plocal_tx_pd->tx_control |= TXPD_TXRATE_ENABLE;
 		}
@@ -370,10 +381,13 @@ mlan_status wlan_ops_uap_process_rx_packet(t_void *adapter, pmlan_buffer pmbuf)
 	       pmbuf->data_len, prx_pd->rx_pkt_offset,
 	       pmbuf->data_len - prx_pd->rx_pkt_offset);
 
-	if ((prx_pd->rx_pkt_offset + prx_pd->rx_pkt_length) !=
-	    (t_u16)pmbuf->data_len) {
+	if (((t_u32)prx_pd->rx_pkt_offset + (t_u32)prx_pd->rx_pkt_length) !=
+		    (t_u32)pmbuf->data_len ||
+	    prx_pd->rx_pkt_offset < Rx_PD_SIZEOF(pmadapter) ||
+	    ((t_u32)prx_pd->rx_pkt_offset + sizeof(RxPacketHdr_t)) >
+		    (t_u32)pmbuf->data_len) {
 		PRINTM(MERROR,
-		       "Wrong rx packet: len=%d,rx_pkt_offset=%d, rx_pkt_length=%d\n",
+		       "Wrong rx packet: len=%d, rx_pkt_offset=%d, rx_pkt_length=%d\n",
 		       pmbuf->data_len, prx_pd->rx_pkt_offset,
 		       prx_pd->rx_pkt_length);
 		pmbuf->status_code = MLAN_ERROR_PKT_SIZE_INVALID;
@@ -381,6 +395,7 @@ mlan_status wlan_ops_uap_process_rx_packet(t_void *adapter, pmlan_buffer pmbuf)
 		pmadapter->ops.data_complete(pmadapter, pmbuf, ret);
 		goto done;
 	}
+
 	pmbuf->data_len = prx_pd->rx_pkt_offset + prx_pd->rx_pkt_length;
 
 	if (pmadapter->priv[pmbuf->bss_index]->mgmt_frame_passthru_mask &&
@@ -598,6 +613,7 @@ mlan_status wlan_uap_recv_packet(mlan_private *priv, pmlan_buffer pmbuf)
 	mlan_status ret = MLAN_STATUS_SUCCESS;
 	RxPacketHdr_t *prx_pkt;
 	pmlan_buffer newbuf = MNULL;
+	t_u8 link_idx = pmbuf->link_idx;
 
 	ENTER();
 
@@ -610,12 +626,18 @@ mlan_status wlan_uap_recv_packet(mlan_private *priv, pmlan_buffer pmbuf)
 	       MAC2STR(prx_pkt->eth803_hdr.dest_addr));
 
 	/* don't do packet forwarding in disconnected state */
-	if (priv->media_connected == MFALSE)
+	if (priv->links[link_idx].media_connected == MFALSE)
 		goto upload;
 
 	if (prx_pkt->eth803_hdr.dest_addr[0] & 0x01) {
 		if (!(priv->pkt_fwd & PKT_FWD_INTRA_BCAST)) {
 			/* Multicast pkt */
+			if (pmbuf->data_len > MLAN_TX_DATA_BUF_SIZE_2K) {
+				PRINTM(MERROR,
+				       "UAP bridge mcast pkt too large: data_len=%d\n",
+				       pmbuf->data_len);
+				goto upload;
+			}
 			newbuf =
 				wlan_alloc_mlan_buffer(pmadapter,
 						       MLAN_TX_DATA_BUF_SIZE_2K,
@@ -644,7 +666,9 @@ mlan_status wlan_uap_recv_packet(mlan_private *priv, pmlan_buffer pmbuf)
 					   pmbuf->pbuf + pmbuf->data_offset,
 					   pmbuf->data_len,
 					   MLAN_TX_DATA_BUF_SIZE_2K);
-				newbuf->data_len = pmbuf->data_len;
+				newbuf->data_len =
+					MIN(pmbuf->data_len,
+					    MLAN_TX_DATA_BUF_SIZE_2K);
 				wlan_wmm_add_buf_txqueue(pmadapter, newbuf);
 				if (util_scalar_read(
 					    pmadapter->pmoal_handle,
@@ -655,7 +679,8 @@ mlan_status wlan_uap_recv_packet(mlan_private *priv, pmlan_buffer pmbuf)
 				    RX_HIGH_THRESHOLD)
 					wlan_drop_tx_pkts(priv);
 				wlan_recv_event(
-					priv, MLAN_EVENT_ID_DRV_DEFER_HANDLING,
+					priv, link_idx,
+					MLAN_EVENT_ID_DRV_DEFER_HANDLING,
 					MNULL);
 			}
 		}
@@ -664,6 +689,12 @@ mlan_status wlan_uap_recv_packet(mlan_private *priv, pmlan_buffer pmbuf)
 		    (wlan_get_station_entry(priv,
 					    prx_pkt->eth803_hdr.dest_addr))) {
 			/* Intra BSS packet */
+			if (pmbuf->data_len > MLAN_TX_DATA_BUF_SIZE_2K) {
+				PRINTM(MERROR,
+				       "UAP bridge intra-BSS pkt too large: data_len=%d\n",
+				       pmbuf->data_len);
+				goto upload;
+			}
 			newbuf =
 				wlan_alloc_mlan_buffer(pmadapter,
 						       MLAN_TX_DATA_BUF_SIZE_2K,
@@ -691,7 +722,9 @@ mlan_status wlan_uap_recv_packet(mlan_private *priv, pmlan_buffer pmbuf)
 					   pmbuf->pbuf + pmbuf->data_offset,
 					   pmbuf->data_len,
 					   MLAN_TX_DATA_BUF_SIZE_2K);
-				newbuf->data_len = pmbuf->data_len;
+				newbuf->data_len =
+					MIN(pmbuf->data_len,
+					    MLAN_TX_DATA_BUF_SIZE_2K);
 				wlan_wmm_add_buf_txqueue(pmadapter, newbuf);
 				if (util_scalar_read(
 					    pmadapter->pmoal_handle,
@@ -702,7 +735,8 @@ mlan_status wlan_uap_recv_packet(mlan_private *priv, pmlan_buffer pmbuf)
 				    RX_HIGH_THRESHOLD)
 					wlan_drop_tx_pkts(priv);
 				wlan_recv_event(
-					priv, MLAN_EVENT_ID_DRV_DEFER_HANDLING,
+					priv, link_idx,
+					MLAN_EVENT_ID_DRV_DEFER_HANDLING,
 					MNULL);
 			}
 			goto done;
@@ -710,8 +744,8 @@ mlan_status wlan_uap_recv_packet(mlan_private *priv, pmlan_buffer pmbuf)
 	}
 upload:
 	/** send packet to moal */
-	ret = pmadapter->callbacks.moal_recv_packet(pmadapter->pmoal_handle,
-						    pmbuf);
+	ret = pmadapter->callbacks.moal_recv_packet(
+		pmadapter->pmoal_handle, pmbuf, pmadapter->rx_buf_size);
 done:
 	LEAVE();
 	return ret;
@@ -733,6 +767,7 @@ mlan_status wlan_process_uap_rx_packet(mlan_private *priv, pmlan_buffer pmbuf)
 	RxPD *prx_pd;
 	RxPacketHdr_t *prx_pkt;
 	pmlan_buffer newbuf = MNULL;
+	t_u8 link_idx = pmbuf->link_idx;
 
 	ENTER();
 
@@ -752,6 +787,19 @@ mlan_status wlan_process_uap_rx_packet(mlan_private *priv, pmlan_buffer pmbuf)
 	PRINTM(MDATA, "Rx dest " MACSTR "\n",
 	       MAC2STR(prx_pkt->eth803_hdr.dest_addr));
 
+	if (prx_pd->rx_pkt_offset < Rx_PD_SIZEOF(pmadapter) ||
+	    ((t_u32)prx_pd->rx_pkt_offset + sizeof(RxPacketHdr_t)) >
+		    (t_u32)pmbuf->data_len) {
+		PRINTM(MERROR,
+		       "uAP Rx drop: invalid pkt len=%d, rx_pkt_offset=%d, rx_pkt_length=%d\n",
+		       pmbuf->data_len, prx_pd->rx_pkt_offset,
+		       prx_pd->rx_pkt_length);
+		pmbuf->status_code = MLAN_ERROR_PKT_SIZE_INVALID;
+		ret = MLAN_STATUS_FAILURE;
+		pmadapter->ops.data_complete(pmadapter, pmbuf, ret);
+		goto done;
+	}
+
 	if (pmadapter->enable_net_mon) {
 		if (prx_pd->rx_pkt_type == PKT_TYPE_802DOT11) {
 			pmbuf->flags |= MLAN_BUF_FLAG_NET_MONITOR;
@@ -761,7 +809,7 @@ mlan_status wlan_process_uap_rx_packet(mlan_private *priv, pmlan_buffer pmbuf)
 
 	/* don't do packet forwarding in disconnected state */
 	/* don't do packet forwarding when packet > 1514 */
-	if (priv->media_connected == MFALSE)
+	if (priv->links[link_idx].media_connected == MFALSE)
 		goto upload;
 
 	if (prx_pkt->eth803_hdr.dest_addr[0] & 0x01) {
@@ -796,8 +844,9 @@ mlan_status wlan_process_uap_rx_packet(mlan_private *priv, pmlan_buffer pmbuf)
 					   pmbuf->data_len -
 						   prx_pd->rx_pkt_offset,
 					   MLAN_TX_DATA_BUF_SIZE_2K);
-				newbuf->data_len =
-					pmbuf->data_len - prx_pd->rx_pkt_offset;
+				newbuf->data_len = MIN(
+					pmbuf->data_len - prx_pd->rx_pkt_offset,
+					MLAN_TX_DATA_BUF_SIZE_2K);
 				wlan_wmm_add_buf_txqueue(pmadapter, newbuf);
 				if (util_scalar_read(
 					    pmadapter->pmoal_handle,
@@ -808,7 +857,8 @@ mlan_status wlan_process_uap_rx_packet(mlan_private *priv, pmlan_buffer pmbuf)
 				    RX_HIGH_THRESHOLD)
 					wlan_drop_tx_pkts(priv);
 				wlan_recv_event(
-					priv, MLAN_EVENT_ID_DRV_DEFER_HANDLING,
+					priv, link_idx,
+					MLAN_EVENT_ID_DRV_DEFER_HANDLING,
 					MNULL);
 			}
 		}
@@ -860,6 +910,27 @@ mlan_status wlan_process_uap_rx_packet(mlan_private *priv, pmlan_buffer pmbuf)
 							MLAN_BUF_FLAG_BRIDGE_BUF;
 
 						/* copy the data, skip rxpd */
+						if ((pmbuf->data_len -
+						     prx_pd->rx_pkt_offset) >
+						    MLAN_TX_DATA_BUF_SIZE_2K) {
+							PRINTM(MERROR,
+							       "USB intra-BSS: payload %u > 2K\n",
+							       pmbuf->data_len -
+								       prx_pd->rx_pkt_offset);
+							util_scalar_decrement(
+								pmadapter->pmoal_handle,
+								&pmadapter->pending_bridge_pkts,
+								pmadapter
+									->callbacks
+									.moal_spin_lock,
+								pmadapter
+									->callbacks
+									.moal_spin_unlock);
+							wlan_free_mlan_buffer(
+								pmadapter,
+								newbuf);
+							goto upload;
+						}
 						memcpy_ext(
 							pmadapter,
 							(t_u8 *)newbuf->pbuf +
@@ -869,11 +940,11 @@ mlan_status wlan_process_uap_rx_packet(mlan_private *priv, pmlan_buffer pmbuf)
 								prx_pd->rx_pkt_offset,
 							pmbuf->data_len -
 								prx_pd->rx_pkt_offset,
+							MLAN_TX_DATA_BUF_SIZE_2K);
+						newbuf->data_len = MIN(
 							pmbuf->data_len -
-								prx_pd->rx_pkt_offset);
-						newbuf->data_len =
-							pmbuf->data_len -
-							prx_pd->rx_pkt_offset;
+								prx_pd->rx_pkt_offset,
+							MLAN_TX_DATA_BUF_SIZE_2K);
 						wlan_wmm_add_buf_txqueue(
 							pmadapter, newbuf);
 						if (util_scalar_read(
@@ -886,7 +957,7 @@ mlan_status wlan_process_uap_rx_packet(mlan_private *priv, pmlan_buffer pmbuf)
 						    RX_HIGH_THRESHOLD)
 							wlan_drop_tx_pkts(priv);
 						wlan_recv_event(
-							priv,
+							priv, link_idx,
 							MLAN_EVENT_ID_DRV_DEFER_HANDLING,
 							MNULL);
 					}
@@ -913,7 +984,8 @@ mlan_status wlan_process_uap_rx_packet(mlan_private *priv, pmlan_buffer pmbuf)
 				    pmadapter->callbacks.moal_spin_unlock) >
 			    RX_HIGH_THRESHOLD)
 				wlan_drop_tx_pkts(priv);
-			wlan_recv_event(priv, MLAN_EVENT_ID_DRV_DEFER_HANDLING,
+			wlan_recv_event(priv, link_idx,
+					MLAN_EVENT_ID_DRV_DEFER_HANDLING,
 					MNULL);
 			goto done;
 		}
@@ -923,7 +995,15 @@ upload:
 	/* Chop off RxPD */
 	if (pmbuf->data_len >= prx_pd->rx_pkt_offset)
 		pmbuf->data_len -= prx_pd->rx_pkt_offset;
-	pmbuf->data_offset += prx_pd->rx_pkt_offset;
+
+	if (!wlan_secure_add(&pmbuf->data_offset, prx_pd->rx_pkt_offset,
+			     &pmbuf->data_offset, TYPE_UINT32)) {
+		PRINTM(MERROR, "uAP Rx Error: data_offset overflow detected\n");
+		pmbuf->status_code = MLAN_ERROR_PKT_INVALID;
+		ret = MLAN_STATUS_FAILURE;
+		pmadapter->ops.data_complete(pmadapter, pmbuf, ret);
+		goto done;
+	}
 	pmbuf->pparent = MNULL;
 
 	pmadapter->callbacks.moal_get_system_time(pmadapter->pmoal_handle,
@@ -942,8 +1022,8 @@ upload:
 					  sizeof(radiotap_info)));
 	}
 
-	ret = pmadapter->callbacks.moal_recv_packet(pmadapter->pmoal_handle,
-						    pmbuf);
+	ret = pmadapter->callbacks.moal_recv_packet(
+		pmadapter->pmoal_handle, pmbuf, pmadapter->rx_buf_size);
 	if (ret == MLAN_STATUS_FAILURE) {
 		PRINTM(MERROR,
 		       "uAP Rx Error: moal_recv_packet returned error\n");

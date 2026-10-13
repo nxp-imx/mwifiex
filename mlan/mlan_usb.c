@@ -4,7 +4,7 @@
  *  @brief This file contains USB specific code
  *
  *
- *  Copyright 2008-2021, 2024-2026 NXP
+ *  Copyright 2008-2021, 2024, 2026 NXP
  *
  *  This software file (the File) is distributed by NXP
  *  under the terms of the GNU General Public License Version 2, June 1991
@@ -1260,10 +1260,12 @@ void wlan_resync_usb_port(pmlan_adapter pmadapter)
 			if (pmadapter->priv[i]) {
 				if (((GET_BSS_ROLE(pmadapter->priv[i]) ==
 				      MLAN_BSS_ROLE_UAP) &&
-				     !pmadapter->priv[i]->uap_bss_started) ||
+				     !wlan_is_link_uap_bss_started(
+					     pmadapter->priv[i])) ||
 				    ((GET_BSS_ROLE(pmadapter->priv[i]) ==
 				      MLAN_BSS_ROLE_STA) &&
-				     !pmadapter->priv[i]->media_connected)) {
+				     !wlan_is_link_media_connected(
+					     pmadapter->priv[i]))) {
 					PRINTM(MINFO,
 					       "Set deactive interface to default EP\n");
 					pmadapter->priv[i]->port =
@@ -1283,10 +1285,12 @@ void wlan_resync_usb_port(pmlan_adapter pmadapter)
 			if (pmadapter->priv[i]) {
 				if (((GET_BSS_ROLE(pmadapter->priv[i]) ==
 				      MLAN_BSS_ROLE_UAP) &&
-				     pmadapter->priv[i]->uap_bss_started) ||
+				     wlan_is_link_uap_bss_started(
+					     pmadapter->priv[i])) ||
 				    ((GET_BSS_ROLE(pmadapter->priv[i]) ==
 				      MLAN_BSS_ROLE_STA) &&
-				     pmadapter->priv[i]->media_connected)) {
+				     wlan_is_link_media_connected(
+					     pmadapter->priv[i]))) {
 					active_port = pmadapter->priv[i]->port;
 					PRINTM(MEVENT, "active port=%d\n",
 					       active_port);

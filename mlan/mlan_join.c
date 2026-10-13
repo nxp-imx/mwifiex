@@ -332,7 +332,10 @@ static mlan_status wlan_get_common_rates(mlan_private *pmpriv, t_u8 *rate1,
 		while (rate1_size && *ptr) {
 			/* loop exits when rate1_size becomes 0 */
 			// coverity[integer_overflow:SUPPRESS]
-			if ((*ptr & 0x7f) == (t_u8)(pmpriv->data_rate / 500)) {
+			if ((*ptr & 0x7f) ==
+			    // here we expect pmpriv->data_rate is basic rate
+			    // rather than HT/VHT/HE/EHT mcs rate
+			    (t_u8)(pmpriv->data_rate / 500)) {
 				ret = MLAN_STATUS_SUCCESS;
 				goto done;
 			}
@@ -368,10 +371,10 @@ done:
  *
  *  @return                 MLAN_STATUS_SUCCESS or MLAN_STATUS_FAILURE
  */
-static mlan_status wlan_setup_rates_from_bssdesc(mlan_private *pmpriv,
-						 BSSDescriptor_t *pbss_desc,
-						 t_u8 *pout_rates,
-						 t_u32 *pout_rates_size)
+mlan_status wlan_setup_rates_from_bssdesc(mlan_private *pmpriv,
+					  BSSDescriptor_t *pbss_desc,
+					  t_u8 *pout_rates,
+					  t_u32 *pout_rates_size)
 {
 	t_u8 card_rates[WLAN_SUPPORTED_RATES] = {0};
 	t_u32 card_rates_size = 0;
@@ -558,7 +561,8 @@ static int wlan_cmd_append_osen_ie(mlan_private *priv, t_u8 **ppbuffer)
 		/* Copy the osen IE buffer to the output buffer, advance pointer
 		 */
 		memcpy_ext(priv->adapter, *ppbuffer, &priv->osen_ie[2],
-			   priv->osen_ie[1], priv->osen_ie[1]);
+			   priv->osen_ie[1],
+			   MIN(priv->osen_ie[1], sizeof(priv->osen_ie) - 2));
 
 		/* Increment the return size and the return buffer pointer param
 		 */
@@ -616,7 +620,8 @@ static t_u16 wlan_get_rsn_cap(mlan_private *pmpriv, t_u8 *data, t_u8 len)
 			sizeof(t_u16) +
 			pairwise_cipher_count * PAIRWISE_CIPHER_SUITE_LEN +
 			sizeof(t_u16) + akm_suite_count * AKM_SUITE_LEN);
-	if ((akm_suite_count == 0) || (ptr > end_ptr)) {
+	if ((akm_suite_count == 0) ||
+	    ((t_u8 *)ptr + sizeof(t_u16) > (t_u8 *)end_ptr)) {
 		PRINTM(MERROR, "RSNE: AKM Suite or RSNCAP not correct\n");
 		goto done;
 	}
@@ -661,6 +666,7 @@ static t_u8 wlan_use_mfp(mlan_private *pmpriv, BSSDescriptor_t *pbss_desc)
 	return MTRUE;
 }
 #endif
+
 /********************************************************
  * Global Functions
  ********************************************************
@@ -960,6 +966,9 @@ static int wlan_update_rsn_ie(mlan_private *pmpriv,
 t_u8 wlan_ft_akm_is_used(mlan_private *pmpriv, t_u8 *rsn_ie)
 {
 	t_u8 *temp;
+	t_u8 *ie_end;
+	t_u8 *ptr_pw;
+	t_u8 *ptr_akm;
 	t_u16 count;
 	t_u16 pairwise_cipher_count = 0;
 	t_u16 akm_suite_count = 0;
@@ -982,18 +991,27 @@ t_u8 wlan_ft_akm_is_used(mlan_private *pmpriv, t_u8 *rsn_ie)
 	 * PAIRWISE_CIPHER_SUITE_LEN (4) + 2 bytes akm_suite_count +
 	 * akm_suite_count * AKM_SUITE_LEN (4)
 	 */
-	count = read_u16_unaligned(pmadapter,
-				   rsn_ie + 2 + 2 + 4 * sizeof(t_u8));
+	ie_end = rsn_ie + 2 + rsn_ie[1];
+	ptr_pw = rsn_ie + 2 + 2 + 4 * sizeof(t_u8);
+
+	/* Ensure pairwise_cipher_count field is within IE */
+	if (ptr_pw + sizeof(t_u16) > ie_end)
+		goto done;
+	count = read_u16_unaligned(pmadapter, ptr_pw);
 	pairwise_cipher_count = wlan_le16_to_cpu(count);
-	count = read_u16_unaligned(
-		pmadapter, rsn_ie + 2 + 2 + 4 * sizeof(t_u8) + sizeof(t_u16) +
-				   pairwise_cipher_count * 4);
+
+	/* Ensure pairwise list + akm_suite_count field are within IE */
+	ptr_akm = ptr_pw + sizeof(t_u16) + pairwise_cipher_count * 4;
+	if (ptr_akm + sizeof(t_u16) > ie_end)
+		goto done;
+	count = read_u16_unaligned(pmadapter, ptr_akm);
 	akm_suite_count = wlan_le16_to_cpu(count);
-	temp = (t_u8 *)(rsn_ie + 2 + sizeof(t_u16) + 4 * sizeof(t_u8) +
-			sizeof(t_u16) + pairwise_cipher_count * 4 +
-			sizeof(t_u16));
+	temp = ptr_akm + sizeof(t_u16);
 
 	while (akm_suite_count) {
+		/* Ensure current AKM entry is within IE */
+		if (temp + 4 > ie_end)
+			break;
 		if (!memcmp(pmadapter, temp, rsn_ft_1x_oui,
 			    sizeof(rsn_ft_1x_oui)) ||
 		    !memcmp(pmadapter, temp, rsn_ft_psk_oui,
@@ -1057,19 +1075,22 @@ static t_u8 wlan_find_ie(t_u8 *ie, t_u8 ie_len, t_u8 ie_type)
  *  @brief This function prepares command of association.
  *
  *  @param pmpriv       A pointer to mlan_private structure
+ *  @param link_idx     Link index
  *  @param cmd          A pointer to HostCmd_DS_COMMAND structure
+ *  @param pioctl_buf   A pointer to mlan_ioctl_req structure
  *  @param pdata_buf    A pointer cast of BSSDescriptor_t from the
  *                        scan table to assoc
  *
  *  @return             MLAN_STATUS_SUCCESS or MLAN_STATUS_FAILURE
  */
-mlan_status wlan_cmd_802_11_associate(mlan_private *pmpriv,
+mlan_status wlan_cmd_802_11_associate(mlan_private *pmpriv, t_u8 link_idx,
 				      HostCmd_DS_COMMAND *cmd,
-				      t_void *pdata_buf)
+				      t_void *pioctl_buf, t_void *pdata_buf)
 {
 	mlan_status ret = MLAN_STATUS_SUCCESS;
 	mlan_adapter *pmadapter = pmpriv->adapter;
 	HostCmd_DS_802_11_ASSOCIATE *passo = &cmd->params.associate;
+	mlan_ioctl_req *pioctl_req;
 	BSSDescriptor_t *pbss_desc;
 	MrvlIEtypes_SsIdParamSet_t *pssid_tlv;
 	MrvlIEtypes_PhyParamSet_t *pphy_tlv;
@@ -1103,21 +1124,24 @@ mlan_status wlan_cmd_802_11_associate(mlan_private *pmpriv,
 
 	ENTER();
 
+	pioctl_req = (mlan_ioctl_req *)pioctl_buf;
 	pbss_desc = (BSSDescriptor_t *)pdata_buf;
 	pos = (t_u8 *)&cmd->params;
 
 	cmd->command = wlan_cpu_to_le16(HostCmd_CMD_802_11_ASSOCIATE);
 
 	/* Save so we know which BSS Desc to use in the response handler */
-	pmpriv->pattempted_bss_desc = pbss_desc;
-	memcpy_ext(pmpriv->adapter, &pmpriv->curr_bss_params.attemp_bssid,
+	pmpriv->links[link_idx].pattempted_bss_desc = pbss_desc;
+	memcpy_ext(pmpriv->adapter,
+		   &pmpriv->links[link_idx].curr_bss_params.attemp_bssid,
 		   pbss_desc->mac_address, MLAN_MAC_ADDR_LENGTH,
 		   MLAN_MAC_ADDR_LENGTH);
 	pmpriv->delay_link_lost = MFALSE;
 	/* back up previous AP's assoc_resp and assoc_req buffer*/
-	if (pmpriv->media_connected) {
+	if (wlan_is_link_media_connected(pmpriv)) {
 		memcpy_ext(pmpriv->adapter, &pmpriv->prev_bssid,
-			   pmpriv->curr_bss_params.bss_descriptor.mac_address,
+			   pmpriv->links[link_idx]
+				   .curr_bss_params.bss_descriptor.mac_address,
 			   MLAN_MAC_ADDR_LENGTH, MLAN_MAC_ADDR_LENGTH);
 		memcpy_ext(pmadapter, pmpriv->prior_assoc_rsp,
 			   pmpriv->assoc_rsp_buf, pmpriv->assoc_rsp_size,
@@ -1131,9 +1155,14 @@ mlan_status wlan_cmd_802_11_associate(mlan_private *pmpriv,
 		pmpriv->prior_assoc_rsp_size = 0;
 		pmpriv->prior_assoc_req_size = 0;
 	}
-	/* clear assoc_rsp_size */
-	pmpriv->assoc_rsp_size = 0;
-	pmpriv->assoc_req_size = 0;
+	/* Clear assoc_rsp_size when BSS_START,shall not do it for BSS_ADD_LINK
+	 */
+	if (((mlan_ds_bss *)pioctl_req->pbuf)->sub_command ==
+	    MLAN_OID_BSS_START) {
+		/* clear assoc_rsp_size */
+		pmpriv->assoc_rsp_size = 0;
+		pmpriv->assoc_req_size = 0;
+	}
 
 	memcpy_ext(pmadapter, passo->peer_sta_addr, pbss_desc->mac_address,
 		   sizeof(pbss_desc->mac_address),
@@ -1182,8 +1211,9 @@ mlan_status wlan_cmd_802_11_associate(mlan_private *pmpriv,
 	}
 
 	/* Save the data rates into Current BSS state structure */
-	pmpriv->curr_bss_params.num_of_rates = rates_size;
-	memcpy_ext(pmadapter, &pmpriv->curr_bss_params.data_rates, rates,
+	pmpriv->links[link_idx].curr_bss_params.num_of_rates = rates_size;
+	memcpy_ext(pmadapter,
+		   &pmpriv->links[link_idx].curr_bss_params.data_rates, rates,
 		   rates_size, WLAN_SUPPORTED_RATES);
 
 	/* Setup the Rates TLV in the association command */
@@ -1217,7 +1247,7 @@ mlan_status wlan_cmd_802_11_associate(mlan_private *pmpriv,
 			 MLAN_AUTH_MODE_SAE)
 			pauth_tlv->auth_type =
 				wlan_cpu_to_le16(AssocAgentAuth_Wpa3Sae);
-		else if (!pmpriv->curr_bss_params.host_mlme &&
+		else if (!pmpriv->links[link_idx].curr_bss_params.host_mlme &&
 			 ((pbss_desc->owe_transition_mode ==
 			   OWE_TRANS_MODE_OWE) ||
 			  pmpriv->sec_info.authentication_mode ==
@@ -1360,12 +1390,12 @@ mlan_status wlan_cmd_802_11_associate(mlan_private *pmpriv,
 				wlan_cpu_to_le16(TLV_TYPE_SECURITY_CFG);
 
 #if defined(STA_SUPPORT)
-			pmpriv->curr_bss_params.use_mfp =
+			pmpriv->links[link_idx].curr_bss_params.use_mfp =
 				wlan_use_mfp(pmpriv, pbss_desc);
 			PRINTM(MCMND, "use_mfp=%d\n",
-			       pmpriv->curr_bss_params.use_mfp);
+			       pmpriv->links[link_idx].curr_bss_params.use_mfp);
 
-			if (!pmpriv->curr_bss_params.use_mfp)
+			if (!pmpriv->links[link_idx].curr_bss_params.use_mfp)
 				psecurity_cfg_ie->use_mfp = MFALSE;
 			else
 				psecurity_cfg_ie->use_mfp = MTRUE;
@@ -1501,6 +1531,17 @@ mlan_status wlan_cmd_802_11_associate(mlan_private *pmpriv,
 				prsnx_ie_tlv->header.len =
 					prsnx_ie_tlv->header.len & 0x00FF;
 
+				/* Ensure RSNX IE data fits within hostcmd
+				 * buffer */
+				if ((t_u8 *)prsnx_ie_tlv->pwe +
+					    prsnx_ie_tlv->header.len >
+				    (t_u8 *)cmd + MRVDRV_SIZE_OF_CMD_BUFFER) {
+					PRINTM(MERROR,
+					       "RSNX IE too large for hostcmd buffer: len=%d\n",
+					       prsnx_ie_tlv->header.len);
+					ret = MLAN_STATUS_FAILURE;
+					goto done;
+				}
 				memcpy_ext(pmadapter, prsnx_ie_tlv->pwe,
 					   &((*(pbss_desc->prsnx_ie)).data[0]),
 					   prsnx_ie_tlv->header.len,
@@ -1574,7 +1615,7 @@ mlan_status wlan_cmd_802_11_associate(mlan_private *pmpriv,
 			pmpriv, (IEEEtypes_Generic_t *)pbss_desc->pmd_ie, &pos);
 	wlan_cmd_append_tsf_tlv(pmpriv, &pos, pbss_desc);
 
-	if (pmpriv->curr_bss_params.host_mlme) {
+	if (pmpriv->links[link_idx].curr_bss_params.host_mlme) {
 		host_mlme_tlv = (MrvlIEtypes_HostMlme_t *)pos;
 		host_mlme_tlv->header.type =
 			wlan_cpu_to_le16(TLV_TYPE_HOST_MLME);
@@ -1585,18 +1626,20 @@ mlan_status wlan_cmd_802_11_associate(mlan_private *pmpriv,
 		host_mlme_tlv->header.len =
 			wlan_cpu_to_le16(host_mlme_tlv->header.len);
 	}
-	if (memcmp(pmadapter, &pmpriv->curr_bss_params.prev_bssid, zero_mac,
-		   MLAN_MAC_ADDR_LENGTH)) {
+	if (memcmp(pmadapter,
+		   &pmpriv->links[link_idx].curr_bss_params.prev_bssid,
+		   zero_mac, MLAN_MAC_ADDR_LENGTH)) {
 		prev_bssid_tlv = (MrvlIEtypes_PrevBssid_t *)pos;
 		prev_bssid_tlv->header.type =
 			wlan_cpu_to_le16(TLV_TYPE_PREV_BSSID);
 		prev_bssid_tlv->header.len =
 			wlan_cpu_to_le16(MLAN_MAC_ADDR_LENGTH);
 		memcpy_ext(pmadapter, prev_bssid_tlv->prev_bssid,
-			   &pmpriv->curr_bss_params.prev_bssid,
+			   &pmpriv->links[link_idx].curr_bss_params.prev_bssid,
 			   MLAN_MAC_ADDR_LENGTH, MLAN_MAC_ADDR_LENGTH);
 		PRINTM(MCMND, "ASSOCIATE: PREV_BSSID = " MACSTR "\n",
-		       MAC2STR(pmpriv->curr_bss_params.prev_bssid));
+		       MAC2STR(pmpriv->links[link_idx]
+				       .curr_bss_params.prev_bssid));
 		pos += sizeof(prev_bssid_tlv->header) + MLAN_MAC_ADDR_LENGTH;
 	}
 
@@ -1617,8 +1660,8 @@ mlan_status wlan_cmd_802_11_associate(mlan_private *pmpriv,
 		ret = MLAN_STATUS_FAILURE;
 		goto done;
 	}
-	if (wlan_11d_parse_dnld_countryinfo(pmpriv,
-					    pmpriv->pattempted_bss_desc)) {
+	if (wlan_11d_parse_dnld_countryinfo(
+		    pmpriv, pmpriv->links[link_idx].pattempted_bss_desc)) {
 		ret = MLAN_STATUS_FAILURE;
 		goto done;
 	}
@@ -1693,7 +1736,8 @@ mlan_status wlan_cmd_802_11_associate(mlan_private *pmpriv,
 	 * behavior can be properly triggered.  pos modified if data is appended
 	 */
 	wlan_11h_process_join(
-		pmpriv, &pos, &passo->cap_info, (t_u8)pbss_desc->bss_band,
+		pmpriv, link_idx, &pos, &passo->cap_info,
+		(t_u8)pbss_desc->bss_band,
 		pbss_desc->phy_param_set.ds_param_set.current_chan,
 		&pbss_desc->wlan_11h_bss_info);
 	size = pos - (t_u8 *)passo;
@@ -1738,7 +1782,7 @@ done:
  * @param status_code  association status code. wlan_ret_802_11_associate()
  * comment documents  status_code details.
  */
-void prepare_and_send_tx_assoc_req_frame(mlan_private *pmpriv,
+void prepare_and_send_tx_assoc_req_frame(mlan_private *pmpriv, t_u8 link_idx,
 					 t_u16 status_code)
 
 {
@@ -1788,8 +1832,8 @@ void prepare_and_send_tx_assoc_req_frame(mlan_private *pmpriv,
 	pevent->event_len += sizeof(mgmt->Duration);
 	// Destination Addr
 	memcpy_ext(pmpriv->adapter, mgmt->DestAddr,
-		   pmpriv->curr_bss_params.attemp_bssid, MLAN_MAC_ADDR_LENGTH,
-		   MLAN_MAC_ADDR_LENGTH);
+		   pmpriv->links[link_idx].curr_bss_params.attemp_bssid,
+		   MLAN_MAC_ADDR_LENGTH, MLAN_MAC_ADDR_LENGTH);
 	pevent->event_len += sizeof(mgmt->DestAddr);
 	// Source Addr
 	memcpy_ext(pmpriv->adapter, mgmt->SrcAddr, pmpriv->curr_addr,
@@ -1797,8 +1841,8 @@ void prepare_and_send_tx_assoc_req_frame(mlan_private *pmpriv,
 	pevent->event_len += sizeof(mgmt->SrcAddr);
 	// bssid
 	memcpy_ext(pmpriv->adapter, mgmt->BssId,
-		   pmpriv->curr_bss_params.attemp_bssid, MLAN_MAC_ADDR_LENGTH,
-		   MLAN_MAC_ADDR_LENGTH);
+		   pmpriv->links[link_idx].curr_bss_params.attemp_bssid,
+		   MLAN_MAC_ADDR_LENGTH, MLAN_MAC_ADDR_LENGTH);
 	pevent->event_len += sizeof(mgmt->BssId);
 
 	mgmt->SeqCtl.SeqNum = 0;
@@ -1824,7 +1868,7 @@ void prepare_and_send_tx_assoc_req_frame(mlan_private *pmpriv,
 	 * ensuring no overflow hence supressed
 	 */
 	// coverity[integer_overflow:SUPPRESS]
-	wlan_recv_event(pmpriv, pevent->event_id, pevent);
+	wlan_recv_event(pmpriv, link_idx, pevent->event_id, pevent);
 
 	if (event_buf)
 		pcb->moal_mfree(pmpriv->adapter->pmoal_handle, event_buf);
@@ -1903,12 +1947,13 @@ void prepare_and_send_tx_assoc_req_frame(mlan_private *pmpriv,
  *    an association success (0) or failure (non-zero).
  *
  *  @param pmpriv       A pointer to mlan_private structure
+ *  @param link_idx     Link index
  *  @param resp         A pointer to HostCmd_DS_COMMAND
  *  @param pioctl_buf   A pointer to mlan_ioctl_req structure
  *
  *  @return             MLAN_STATUS_SUCCESS or MLAN_STATUS_FAILURE
  */
-mlan_status wlan_ret_802_11_associate(mlan_private *pmpriv,
+mlan_status wlan_ret_802_11_associate(mlan_private *pmpriv, t_u8 link_idx,
 				      HostCmd_DS_COMMAND *resp,
 				      t_void *pioctl_buf)
 {
@@ -1920,13 +1965,15 @@ mlan_status wlan_ret_802_11_associate(mlan_private *pmpriv,
 	t_u8 event_buf[100];
 	mlan_event *pevent = (mlan_event *)event_buf;
 	t_u8 cur_mac[MLAN_MAC_ADDR_LENGTH];
-	t_u8 media_connected = pmpriv->media_connected;
+	t_u8 media_connected = pmpriv->links[link_idx].media_connected;
 	mlan_adapter *pmadapter = pmpriv->adapter;
 	assoc_logger_data *assoc_succ;
 	mlan_ds_bss *bss;
 	IEEEtypes_MgmtHdr_t *hdr;
 	t_u16 sub_type = 0;
 	t_u16 assoc_rsp_size = 0;
+	t_u8 *new_mac = pmpriv->links[link_idx]
+				.curr_bss_params.bss_descriptor.mac_address;
 
 	ENTER();
 
@@ -1936,31 +1983,24 @@ mlan_status wlan_ret_802_11_associate(mlan_private *pmpriv,
 	if ((assoc_rsp_size >=
 	     (sizeof(IEEEtypes_MgmtHdr_t) + sizeof(IEEEtypes_AssocRsp_t))) &&
 	    !memcmp(pmpriv->adapter, hdr->BssId,
-		    pmpriv->curr_bss_params.attemp_bssid,
+		    pmpriv->links[link_idx].curr_bss_params.attemp_bssid,
 		    MLAN_MAC_ADDR_LENGTH) &&
 	    ((sub_type == SUBTYPE_ASSOC_RESP) ||
 	     (sub_type == SUBTYPE_REASSOC_RESP))) {
 		passoc_rsp =
 			(IEEEtypes_AssocRsp_t *)((t_u8 *)(&resp->params) +
 						 sizeof(IEEEtypes_MgmtHdr_t));
-		pmpriv->curr_bss_params.host_mlme = MTRUE;
+		pmpriv->links[link_idx].curr_bss_params.host_mlme = MTRUE;
 	} else
 		passoc_rsp = (IEEEtypes_AssocRsp_t *)&resp->params;
-	passoc_rsp->status_code = wlan_le16_to_cpu(passoc_rsp->status_code);
 	if (mlan_drvdbg & MDAT_D) {
 		/* Send assoc req frame to android packet fate monitor as at
 		 * this point driver knows TX assoc request frame ack status.
 		 * passoc_rsp->status_code 0 meaning assoc request is acked.
 		 */
-		prepare_and_send_tx_assoc_req_frame(pmpriv,
+		prepare_and_send_tx_assoc_req_frame(pmpriv, link_idx,
 						    passoc_rsp->status_code);
 	}
-
-	pmpriv->delay_link_lost = MFALSE;
-	if (pmpriv->media_connected == MTRUE)
-		memcpy_ext(pmpriv->adapter, cur_mac,
-			   pmpriv->curr_bss_params.bss_descriptor.mac_address,
-			   MLAN_MAC_ADDR_LENGTH, MLAN_MAC_ADDR_LENGTH);
 
 	HEXDUMP("ASSOC_RESP:", (t_u8 *)&resp->params, (resp->size - S_DS_GEN));
 
@@ -1970,6 +2010,14 @@ mlan_status wlan_ret_802_11_associate(mlan_private *pmpriv,
 	memcpy_ext(pmpriv->adapter, pmpriv->assoc_rsp_buf,
 		   &resp->params.assoc_rsp_buf, pmpriv->assoc_rsp_size,
 		   pmpriv->assoc_rsp_size);
+
+	passoc_rsp->status_code = wlan_le16_to_cpu(passoc_rsp->status_code);
+	pmpriv->delay_link_lost = MFALSE;
+	if (pmpriv->links[link_idx].media_connected == MTRUE)
+		memcpy_ext(pmpriv->adapter, cur_mac,
+			   pmpriv->links[link_idx]
+				   .curr_bss_params.bss_descriptor.mac_address,
+			   MLAN_MAC_ADDR_LENGTH, MLAN_MAC_ADDR_LENGTH);
 
 	if (pioctl_req != MNULL) {
 		bss = (mlan_ds_bss *)pioctl_req->pbuf;
@@ -1981,30 +2029,35 @@ mlan_status wlan_ret_802_11_associate(mlan_private *pmpriv,
 			   ASSOC_RSP_BUF_SIZE);
 	}
 	if (passoc_rsp->status_code) {
-		if (pmpriv->curr_bss_params.host_mlme &&
+		if (pmpriv->links[link_idx].curr_bss_params.host_mlme &&
 		    (pmpriv->assoc_rsp_size < (sizeof(IEEEtypes_MgmtHdr_t) +
 					       sizeof(IEEEtypes_AssocRsp_t))))
-			wlan_recv_event(pmpriv, MLAN_EVENT_ID_DRV_ASSOC_FAILURE,
-					MNULL);
-		if (pmpriv->media_connected == MTRUE) {
+			wlan_recv_event(pmpriv, link_idx,
+					MLAN_EVENT_ID_DRV_ASSOC_FAILURE, MNULL);
+		if (pmpriv->links[link_idx].media_connected == MTRUE) {
 			if (pmpriv->port_ctrl_mode == MTRUE)
-				pmpriv->port_open = pmpriv->prior_port_status;
+				pmpriv->links[link_idx].port_open =
+					pmpriv->prior_port_status;
 			if (!memcmp(pmpriv->adapter, cur_mac,
-				    pmpriv->pattempted_bss_desc->mac_address,
+				    pmpriv->links[link_idx]
+					    .pattempted_bss_desc->mac_address,
 				    MLAN_MAC_ADDR_LENGTH) ||
 			    !pmpriv->prior_assoc_rsp_size) {
-				wlan_reset_connect_state(pmpriv, MTRUE);
+				wlan_reset_connect_state(pmpriv, link_idx,
+							 MTRUE);
 			} else {
 				// fallback to previous AP
 				memcpy_ext(
 					pmpriv->adapter,
-					&pmpriv->curr_bss_params.attemp_bssid,
-					pmpriv->curr_bss_params.bss_descriptor
+					&pmpriv->links[link_idx]
+						 .curr_bss_params.attemp_bssid,
+					pmpriv->links[link_idx]
+						.curr_bss_params.bss_descriptor
 						.mac_address,
 					MLAN_MAC_ADDR_LENGTH,
 					MLAN_MAC_ADDR_LENGTH);
 				wlan_recv_event(
-					pmpriv,
+					pmpriv, link_idx,
 					MLAN_EVENT_ID_DRV_ASSOC_FAILURE_REPORT,
 					MNULL);
 				// update Assoc resp/req buf, if Assoc Rsp
@@ -2023,11 +2076,12 @@ mlan_status wlan_ret_802_11_associate(mlan_private *pmpriv,
 					   ASSOC_RSP_BUF_SIZE);
 
 				_memset(pmpriv->adapter,
-					pmpriv->curr_bss_params.prev_bssid, 0,
-					MLAN_MAC_ADDR_LENGTH);
+					pmpriv->links[link_idx]
+						.curr_bss_params.prev_bssid,
+					0, MLAN_MAC_ADDR_LENGTH);
 			}
 		} else
-			wlan_reset_connect_state(pmpriv, MTRUE);
+			wlan_reset_connect_state(pmpriv, link_idx, MTRUE);
 		pmpriv->adapter->dbg.num_cmd_assoc_failure++;
 		pmpriv->adapter->dbg.num_cons_assoc_failure++;
 		PRINTM(MERROR,
@@ -2043,22 +2097,22 @@ mlan_status wlan_ret_802_11_associate(mlan_private *pmpriv,
 		memcpy_ext(pmpriv->adapter, (t_u8 *)pevent->event_buf,
 			   &passoc_rsp->status_code, pevent->event_len,
 			   pevent->event_len);
-		wlan_recv_event(pmpriv, MLAN_EVENT_ID_DRV_ASSOC_FAILURE_LOGGER,
-				pevent);
+		wlan_recv_event(pmpriv, link_idx,
+				MLAN_EVENT_ID_DRV_ASSOC_FAILURE_LOGGER, pevent);
 
 		ret = MLAN_STATUS_FAILURE;
 		goto done;
 	}
 
 	/* Send a Media Connected event, according to the Spec */
-	pmpriv->media_connected = MTRUE;
+	pmpriv->links[link_idx].media_connected = MTRUE;
 	pmpriv->multi_ap_flag = 0;
 	pmpriv->adapter->pps_uapsd_mode = MFALSE;
 	pmpriv->adapter->tx_lock_flag = MFALSE;
 	pmpriv->adapter->delay_null_pkt = MFALSE;
 
 	/* Set the attempted BSSID Index to current */
-	pbss_desc = pmpriv->pattempted_bss_desc;
+	pbss_desc = pmpriv->links[link_idx].pattempted_bss_desc;
 
 	PRINTM(MCMND, "ASSOC_RESP: %-32s (a_id = 0x%x)\n", pbss_desc->ssid.ssid,
 	       wlan_le16_to_cpu(passoc_rsp->a_id));
@@ -2066,23 +2120,26 @@ mlan_status wlan_ret_802_11_associate(mlan_private *pmpriv,
 	memcpy_ext(pmpriv->adapter, &pmpriv->ext_cap, &pmpriv->def_ext_cap,
 		   sizeof(pmpriv->ext_cap), sizeof(pmpriv->ext_cap));
 	/* Make a copy of current BSSID descriptor */
-	memcpy_ext(pmpriv->adapter, &pmpriv->curr_bss_params.bss_descriptor,
+	memcpy_ext(pmpriv->adapter,
+		   &pmpriv->links[link_idx].curr_bss_params.bss_descriptor,
 		   pbss_desc, sizeof(BSSDescriptor_t), sizeof(BSSDescriptor_t));
 
 	/* Update curr_bss_params */
-	pmpriv->curr_bss_params.bss_descriptor.channel =
+	pmpriv->links[link_idx].curr_bss_params.bss_descriptor.channel =
 		pbss_desc->phy_param_set.ds_param_set.current_chan;
 
-	pmpriv->curr_bss_params.band = pbss_desc->bss_band;
+	pmpriv->links[link_idx].curr_bss_params.band = pbss_desc->bss_band;
 
-	pmpriv->curr_channel = pmpriv->curr_bss_params.bss_descriptor.channel;
-	pmpriv->curr_bandcfg.chanBand = pmpriv->curr_bss_params.band;
+	pmpriv->curr_channel =
+		pmpriv->links[link_idx].curr_bss_params.bss_descriptor.channel;
+	pmpriv->curr_bandcfg.chanBand =
+		pmpriv->links[link_idx].curr_bss_params.band;
 	/* Store current channel for further reference.
 	 * This would save one extra call to get current
 	 * channel when disconnect/bw_ch event is raised.
 	 */
 	pmpriv->adapter->dfsr_channel =
-		pmpriv->curr_bss_params.bss_descriptor.channel;
+		pmpriv->links[link_idx].curr_bss_params.bss_descriptor.channel;
 
 	/*`
 	 * Adjust the timestamps in the scan table to be relative to the newly
@@ -2091,19 +2148,20 @@ mlan_status wlan_ret_802_11_associate(mlan_private *pmpriv,
 	wlan_update_tsf_timestamps(pmpriv, pbss_desc);
 
 	if (pbss_desc->wmm_ie.vend_hdr.element_id == WMM_IE)
-		pmpriv->curr_bss_params.wmm_enabled = MTRUE;
+		pmpriv->links[link_idx].curr_bss_params.wmm_enabled = MTRUE;
 	else
-		pmpriv->curr_bss_params.wmm_enabled = MFALSE;
+		pmpriv->links[link_idx].curr_bss_params.wmm_enabled = MFALSE;
 
-	if (pmpriv->wmm_required && pmpriv->curr_bss_params.wmm_enabled)
+	if (pmpriv->wmm_required &&
+	    pmpriv->links[link_idx].curr_bss_params.wmm_enabled)
 		pmpriv->wmm_enabled = MTRUE;
 	else
 		pmpriv->wmm_enabled = MFALSE;
 
-	pmpriv->curr_bss_params.wmm_uapsd_enabled = MFALSE;
+	pmpriv->links[link_idx].curr_bss_params.wmm_uapsd_enabled = MFALSE;
 
 	if (pmpriv->wmm_enabled == MTRUE)
-		pmpriv->curr_bss_params.wmm_uapsd_enabled =
+		pmpriv->links[link_idx].curr_bss_params.wmm_uapsd_enabled =
 			pbss_desc->wmm_ie.qos_info.qos_uapsd;
 
 	PRINTM(MINFO, "ASSOC_RESP: curr_pkt_filter is 0x%x\n",
@@ -2164,7 +2222,7 @@ mlan_status wlan_ret_802_11_associate(mlan_private *pmpriv,
 			pmpriv->max_amsdu = MLAN_TX_DATA_BUF_SIZE_4K;
 	}
 
-	wlan_save_curr_bcn(pmpriv);
+	wlan_save_curr_bcn(pmpriv, link_idx);
 
 	pmpriv->adapter->dbg.num_cmd_assoc_success++;
 	pmpriv->adapter->dbg.num_cons_assoc_failure = 0;
@@ -2173,31 +2231,25 @@ mlan_status wlan_ret_802_11_associate(mlan_private *pmpriv,
 	pevent->event_id = MLAN_EVENT_ID_DRV_CONNECTED;
 	pevent->event_len = MLAN_MAC_ADDR_LENGTH;
 	memcpy_ext(pmpriv->adapter, (t_u8 *)pevent->event_buf,
-		   (t_u8 *)pmpriv->curr_bss_params.bss_descriptor.mac_address,
+		   (t_u8 *)pmpriv->links[link_idx]
+			   .curr_bss_params.bss_descriptor.mac_address,
 		   MLAN_MAC_ADDR_LENGTH, pevent->event_len);
 
 	/* Add the ra_list here for infra mode as there will be only 1 ra always
 	 */
 	if (media_connected) {
 		/** replace ralist's mac address with new mac address */
-		if (0 ==
-		    wlan_ralist_update(
-			    pmpriv, cur_mac,
-			    pmpriv->curr_bss_params.bss_descriptor.mac_address))
-			wlan_ralist_add(pmpriv,
-					pmpriv->curr_bss_params.bss_descriptor
-						.mac_address);
+		if (0 == wlan_ralist_update(pmpriv, cur_mac, new_mac))
+			wlan_ralist_add(pmpriv, new_mac);
 		wlan_11n_cleanup_reorder_tbl(pmpriv);
 		wlan_11n_deleteall_txbastream_tbl(pmpriv);
 	} else
-		wlan_ralist_add(
-			pmpriv,
-			pmpriv->curr_bss_params.bss_descriptor.mac_address);
+		wlan_ralist_add(pmpriv, new_mac);
 
-	wlan_recv_event(pmpriv, MLAN_EVENT_ID_DRV_CONNECTED, pevent);
+	wlan_recv_event(pmpriv, link_idx, MLAN_EVENT_ID_DRV_CONNECTED, pevent);
 #ifdef UAP_SUPPORT
 	if (pmpriv->adapter->dfs_mode)
-		wlan_11h_update_dfs_master_state_by_sta(pmpriv);
+		wlan_11h_update_dfs_master_state_by_sta(pmpriv, link_idx);
 #endif
 
 	wlan_coex_ampdu_rxwinsize(pmpriv->adapter);
@@ -2207,7 +2259,7 @@ mlan_status wlan_ret_802_11_associate(mlan_private *pmpriv,
 	    !pmpriv->wps.session_enable && !pmpriv->sec_info.osen_enabled) {
 		/* We are in Open/WEP mode, open port immediately */
 		if (pmpriv->port_ctrl_mode == MTRUE) {
-			pmpriv->port_open = MTRUE;
+			pmpriv->links[link_idx].port_open = MTRUE;
 			PRINTM(MINFO, "ASSOC_RESP: port_status = OPEN\n");
 		}
 	}
@@ -2234,7 +2286,8 @@ mlan_status wlan_ret_802_11_associate(mlan_private *pmpriv,
 		   MLAN_MAX_SSID_LENGTH);
 	assoc_succ->rssi = pbss_desc->rssi;
 	assoc_succ->channel = pbss_desc->channel;
-	wlan_recv_event(pmpriv, MLAN_EVENT_ID_DRV_ASSOC_SUCC_LOGGER, pevent);
+	wlan_recv_event(pmpriv, link_idx, MLAN_EVENT_ID_DRV_ASSOC_SUCC_LOGGER,
+			pevent);
 
 done:
 	/* Need to indicate IOCTL complete */
@@ -2273,6 +2326,7 @@ mlan_status wlan_associate(mlan_private *pmpriv, t_void *pioctl_buf,
 	mlan_status ret = MLAN_STATUS_SUCCESS;
 	t_u8 current_bssid[MLAN_MAC_ADDR_LENGTH];
 	pmlan_ioctl_req pioctl_req = (mlan_ioctl_req *)pioctl_buf;
+	t_u8 link_idx = wlan_get_link_idx_by_ioctl_req(pioctl_req);
 
 	ENTER();
 
@@ -2288,10 +2342,17 @@ mlan_status wlan_associate(mlan_private *pmpriv, t_void *pioctl_buf,
 	}
 
 	memcpy_ext(pmpriv->adapter, &current_bssid,
-		   &pmpriv->curr_bss_params.bss_descriptor.mac_address,
+		   &pmpriv->links[link_idx]
+			    .curr_bss_params.bss_descriptor.mac_address,
 		   sizeof(current_bssid), sizeof(current_bssid));
 
-	ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_802_11_ASSOCIATE,
+	/* Clear any past association response stored for application retrieval
+	 */
+	if (((mlan_ds_bss *)pioctl_req->pbuf)->sub_command ==
+	    MLAN_OID_BSS_START)
+		pmpriv->assoc_rsp_size = 0;
+
+	ret = wlan_prepare_cmd(pmpriv, link_idx, HostCmd_CMD_802_11_ASSOCIATE,
 			       HostCmd_ACT_GEN_SET, 0, pioctl_buf, pbss_desc);
 
 	LEAVE();
@@ -2316,38 +2377,44 @@ mlan_status wlan_disconnect(mlan_private *pmpriv, mlan_ioctl_req *pioctl_req,
 	mlan_deauth_param local_param = {.mac_addr = {0, 0, 0, 0, 0, 0},
 					 .reason_code = DEF_DEAUTH_REASON_CODE};
 	t_u8 zero_mac[] = {0, 0, 0, 0, 0, 0};
+	t_u8 link_idx = wlan_get_link_idx_by_ioctl_req(pioctl_req);
 
 	ENTER();
 
 	if (deauth_param)
 		memcpy_ext(pmpriv->adapter, &local_param, deauth_param,
 			   sizeof(*deauth_param), sizeof(local_param));
-	if (pmpriv->bss_mode == MLAN_BSS_MODE_INFRA) {
-		if (!deauth_param ||
-		    !memcmp(pmpriv->adapter, deauth_param->mac_addr, zero_mac,
-			    sizeof(zero_mac)))
-			memcpy_ext(pmpriv->adapter, local_param.mac_addr,
-				   (t_u8 *)&pmpriv->curr_bss_params
-					   .bss_descriptor.mac_address,
-				   MLAN_MAC_ADDR_LENGTH, MLAN_MAC_ADDR_LENGTH);
+	if (pmpriv->links[link_idx].media_connected == MTRUE) {
+		if (pmpriv->bss_mode == MLAN_BSS_MODE_INFRA) {
+			if (!deauth_param ||
+			    !memcmp(pmpriv->adapter, deauth_param->mac_addr,
+				    zero_mac, sizeof(zero_mac)))
+				memcpy_ext(pmpriv->adapter,
+					   local_param.mac_addr,
+					   (t_u8 *)&pmpriv->links[link_idx]
+						   .curr_bss_params
+						   .bss_descriptor.mac_address,
+					   MLAN_MAC_ADDR_LENGTH,
+					   MLAN_MAC_ADDR_LENGTH);
 #ifdef WIFI_DIRECT_SUPPORT
-		if (pmpriv->bss_type == MLAN_BSS_TYPE_WIFIDIRECT)
-			ret = wlan_prepare_cmd(pmpriv,
-					       HostCmd_CMD_802_11_DISASSOCIATE,
-					       HostCmd_ACT_GEN_SET, 0,
-					       (t_void *)pioctl_req,
-					       &local_param);
-		else
+			if (pmpriv->bss_type == MLAN_BSS_TYPE_WIFIDIRECT)
+				ret = wlan_prepare_cmd(
+					pmpriv, link_idx,
+					HostCmd_CMD_802_11_DISASSOCIATE,
+					HostCmd_ACT_GEN_SET, 0,
+					(t_void *)pioctl_req, &local_param);
+			else
 #endif
-			ret = wlan_prepare_cmd(
-				pmpriv, HostCmd_CMD_802_11_DEAUTHENTICATE,
-				HostCmd_ACT_GEN_SET, 0, (t_void *)pioctl_req,
-				&local_param);
+				ret = wlan_prepare_cmd(
+					pmpriv, link_idx,
+					HostCmd_CMD_802_11_DEAUTHENTICATE,
+					HostCmd_ACT_GEN_SET, 0,
+					(t_void *)pioctl_req, &local_param);
 
-		if (ret == MLAN_STATUS_SUCCESS && pioctl_req)
-			ret = MLAN_STATUS_PENDING;
+			if (ret == MLAN_STATUS_SUCCESS && pioctl_req)
+				ret = MLAN_STATUS_PENDING;
+		}
 	}
-
 	LEAVE();
 	return ret;
 }

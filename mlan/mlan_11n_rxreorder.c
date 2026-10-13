@@ -441,8 +441,8 @@ static t_void wlan_flush_data(t_void *context)
 	reorder_cnxt->priv->adapter->flush_data = MTRUE;
 	reorder_cnxt->ptr->flush_data = MTRUE;
 	reorder_cnxt->timer_is_set = MFALSE;
-	wlan_recv_event(reorder_cnxt->priv, MLAN_EVENT_ID_DRV_DEFER_RX_WORK,
-			MNULL);
+	wlan_recv_event(reorder_cnxt->priv, DEFAULT_LINK_IDX,
+			MLAN_EVENT_ID_DRV_DEFER_RX_WORK, MNULL);
 	LEAVE();
 }
 
@@ -626,11 +626,10 @@ mlan_status wlan_cmd_11n_addba_req(mlan_private *priv, HostCmd_DS_COMMAND *cmd,
 {
 	HostCmd_DS_11N_ADDBA_REQ *padd_ba_req =
 		(HostCmd_DS_11N_ADDBA_REQ *)&cmd->params.add_ba_req;
+	t_u16 tlv_size = 0;
 	ENTER();
 
 	cmd->command = wlan_cpu_to_le16(HostCmd_CMD_11N_ADDBA_REQ);
-	cmd->size =
-		wlan_cpu_to_le16(sizeof(HostCmd_DS_11N_ADDBA_REQ) + S_DS_GEN);
 
 	memcpy_ext(priv->adapter, padd_ba_req, pdata_buf,
 		   sizeof(HostCmd_DS_11N_ADDBA_REQ),
@@ -641,6 +640,8 @@ mlan_status wlan_cmd_11n_addba_req(mlan_private *priv, HostCmd_DS_COMMAND *cmd,
 		wlan_cpu_to_le16(padd_ba_req->block_ack_tmo);
 	padd_ba_req->ssn = wlan_cpu_to_le16(padd_ba_req->ssn);
 	padd_ba_req->add_req_result = 0;
+	cmd->size = wlan_cpu_to_le16(sizeof(HostCmd_DS_11N_ADDBA_REQ) +
+				     S_DS_GEN + tlv_size);
 
 	LEAVE();
 	return MLAN_STATUS_SUCCESS;
@@ -667,14 +668,16 @@ static t_u8 wlan_is_addba_reject(mlan_private *priv, t_u8 tid)
 
 /**
  *  @brief This function handles the command response of
- *          delete a block ack request
+ *          a block ack request
  *
- *  @param priv		A pointer to mlan_private structure
- *  @param addba	A pointer to addba buffer
+ *  @param priv        A pointer to mlan_private structure
+ *  @param link_idx    Link index
+ *  @param addba       A pointer to addba buffer
  *
- *  @return        N/A
+ *  @return            N/A
  */
-mlan_status wlan_11n_add_bastream(mlan_private *priv, t_u8 *addba)
+mlan_status wlan_11n_add_bastream(mlan_private *priv, t_u8 link_idx,
+				  t_u8 *addba)
 {
 	HostCmd_DS_11N_ADDBA_REQ *pevt_addba_req =
 		(HostCmd_DS_11N_ADDBA_REQ *)addba;
@@ -708,7 +711,7 @@ mlan_status wlan_11n_add_bastream(mlan_private *priv, t_u8 *addba)
 		LEAVE();
 		return ret;
 	}
-	ret = wlan_prepare_cmd(priv, HostCmd_CMD_11N_ADDBA_RSP,
+	ret = wlan_prepare_cmd(priv, link_idx, HostCmd_CMD_11N_ADDBA_RSP,
 			       HostCmd_ACT_GEN_SET, 0, MNULL, addba);
 	LEAVE();
 	return ret;
@@ -719,12 +722,13 @@ mlan_status wlan_11n_add_bastream(mlan_private *priv, t_u8 *addba)
  *          response.
  *
  *  @param priv        A pointer to mlan_private structure
+ *  @param link_idx    Link index
  *  @param cmd         A pointer to HostCmd_DS_COMMAND structure
  *  @param pdata_buf   A pointer to data buffer
  *
  *  @return            MLAN_STATUS_SUCCESS
  */
-mlan_status wlan_cmd_11n_addba_rspgen(mlan_private *priv,
+mlan_status wlan_cmd_11n_addba_rspgen(mlan_private *priv, t_u8 link_idx,
 				      HostCmd_DS_COMMAND *cmd, void *pdata_buf)
 {
 	HostCmd_DS_11N_ADDBA_RSP *padd_ba_rsp =
@@ -1262,12 +1266,13 @@ mlan_status wlan_ret_11n_addba_resp(mlan_private *priv,
 /**
  *  @brief This function handles ba_stream_timeout event
  *
- *  @param priv     A pointer to mlan_private
- *  @param event    A pointer to structure HostCmd_DS_11N_BATIMEOUT
+ *  @param priv        A pointer to mlan_private
+ *  @param link_idx    Link index
+ *  @param event       A pointer to structure HostCmd_DS_11N_BATIMEOUT
  *
- *  @return         N/A
+ *  @return            N/A
  */
-void wlan_11n_ba_stream_timeout(mlan_private *priv,
+void wlan_11n_ba_stream_timeout(mlan_private *priv, t_u8 link_idx,
 				HostCmd_DS_11N_BATIMEOUT *event)
 {
 	HostCmd_DS_11N_DELBA delba;
@@ -1292,8 +1297,8 @@ void wlan_11n_ba_stream_timeout(mlan_private *priv,
 	delba.del_ba_param_set |= (t_u16)event->origninator
 				  << DELBA_INITIATOR_POS;
 	delba.reason_code = REASON_CODE_STA_TIMEOUT;
-	ret = wlan_prepare_cmd(priv, HostCmd_CMD_11N_DELBA, 0, 0, MNULL,
-			       &delba);
+	ret = wlan_prepare_cmd(priv, link_idx, HostCmd_CMD_11N_DELBA, 0, 0,
+			       MNULL, &delba);
 	if (ret)
 		PRINTM(MERROR, "Failed to send cmd to FW\n");
 
@@ -1363,8 +1368,21 @@ void wlan_11n_rxba_sync_event(mlan_private *priv, t_u8 *event_buf, t_u16 len)
 			goto done;
 		}
 
+		if (tlv_len < (util_offsetof(MrvlIEtypes_RxBaSync_t, bitmap) -
+			       sizeof(MrvlIEtypesHeader_t))) {
+			PRINTM(MERROR, "RXBA_SYNC TLV too short: tlv_len=%d\n",
+			       tlv_len);
+			break;
+		}
 		tlv_rxba->seq_num = wlan_le16_to_cpu(tlv_rxba->seq_num);
 		tlv_rxba->bitmap_len = wlan_le16_to_cpu(tlv_rxba->bitmap_len);
+		if (tlv_rxba->bitmap_len >
+		    tlv_len - (util_offsetof(MrvlIEtypes_RxBaSync_t, bitmap) -
+			       sizeof(MrvlIEtypesHeader_t))) {
+			PRINTM(MERROR, "Invalid bitmap_len %d for tlv_len %d\n",
+			       tlv_rxba->bitmap_len, tlv_len);
+			break;
+		}
 		PRINTM(MEVENT, MACSTR " tid=%d seq_num=%d bitmap_len=%d\n",
 		       MAC2STR(tlv_rxba->mac), tlv_rxba->tid, tlv_rxba->seq_num,
 		       tlv_rxba->bitmap_len);
@@ -1600,11 +1618,12 @@ static void wlan_update_ampdu_rxwinsize(pmlan_adapter pmadapter, t_u8 coex_flag)
 				priv->add_ba_param.rx_win_size =
 					pmadapter->coex_rx_win_size;
 			if (rx_win_size != priv->add_ba_param.rx_win_size) {
-				if (priv->media_connected == MTRUE) {
+				if (wlan_is_link_media_connected(priv) ==
+				    MTRUE) {
 					for (j = 0; j < MAX_NUM_TID; j++)
 						wlan_11n_delba(priv, j);
 					wlan_recv_event(
-						priv,
+						priv, DEFAULT_LINK_IDX,
 						MLAN_EVENT_ID_DRV_DEFER_HANDLING,
 						MNULL);
 				}
@@ -1624,34 +1643,40 @@ static void wlan_update_ampdu_rxwinsize(pmlan_adapter pmadapter, t_u8 coex_flag)
  */
 void wlan_coex_ampdu_rxwinsize(pmlan_adapter pmadapter)
 {
-	t_u8 i;
+	t_u8 i, j;
 	pmlan_private priv = MNULL;
-	t_u8 count = 0;
-
+	t_u8 count[MLAN_MAX_LINK_NUM] = {0};
+	t_u8 coex_flag = MFALSE;
 	for (i = 0; i < pmadapter->priv_num; i++) {
 		if (pmadapter->priv[i]) {
 			priv = pmadapter->priv[i];
 #ifdef STA_SUPPORT
 			if (GET_BSS_ROLE((mlan_private *)priv) ==
 			    MLAN_BSS_ROLE_STA) {
-				if (priv->media_connected == MTRUE)
-					count++;
+				for (j = 0; j < MLAN_MAX_LINK_NUM; j++) {
+					if (priv->links[j].media_connected ==
+					    MTRUE)
+						count[j]++;
+				}
 			}
 #endif
 #ifdef UAP_SUPPORT
 			if (GET_BSS_ROLE((mlan_private *)priv) ==
 			    MLAN_BSS_ROLE_UAP) {
-				if (priv->uap_bss_started)
-					count++;
+				for (j = 0; j < MLAN_MAX_LINK_NUM; j++) {
+					if (priv->links[j].uap_bss_started)
+						count[j]++;
+				}
 			}
 #endif
 		}
-		if (count >= 2)
-			break;
 	}
-	if (count >= 2)
-		wlan_update_ampdu_rxwinsize(pmadapter, MTRUE);
-	else
-		wlan_update_ampdu_rxwinsize(pmadapter, MFALSE);
+	for (j = 0; j < MLAN_MAX_LINK_NUM; j++) {
+		if (count[j] >= 2) {
+			coex_flag = MTRUE;
+			break;
+		}
+	}
+	wlan_update_ampdu_rxwinsize(pmadapter, coex_flag);
 	return;
 }

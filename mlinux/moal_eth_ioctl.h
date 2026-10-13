@@ -449,6 +449,11 @@ mlan_status woal_set_fils_ip_cfg(moal_private *priv, char *data);
 /** Private command: BTWT AP Cfg Get */
 #define PRIV_CMD_BTWT_AP_CONFIG_GET "btwt_AP_config_get"
 
+#ifdef UAP_SUPPORT
+/** Private command: Dynamic LLDE cmd */
+#define PRIV_CMD_DYN_LLDE "dyn_llde"
+#endif
+
 #define PRIV_CMD_LPM "lpm"
 /** Private command: auth/assoc timeout cfg*/
 #define PRIV_CMD_AUTH_ASSOC_TIMEOUT_CFG "auth_assoc_timeout_cfg"

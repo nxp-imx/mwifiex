@@ -241,11 +241,7 @@ typedef enum _IEEEtypes_Ext_ElementId_e {
 	MU_EDCA_PARAM_SET = 38,
 	MBSSID_CONFIG = 55,
 	NON_INHERITANCE = 56,
-	HE_6G_CAPABILITY = 59,
-	EHT_OPERATION = 106,
-	MULTI_LINK = 107,
-	EHT_CAPABILITY = 108,
-	TID_TO_LINK_MAP = 109,
+	HE_6G_CAPABILITY = 59
 } IEEEtypes_Ext_ElementId_e;
 
 /** IEEE Type definitions  */
@@ -2217,6 +2213,15 @@ typedef MLAN_PACK_START struct _RnrColocatedAp_t {
 	IEEEtypes_RnrBssParams_t bss_params;
 } MLAN_PACK_END RnrColocatedAp_t, *pRnrColocatedAp_t;
 
+/*
+ * IEEE 802.11-2020 Table 9-50 - Status codes used in SAE authentication.
+ */
+/** SAE H2E: status code indicating Hash-to-Element commit (value 126 / 0x7e) */
+#define SAE_STARUS_HASH_TO_ELEMENT 0x7e
+/** SAE: status code for BSS transition suggestion in Confirm (value 82 / 0x52)
+ */
+#define SAE_STATUS_REJECTED_WITH_SUGGESTED_BSS_TRANSITION 0x52
+
 /** Enhance ext scan type defination */
 typedef enum _MLAN_EXT_SCAN_TYPE {
 	EXT_SCAN_DEFAULT,
@@ -2273,7 +2278,7 @@ typedef MLAN_PACK_START struct {
 	wlan_user_scan_chan chan_list[WLAN_USER_SCAN_CHAN_MAX];
 	/** scan channel gap */
 	t_u16 scan_chan_gap;
-	/** scan type: 0 legacy, 1: enhance scan*/
+	/** ext scan type: 0 follow global scancfg, 1: default, 2: enhance */
 	t_u8 ext_scan_type;
 	/** flag to filer only probe response */
 	t_u8 proberesp_only;

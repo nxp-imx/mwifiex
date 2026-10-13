@@ -113,6 +113,12 @@ static mlan_status mlan_shc_data_encrypt(pmlan_adapter pmadapter, t_u8 *buf,
 	pmlan_callbacks pcb = &pmadapter->callbacks;
 	t_void *enc_data = MNULL;
 
+	if (len + SECURE_HOST_TAG_LEN > MRVDRV_SIZE_OF_CMD_BUFFER - S_DS_GEN) {
+		PRINTM(MERROR,
+		       "shc encrypt: payload too large for tag append\n");
+		return MLAN_STATUS_FAILURE;
+	}
+
 	ret = pcb->moal_malloc(pmadapter->pmoal_handle, len, MLAN_MEM_DEF,
 			       (t_u8 **)&enc_data);
 	if (ret != MLAN_STATUS_SUCCESS)
@@ -136,8 +142,9 @@ static mlan_status mlan_shc_prepare_msg(pmlan_adapter pmadapter, t_void *msg)
 {
 	mlan_private *pmpriv = wlan_get_priv(pmadapter, MLAN_BSS_ROLE_ANY);
 
-	mlan_status ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_SECURE_HOST, 0,
-					   0, MNULL, msg);
+	mlan_status ret =
+		wlan_prepare_cmd(pmpriv, DEFAULT_LINK_IDX,
+				 HostCmd_CMD_SECURE_HOST, 0, 0, MNULL, msg);
 	if (ret != MLAN_STATUS_SUCCESS)
 		PRINTM(MERROR, "secure host: command prepare failed\n");
 

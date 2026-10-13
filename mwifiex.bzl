@@ -21,8 +21,8 @@ load("//build/kernel/kleaf:kernel.bzl", "ddk_module", "kernel_module_group")
 _BASE_COPTS = [
     "-DLINUX",
     "-DMLAN_64BIT",  # CONFIG_64BIT=y
-    "-DMLAN_RELEASE_VERSION=\"552.p22\"",
-    "-DMLAN_EXT_RELEASE_VERSION=\"552.p22\"",
+    "-DMLAN_RELEASE_VERSION=\"585.p2\"",
+    "-DMLAN_EXT_RELEASE_VERSION=\"585.p2\"",
     "-DREL_MILESTONE=\"\"",
     "-DFPNUM=\"92\"",
     "-DDEBUG_LEVEL1",  # CONFIG_DEBUG=1
@@ -134,6 +134,7 @@ MOAL_SRCS = [
     "mlinux/moal_init.c",
     # UAP support (CONFIG_UAP_SUPPORT=y)
     "mlinux/moal_uap.c",
+    "mlinux/moal_llde.c",
     # PROC_FS support (CONFIG_PROC_FS=y)
     "mlinux/moal_proc.c",
     "mlinux/moal_debug.c",

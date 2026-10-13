@@ -257,6 +257,11 @@ extern t_u32 mlan_drvdbg;
 #define MAX(a, b) ((a) > (b) ? (a) : (b))
 #endif
 
+/** Find ABS */
+#ifndef ABS
+#define ABS(a, b) ((a) < (b) ? (b - a) : (a - b))
+#endif
+
 #ifdef memset
 #undef memset
 #endif
@@ -905,6 +910,14 @@ typedef struct mlan_wmm_contention {
 	t_u16 remaining_backoff;
 } mlan_wmm_contention;
 
+/** Struct of WMM DESC LINK */
+typedef struct _wmm_desc_link {
+	/* struct wmm_sta_table */
+	mlan_list_head pending_stas;
+	t_u64 next_rate_update;
+	t_bool is_rate_update_pending;
+} wmm_desc_link_t;
+
 /** Struct of WMM DESC */
 typedef struct _wmm_desc {
 	/** TID table */
@@ -938,8 +951,6 @@ typedef struct _wmm_desc {
 
 	mlan_list_head all_stas; /* struct wmm_sta_table */
 
-	mlan_list_head pending_stas; /* struct wmm_sta_table */
-
 	struct {
 		mlan_list_head list; /* STAs that had some TX traffic since last
 					tracking period, struct wmm_sta_table */
@@ -950,8 +961,6 @@ typedef struct _wmm_desc {
 	mlan_list_head pending_txq[MAX_AC_QUEUES];
 	mlan_wmm_contention txq_contention[MAX_AC_QUEUES];
 	raListTbl *selected_ra_list;
-	t_u64 next_rate_update;
-	t_bool is_rate_update_pending;
 
 } wmm_desc_t;
 
@@ -1135,21 +1144,77 @@ typedef struct _mlan_operations {
 	/** ioctl handler */
 	mlan_status (*ioctl)(t_void *adapter, pmlan_ioctl_req pioctl_req);
 	/** cmd handler */
-	mlan_status (*prepare_cmd)(t_void *priv, t_u16 cmd_no, t_u16 cmd_action,
-				   t_u32 cmd_oid, t_void *pioctl_buf,
-				   t_void *pdata_buf, t_void *pcmd_buf);
+	mlan_status (*prepare_cmd)(t_void *priv, t_u8 link_idx, t_u16 cmd_no,
+				   t_u16 cmd_action, t_u32 cmd_oid,
+				   t_void *pioctl_buf, t_void *pdata_buf,
+				   t_void *pcmd_buf);
 	/** cmdresp handler */
-	mlan_status (*process_cmdresp)(t_void *priv, t_u16 cmdresp_no,
-				       t_void *pcmd_buf, t_void *pioctl);
+	mlan_status (*process_cmdresp)(t_void *priv, t_u8 link_idx,
+				       t_u16 cmdresp_no, t_void *pcmd_buf,
+				       t_void *pioctl);
 	/** rx handler */
 	mlan_status (*process_rx_packet)(t_void *adapter, pmlan_buffer pmbuf);
 	/** event handler */
-	mlan_status (*process_event)(t_void *priv);
+	mlan_status (*process_event)(t_void *priv, t_u8 link_idx);
 	/** txpd handler */
-	t_void *(*process_txpd)(t_void *priv, pmlan_buffer pmbuf);
+	t_void *(*process_txpd)(t_void *priv, pmlan_buffer pmbuf,
+				t_void *pra_list);
 	/** BSS role */
 	mlan_bss_role bss_role;
 } mlan_operations, *pmlan_operations;
+
+/* TID-to-Link Control: DIRECTION MASK bits[1:0] */
+#define T2L_CTRL_DIRECTION_MASK 0x03
+/* TID-to-Link Control: DIRECTION_DL*/
+#define T2L_CTRL_DIRECTION_DL 0x00
+/* TID-to-Link Control: DIRECTION_UP*/
+#define T2L_CTRL_DIRECTION_UL 0x01
+/* TID-to-Link Control: DIRECTION_BOTH*/
+#define T2L_CTRL_DIRECTION_BOTH 0x02
+/* TID-to-Link Control: DEFAULT_MAP_BIT bit 2*/
+#define T2L_CTRL_DEFAULT_MAP_BIT MBIT(2)
+/* TID-to-Link Control: DEFAULT_MAP_BIT bit 5*/
+#define T2L_CTRL_LINK_MAP_SIZE MBIT(5)
+/* all 8 TIDs */
+#define MLO_ALL_TIDS_BITMAP 0xFF
+
+/** per-link TID bitmap */
+typedef struct _t2l_mapping_t {
+	/* one bitmap per link */
+	t_u8 tid_bitmap[MLAN_MAX_LINK_NUM];
+	/* DL / UL / Both */
+	t_u8 direction;
+	/* true = all TIDs on all links */
+	t_u8 default_mapping;
+	/* parse succeeded */
+	t_u8 valid;
+} t2l_mapping;
+
+/** _mlan_link_info data structure */
+typedef struct _mlan_link_info {
+	/** Link ID */
+	int link_id;
+	/** Link MAC address */
+	t_u8 mac_addr[MLAN_MAC_ADDR_LENGTH];
+	/** Media connection status */
+	t_bool media_connected;
+#ifdef UAP_SUPPORT
+	/** Whether UAP interface has started */
+	t_bool uap_bss_started;
+	/**UAP operating channel*/
+	t_u8 uap_channel;
+	/**UAP bandwidth*/
+	t_u8 uap_bandwidth;
+#endif
+	/** Port open flag */
+	t_u8 port_open;
+	/** WMM related variable */
+	wmm_desc_link_t wmm;
+	/** Attempted BSS descriptor */
+	BSSDescriptor_t *pattempted_bss_desc;
+	/** Current SSID/BSSID related parameters*/
+	current_bss_params_t curr_bss_params;
+} mlan_link_info, *pmlan_link_info;
 
 /** Private structure for MLAN */
 typedef struct _mlan_private {
@@ -1167,12 +1232,12 @@ typedef struct _mlan_private {
 	t_u8 bss_priority;
 	/** BSS number */
 	t_u8 bss_num;
+	/** Link index */
+	t_u8 link_idx;
 	/** Frame type */
 	t_u8 frame_type;
 	/** MAC address information */
 	t_u8 curr_addr[MLAN_MAC_ADDR_LENGTH];
-	/** Media connection status */
-	t_bool media_connected;
 	/** current bandcfg */
 	Band_Config_t curr_bandcfg;
 	/** current */
@@ -1290,8 +1355,6 @@ typedef struct _mlan_private {
 	/** GTK rekey data*/
 	mlan_ds_misc_gtk_rekey_data gtk_rekey;
 
-	/** Current SSID/BSSID related parameters*/
-	current_bss_params_t curr_bss_params;
 	/** current channel flags */
 	t_u32 curr_chan_flags;
 	/** User selected bands */
@@ -1310,14 +1373,8 @@ typedef struct _mlan_private {
 	/** FSM variable for 11h support */
 	wlan_11h_interface_state_t intf_state_11h;
 #ifdef UAP_SUPPORT
-	/** Whether UAP interface has started */
-	t_bool uap_bss_started;
 	/** Whether UAP interface start from hostapd */
 	t_bool uap_host_based;
-	/**UAP operating channel*/
-	t_u8 uap_channel;
-	/**UAP bandwidth*/
-	t_u8 uap_bandwidth;
 	/** state variable for UAP Get Info callback */
 	wlan_uap_get_info_cb_t uap_state_chan_cb;
 #endif /* UAP_SUPPORT */
@@ -1454,9 +1511,6 @@ typedef struct _mlan_private {
 	/** Port Control mode */
 	t_u8 port_ctrl_mode;
 
-	/** Port open flag */
-	t_u8 port_open;
-
 	/** Port open flag state at time of association attempt */
 	t_u8 prior_port_status;
 	/** Bypass TX queue */
@@ -1497,6 +1551,12 @@ typedef struct _mlan_private {
 	t_s16 noise;
 	/** rx quality info */
 	t_u16 rx_quality;
+	/** Link info */
+	mlan_link_info links[MLAN_MAX_LINK_NUM];
+	/** Link info number */
+	t_u8 link_num;
+	/** Link index that associcate */
+	t_u8 assoc_link_idx;
 } mlan_private, *pmlan_private;
 
 /** Tx BA stream table */
@@ -1512,6 +1572,8 @@ struct _TxBAStreamTbl {
 	/** BA stream status */
 	baStatus_e ba_status;
 	t_u8 amsdu;
+	/** Link index */
+	t_u8 link_idx;
 };
 
 /** RX reorder table */
@@ -1606,6 +1668,8 @@ struct _cmd_ctrl_node {
 	cmd_ctrl_node *pnext;
 	/** Pointer to priv */
 	pmlan_private priv;
+	/** Link or Card index */
+	t_u8 link_idx;
 	/** Command number */
 	t_u32 cmd_no;
 	/** Command flag */
@@ -1640,6 +1704,7 @@ typedef enum _tdlsStatus_e {
 	TDLS_IN_BASE_CHANNEL,
 	TDLS_IN_OFF_CHANNEL,
 } tdlsStatus_e;
+
 /** station node */
 typedef struct _sta_node sta_node, *psta_node;
 
@@ -1723,10 +1788,13 @@ struct _sta_node {
 	t_u16 aid;
 	/** apple device based on OUI in assoc req */
 	t_u8 is_apple_sta;
+	t_u8 is_dyn_llde;
 	/** vendor oui list */
 	t_u8 vendor_oui[VENDOR_OUI_LEN * MAX_VENDOR_OUI_NUM];
 	/** vendor OUI count */
 	t_u8 vendor_oui_count;
+	/** Link index for association */
+	t_u8 assoc_link_idx;
 };
 
 /** 802.11h State information kept in the 'mlan_adapter' driver structure */
@@ -2134,6 +2202,7 @@ typedef struct _mlan_init_para {
 	t_u8 disable_11h_tpc;
 	t_u8 tpe_ie_ignore;
 	t_u32 amsdu_disable;
+	t_u16 amsdu_rx_size;
 	/* random SN in probe req */
 	t_u8 probe_req_rand_sn;
 } mlan_init_para, *pmlan_init_para;
@@ -2677,10 +2746,10 @@ struct _mlan_adapter {
 	t_u16 max_tx_buf_size;
 	/** Tx buf size */
 	t_u16 tx_buf_size;
-	/** Rx buf size */
-	t_u16 rx_buf_size;
 	/** current tx buf size in fw */
 	t_u16 curr_tx_buf_size;
+	/** Rx buf size: 4k, 8k */
+	t_u16 rx_buf_size;
 	/** flush data flag */
 	t_u8 flush_data;
 	/** STATUS variables */
@@ -3327,11 +3396,31 @@ typedef MLAN_PACK_START struct {
 
 /** Ethernet packet type for EAPOL */
 #define MLAN_ETHER_PKT_TYPE_EAPOL (0x888E)
+/** key info offset: ether_hdr + proto_ver + pkt_type + body_len + key_desc = 14
+ * + 1 + 1 + 2 + 1 */
+#define EAPOL_KEY_INFO_OFF (14 + 5)
+#define EAPOL_KEY_INFO_DESC_VER 0x0007 /* Bits [2:0]: descriptor version */
+#define EAPOL_KEY_INFO_TYPE 0x0008 /* Bit  3: 1=Pairwise, 0=Group */
+#define EAPOL_KEY_INFO_INSTALL 0x0040 /* Bit  6 */
+#define EAPOL_KEY_INFO_ACK 0x0080 /* Bit  7 */
+#define EAPOL_KEY_INFO_MIC 0x0100 /* Bit  8 */
+#define EAPOL_KEY_INFO_SECURE 0x0200 /* Bit  9 */
+#define EAPOL_KEY_INFO_ERROR 0x0400 /* Bit 10 */
+#define EAPOL_KEY_INFO_REQUEST 0x0800 /* Bit 11 */
+#define EAPOL_KEY_INFO_ENCRYPTED 0x1000 /* Bit 12 */
+#define EAPOL_KEY_INFO_SMK 0x2000 /* Bit 13 */
+/** key nonce offset: key_info + key_len + reply_ctl = 2 + 2 + 8 */
+#define EAPOL_KEY_NONCE_OFF (EAPOL_KEY_INFO_OFF + 12)
+/** key nonce length 32 bytes */
+#define EAPOL_KEY_NONCE_LEN 32
+
 #define MLAN_ETHER_PKT_TYPE_ARP (0x0806)
 /** Ethernet packet type for WAPI */
 #define MLAN_ETHER_PKT_TYPE_WAPI (0x88B4)
 /** Ethernet packet type for IP */
 #define MLAN_ETHER_PKT_TYPE_IP (0x0800)
+/** Ethernet packet type for IPV6 */
+#define MLAN_ETHER_PKT_TYPE_IPV6 (0x86DD)
 /** Ethernet packet type for 1905.1a (EASYMESH) */
 #define MLAN_ETHER_PKT_TYPE_1905 (0x893a)
 /** Ethernet packet type offset */
@@ -3341,6 +3430,8 @@ typedef MLAN_PACK_START struct {
 #define MLAN_IP_PROTOCOL_ICMP (0x01)
 /** IP packet Protocol number offset */
 #define MLAN_IP_PROTOCOL_OFFSET (11)
+/** IPV6 packet protocol offset */
+#define MLAN_IPV6_PROTOCOL_OFFSET (8)
 
 /** IP packet Protocol number for TCP */
 #define MLAN_IP_PROTOCOL_TCP (0x06)
@@ -3394,7 +3485,9 @@ void wlan_rxpdinfo_to_radiotapinfo(pmlan_private priv, RxPD *prx_pd,
 
 mlan_status wlan_init_lock_list(pmlan_adapter pmadapter);
 mlan_status wlan_init_priv_lock_list(pmlan_adapter pmadapter, t_u8 start_index);
+void wlan_init_priv_link_lock_list(pmlan_private priv);
 t_void wlan_free_lock_list(pmlan_adapter pmadapter);
+t_void wlan_free_priv_link_lock_list(pmlan_private priv);
 mlan_status wlan_init_timer(pmlan_adapter pmadapter);
 t_void wlan_free_timer(pmlan_adapter pmadapter);
 
@@ -3412,14 +3505,15 @@ mlan_status wlan_init_fw_complete(pmlan_adapter pmadapter);
 mlan_status wlan_shutdown_fw_complete(pmlan_adapter pmadapter);
 
 /** Receive event */
-mlan_status wlan_recv_event(pmlan_private priv, mlan_event_id event_id,
-			    t_void *pmevent);
+mlan_status wlan_recv_event(pmlan_private priv, t_u8 link_idx,
+			    mlan_event_id event_id, t_void *pmevent);
 
 /** Initialize mlan_adapter structure */
 t_void wlan_init_adapter(pmlan_adapter pmadapter);
 
 /** Initialize mlan_private structure */
 mlan_status wlan_init_priv(pmlan_private priv);
+void wlan_init_priv_link_info(pmlan_private priv);
 #ifdef USB
 /** get pcie device from card type */
 mlan_status wlan_get_usb_device(pmlan_adapter pmadapter);
@@ -3434,9 +3528,9 @@ mlan_status wlan_process_dpd_cal_event(pmlan_private pmpriv,
 				       pmlan_buffer pevent);
 
 /** Prepare command */
-mlan_status wlan_prepare_cmd(pmlan_private priv, t_u16 cmd_no, t_u16 cmd_action,
-			     t_u32 cmd_oid, t_void *pioctl_buf,
-			     t_void *pdata_buf);
+mlan_status wlan_prepare_cmd(pmlan_private priv, t_u8 link_idx, t_u16 cmd_no,
+			     t_u16 cmd_action, t_u32 cmd_oid,
+			     t_void *pioctl_buf, t_void *pdata_buf);
 
 /** cmd timeout handler */
 t_void wlan_cmd_timeout_func(t_void *function_context);
@@ -3497,8 +3591,8 @@ mlan_status wlan_misc_ssu(pmlan_adapter pmadapter, pmlan_ioctl_req pioctl_req);
 mlan_status wlan_misc_csi(pmlan_adapter pmadapter, pmlan_ioctl_req pioctl_req);
 mlan_status wlan_cmd_csi(pmlan_private pmpriv, HostCmd_DS_COMMAND *cmd,
 			 t_u16 cmd_action, t_u16 *pdata_buf);
-mlan_status wlan_process_csi_event(pmlan_private pmpriv);
-mlan_status wlan_process_csi_status(pmlan_private pmpriv);
+mlan_status wlan_process_csi_event(pmlan_private pmpriv, t_u8 link_idx);
+mlan_status wlan_process_csi_status(pmlan_private pmpriv, t_u8 link_idx);
 
 mlan_status wlan_misc_hal_phy_cfg(pmlan_adapter pmadapter,
 				  pmlan_ioctl_req pioctl_req);
@@ -3539,9 +3633,12 @@ t_void wlan_cancel_all_pending_cmd(pmlan_adapter pmadapter, t_u8 flag);
 t_void wlan_cancel_pending_ioctl(pmlan_adapter pmadapter,
 				 pmlan_ioctl_req pioctl_req);
 /**Cancel bss pending ioctl */
-t_void wlan_cancel_bss_pending_cmd(pmlan_adapter pmadapter, t_u32 bss_index);
+t_void wlan_cancel_bss_pending_cmd(pmlan_adapter pmadapter, t_u8 link_idx,
+				   t_u32 bss_index);
+
 /** cancel pending BA commands */
 t_void wlan_cancel_pending_ba_commands(pmlan_private priv);
+
 /** Insert command to free queue */
 t_void wlan_insert_cmd_to_free_q(mlan_adapter *pmadapter,
 				 cmd_ctrl_node *pcmd_node);
@@ -3700,7 +3797,7 @@ mlan_status wlan_ret_rx_mgmt_ind(pmlan_private pmpriv, HostCmd_DS_COMMAND *resp,
 				 mlan_ioctl_req *pioctl_buf);
 
 /** Check Power Save condition */
-t_void wlan_check_ps_cond(mlan_adapter *pmadapter);
+t_void wlan_check_ps_cond(mlan_adapter *pmadapter, t_u8 link_idx);
 
 /** handle command for enhanced power save mode */
 mlan_status wlan_cmd_enh_power_mode(pmlan_private pmpriv,
@@ -3716,8 +3813,8 @@ mlan_status wlan_cmd_cfg_data(pmlan_private pmpriv, HostCmd_DS_COMMAND *pcmd,
 			      t_u16 cmd_action, t_u32 cmd_oid,
 			      t_void *pdata_buf);
 /** handle command resp for cfg data */
-mlan_status wlan_ret_cfg_data(pmlan_private pmpriv, HostCmd_DS_COMMAND *resp,
-			      t_void *pioctl_buf);
+mlan_status wlan_ret_cfg_data(pmlan_private pmpriv, t_u8 link_idx,
+			      HostCmd_DS_COMMAND *resp, t_void *pioctl_buf);
 
 /** Process sleep confirm command response */
 void wlan_process_sleep_confirm_resp(pmlan_adapter pmadapter, t_u8 *pbuf,
@@ -3906,6 +4003,7 @@ mlan_status wlan_radio_ioctl_band_cfg(pmlan_adapter pmadapter,
 				      pmlan_ioctl_req pioctl_req);
 
 mlan_status wlan_handle_event_multi_chan_info(pmlan_private pmpriv,
+					      t_u8 link_idx,
 					      pmlan_buffer pevent);
 #ifdef USB
 
@@ -3967,23 +4065,25 @@ mlan_status wlan_process_rx_packet(pmlan_adapter pmadapter, pmlan_buffer pmbuf);
 mlan_status wlan_ops_sta_ioctl(t_void *adapter, pmlan_ioctl_req pioctl_req);
 
 /** cmd handler for station mode */
-mlan_status wlan_ops_sta_prepare_cmd(t_void *priv, t_u16 cmd_no,
+mlan_status wlan_ops_sta_prepare_cmd(t_void *priv, t_u8 link_idx, t_u16 cmd_no,
 				     t_u16 cmd_action, t_u32 cmd_oid,
 				     t_void *pioctl_buf, t_void *pdata_buf,
 				     t_void *pcmd_buf);
 
 /** cmdresp handler for station mode */
-mlan_status wlan_ops_sta_process_cmdresp(t_void *priv, t_u16 cmdresp_no,
-					 t_void *pcmd_buf, t_void *pioctl);
+mlan_status wlan_ops_sta_process_cmdresp(t_void *priv, t_u8 link_idx,
+					 t_u16 cmdresp_no, t_void *pcmd_buf,
+					 t_void *pioctl);
 
 /** rx handler for station mode */
 mlan_status wlan_ops_sta_process_rx_packet(t_void *adapter, pmlan_buffer pmbuf);
 
 /** event handler for station mode */
-mlan_status wlan_ops_sta_process_event(t_void *priv);
+mlan_status wlan_ops_sta_process_event(t_void *priv, t_u8 link_idx);
 
 /** fill txpd for station mode */
-t_void *wlan_ops_sta_process_txpd(t_void *priv, pmlan_buffer pmbuf);
+t_void *wlan_ops_sta_process_txpd(t_void *priv, pmlan_buffer pmbuf,
+				  t_void *pra_list);
 
 /** send init cmd to firmware for station mode */
 mlan_status wlan_ops_sta_init_cmd(t_void *priv, t_u8 first_bss);
@@ -4008,8 +4108,8 @@ mlan_status wlan_cmd_802_11_scan(pmlan_private pmpriv, HostCmd_DS_COMMAND *pcmd,
 				 t_void *pdata_buf);
 
 /** Handler for scan command response */
-mlan_status wlan_ret_802_11_scan(pmlan_private pmpriv, HostCmd_DS_COMMAND *resp,
-				 t_void *pioctl_buf);
+mlan_status wlan_ret_802_11_scan(pmlan_private pmpriv, t_u8 link_idx,
+				 HostCmd_DS_COMMAND *resp, t_void *pioctl_buf);
 
 mlan_status wlan_scan_ioctl(pmlan_adapter pmadapter,
 			    pmlan_ioctl_req pioctl_req);
@@ -4025,8 +4125,10 @@ mlan_status wlan_ret_802_11_scan_ext(pmlan_private pmpriv,
 				     t_void *pioctl_buf);
 /** Handler event for extended scan report */
 mlan_status wlan_handle_event_ext_scan_report(mlan_private *pmpriv,
+					      t_u8 link_idx,
 					      mlan_buffer *pmbuf);
 mlan_status wlan_handle_event_ext_scan_status(mlan_private *pmpriv,
+					      t_u8 link_idx,
 					      mlan_buffer *pmbuf);
 
 /** check network compatibility */
@@ -4052,28 +4154,35 @@ mlan_status wlan_associate(mlan_private *pmpriv, IN t_void *pioctl_buf,
 			   IN BSSDescriptor_t *pBSSDesc);
 
 /** Associate command handler */
-mlan_status wlan_cmd_802_11_associate(mlan_private *pmpriv,
+mlan_status wlan_cmd_802_11_associate(mlan_private *pmpriv, t_u8 link_idx,
 				      HostCmd_DS_COMMAND *cmd,
-				      t_void *pdata_buf);
+				      t_void *pioctl_buf, t_void *pdata_buf);
 
 /** Handler for association command response */
-mlan_status wlan_ret_802_11_associate(mlan_private *pmpriv,
+mlan_status wlan_ret_802_11_associate(mlan_private *pmpriv, t_u8 link_idx,
 				      HostCmd_DS_COMMAND *resp,
 				      t_void *pioctl_buf);
 
 /* Prepapre assoc request TX frame with ack status and send drv event to moal */
-void prepare_and_send_tx_assoc_req_frame(mlan_private *pmpriv,
+void prepare_and_send_tx_assoc_req_frame(mlan_private *pmpriv, t_u8 link_idx,
 					 t_u16 status_code);
 
 /** Reset connected state */
-t_void wlan_reset_connect_state(pmlan_private priv, t_u8 drv_disconnect);
+t_void wlan_reset_connect_state(pmlan_private priv, t_u8 link_idx,
+				t_u8 drv_disconnect);
 
-t_void wlan_2040_coex_event(pmlan_private pmpriv);
+t_void wlan_2040_coex_event(pmlan_private pmpriv, t_u8 link_idx);
 
 /** convert band to radio type */
 t_u8 wlan_band_to_radio_type(t_u16 band);
 /** convert radio_type to band */
 t_u16 radio_type_to_band(t_u8 chanBand);
+
+/** setup supported rates */
+mlan_status wlan_setup_rates_from_bssdesc(mlan_private *pmpriv,
+					  BSSDescriptor_t *pbss_desc,
+					  t_u8 *pout_rates,
+					  t_u32 *pout_rates_size);
 
 /** Disconnect */
 mlan_status wlan_disconnect(mlan_private *pmpriv, mlan_ioctl_req *pioctl_req,
@@ -4090,7 +4199,7 @@ mlan_status wlan_cmd_bgscan_config(mlan_private *pmpriv,
 mlan_status wlan_ret_bgscan_config(mlan_private *pmpriv,
 				   HostCmd_DS_COMMAND *resp,
 				   mlan_ioctl_req *pioctl_buf);
-mlan_status wlan_ret_802_11_bgscan_query(mlan_private *pmpriv,
+mlan_status wlan_ret_802_11_bgscan_query(mlan_private *pmpriv, t_u8 link_idx,
 					 HostCmd_DS_COMMAND *resp,
 					 mlan_ioctl_req *pioctl_buf);
 
@@ -4111,7 +4220,7 @@ t_u8 wlan_get_txpwr_of_chan_from_cfp(mlan_private *pmpriv, t_u16 band,
 t_u32 wlan_find_freq_from_band_chan(t_u16 band, t_u8 chan);
 
 /*  Save a beacon buffer of the current bss descriptor */
-t_void wlan_save_curr_bcn(mlan_private *pmpriv);
+t_void wlan_save_curr_bcn(mlan_private *pmpriv, t_u8 link_idx);
 /*  Free a beacon buffer of the current bss descriptor */
 t_void wlan_free_curr_bcn(mlan_private *pmpriv);
 
@@ -4123,8 +4232,9 @@ t_u32 wlan_index_to_data_rate(pmlan_adapter pmadapter, t_u8 index,
 			      t_u8 rate_info, t_u8 ext_rate_info,
 			      t_bool is_eht);
 /** Get active data rates */
-t_u32 wlan_get_active_data_rates(mlan_private *pmpriv, t_u32 bss_mode,
-				 t_u16 config_bands, WLAN_802_11_RATES rates);
+t_u32 wlan_get_active_data_rates(mlan_private *pmpriv, t_u8 link_idx,
+				 t_u32 bss_mode, t_u16 config_bands,
+				 WLAN_802_11_RATES rates);
 /** Get supported data rates */
 t_u32 wlan_get_supported_rates(mlan_private *pmpriv, t_u32 bss_mode,
 			       t_u16 config_bands, WLAN_802_11_RATES rates);
@@ -4326,7 +4436,8 @@ t_u8 wlan_11d_get_scan_type(pmlan_adapter pmadapter, t_u16 band, t_u8 chan,
 mlan_status wlan_11d_parse_dnld_countryinfo(mlan_private *pmpriv,
 					    BSSDescriptor_t *pBSSDesc);
 /** Prepare 11D domain information for download */
-mlan_status wlan_11d_prepare_dnld_domain_info_cmd(mlan_private *pmpriv);
+mlan_status wlan_11d_prepare_dnld_domain_info_cmd(mlan_private *pmpriv,
+						  t_u8 link_idx);
 /** Parse 11D country information into domain info */
 mlan_status wlan_11d_parse_domain_info(
 	pmlan_adapter pmadapter, IEEEtypes_CountryInfoFullSet_t *country_info,
@@ -4368,8 +4479,8 @@ t_void wlan_delete_station_entry(mlan_private *priv, t_u8 *mac);
 sta_node *wlan_add_station_entry(mlan_private *priv, t_u8 *mac);
 /** process uap rx packet */
 
-void wlan_check_sta_capability(pmlan_private priv, pmlan_buffer pevent,
-			       sta_node *sta_ptr);
+void wlan_check_sta_capability(pmlan_private priv, t_u8 link_idx,
+			       pmlan_buffer pevent, sta_node *sta_ptr);
 /** find specific ie */
 t_u8 *wlan_get_specific_ie(pmlan_private priv, t_u8 *ie_buf, t_u16 ie_len,
 			   IEEEtypes_ElementId_e id, t_u8 ext_id);
@@ -4593,10 +4704,10 @@ mlan_status wlan_cmd_mem_access(HostCmd_DS_COMMAND *cmd, t_u16 cmd_action,
 				t_void *pdata_buf);
 mlan_status wlan_cmd_gpio_cfg_ops(HostCmd_DS_COMMAND *cmd, t_u16 cmd_action,
 				  t_void *pdata_buf);
-mlan_status wlan_cmd_802_11_mac_address(pmlan_private pmpriv,
+mlan_status wlan_cmd_802_11_mac_address(pmlan_private pmpriv, t_u8 link_idx,
 					HostCmd_DS_COMMAND *cmd,
 					t_u16 cmd_action);
-mlan_status wlan_ret_802_11_mac_address(pmlan_private pmpriv,
+mlan_status wlan_ret_802_11_mac_address(pmlan_private pmpriv, t_u8 link_idx,
 					HostCmd_DS_COMMAND *resp,
 					mlan_ioctl_req *pioctl_buf);
 
@@ -4608,7 +4719,7 @@ t_void wlan_update_non_tdls_ralist(mlan_private *priv, t_u8 *mac,
 				   t_u8 tx_pause);
 mlan_status wlan_misc_ioctl_tdls_config(pmlan_adapter pmadapter,
 					pmlan_ioctl_req pioctl_req);
-void wlan_11n_send_delba_to_peer(mlan_private *priv, t_u8 *ra);
+void wlan_11n_send_delba_to_peer(mlan_private *priv, t_u8 link_idx, t_u8 *ra);
 void wlan_process_tdls_action_frame(pmlan_private priv, t_u8 *pbuf, t_u32 len);
 mlan_status wlan_misc_ioctl_tdls_oper(pmlan_adapter pmadapter,
 				      pmlan_ioctl_req pioctl_req);
@@ -4776,7 +4887,7 @@ mlan_status wlan_ret_drcs_cfg(pmlan_private pmpriv,
 			      const HostCmd_DS_COMMAND *resp,
 			      mlan_ioctl_req *pioctl_buf);
 
-void wlan_bt_coex_wlan_param_update_event(pmlan_private priv,
+void wlan_bt_coex_wlan_param_update_event(pmlan_private priv, t_u8 link_idx,
 					  pmlan_buffer pevent);
 
 mlan_status wlan_misc_ioctl_lte_coex_band_cfg(pmlan_adapter pmadapter,
@@ -4894,8 +5005,8 @@ mlan_status wlan_cmd_ps_inactivity_timeout(pmlan_private pmpriv,
 					   HostCmd_DS_COMMAND *cmd,
 					   t_u16 cmd_action, t_void *pdata_buf);
 
-t_u8 wlan_ieee_rateid_to_mrvl_rateid(mlan_private *priv, t_u16 IeeeMacRate,
-				     t_u8 *dst_mac);
+t_u8 wlan_ieee_rateid_to_mrvl_rateid(mlan_private *priv, t_u8 link_idx,
+				     t_u16 IeeeMacRate, t_u8 *dst_mac);
 t_u8 wlan_mrvl_rateid_to_ieee_rateid(t_u8 rate);
 
 t_u8 wlan_get_center_freq_idx(mlan_private *pmpriv, t_u16 band, t_u32 pri_chan,
@@ -4931,6 +5042,23 @@ mlan_status wlan_cmd_config_dyn_bw(pmlan_private pmpriv,
 				   t_void *pdata_buf);
 mlan_status wlan_ret_dyn_bw(pmlan_private pmpriv, HostCmd_DS_COMMAND *resp,
 			    mlan_ioctl_req *pioctl_buf);
+
+/**
+ *  @brief check if any link in media_connected state
+ *
+ *  @param pmpriv 	    A pointer to mlan_private structure
+ *
+ *  @return  MTRUE/MFALSE;
+ */
+static INLINE t_u8 wlan_is_link_media_connected(pmlan_private pmpriv)
+{
+	t_u8 i;
+	for (i = 0; i < MLAN_MAX_LINK_NUM; i++) {
+		if (pmpriv->links[i].media_connected)
+			return MTRUE;
+	}
+	return MFALSE;
+}
 
 #ifdef UAP_SUPPORT
 /** wacp mode misc ioctl */
@@ -5132,6 +5260,95 @@ static INLINE int wlan_is_cmd_pending(mlan_adapter *pmadapter)
 		ret = MFALSE;
 	wlan_release_cmd_lock(pmadapter);
 	return ret;
+}
+
+/**
+ *  @brief This function returns link_idx based on liink_idx within
+ * mlan_ioctl_req
+ *
+ *  @param pioctl_req   A pointer to mlan_ioctl_req structure
+ *
+ *  @return           A link index or default index for not found
+ */
+static INLINE t_u8 wlan_get_link_idx_by_ioctl_req(pmlan_ioctl_req pioctl_req)
+{
+	return pioctl_req ? pioctl_req->link_idx : DEFAULT_LINK_IDX;
+}
+
+/**
+ *  @brief Get link index by MAC address
+ *
+ *  @param pmpriv    	A pointer to mlan_private structure
+ *  @param mac_addr     A pointer to ext-ap's mac address or
+ *                      peer station mac address
+ *
+ *  @return		        MLAN_STATUS_SUCCESS --success
+ */
+static INLINE t_u8 wlan_get_link_idx_by_mac_addr(pmlan_private pmpriv,
+						 t_u8 *mac_addr)
+{
+	t_u8 link_idx = DEFAULT_LINK_IDX;
+#ifdef UAP_SUPPORT
+	sta_node *sta_ptr = MNULL;
+#endif
+	if (!mac_addr)
+		return DEFAULT_LINK_IDX;
+#ifdef UAP_SUPPORT
+	if (GET_BSS_ROLE(pmpriv) == MLAN_BSS_ROLE_UAP) {
+		sta_ptr = wlan_get_station_entry(pmpriv, mac_addr);
+		if (sta_ptr)
+			return sta_ptr->assoc_link_idx;
+	}
+#endif
+#ifdef STA_SUPPORT
+	if (GET_BSS_ROLE(pmpriv) == MLAN_BSS_ROLE_STA) {
+		for (link_idx = 0; link_idx < MLAN_MAX_LINK_NUM; link_idx++) {
+			if (!memcmp(pmpriv->adapter,
+				    pmpriv->links[link_idx]
+					    .curr_bss_params.bss_descriptor
+					    .mac_address,
+				    mac_addr, MLAN_MAC_ADDR_LENGTH))
+				return link_idx;
+		}
+	}
+#endif
+	return DEFAULT_LINK_IDX;
+}
+
+#ifdef UAP_SUPPORT
+/**
+ *  @brief check if any link in uap_bss_started status
+ *
+ *  @param pmpriv 	    A pointer to mlan_private structure
+ *
+ *  @return  MTRUE/MFALSE;
+ */
+static INLINE t_u8 wlan_is_link_uap_bss_started(pmlan_private pmpriv)
+{
+	t_u8 i;
+	for (i = 0; i < MLAN_MAX_LINK_NUM; i++) {
+		if (pmpriv->links[i].uap_bss_started)
+			return MTRUE;
+	}
+	return MFALSE;
+}
+#endif
+
+/**
+ *  @brief check if any link in port open status
+ *
+ *  @param pmpriv     A pointer to mlan_private structure
+ *
+ *  @return           MTRUE/MFALSE;
+ */
+static INLINE t_u8 wlan_is_link_port_open(pmlan_private pmpriv)
+{
+	t_u8 i;
+	for (i = 0; i < MLAN_MAX_LINK_NUM; i++) {
+		if (pmpriv->links[i].port_open)
+			return MTRUE;
+	}
+	return MFALSE;
 }
 
 /** Get BSS number from priv */
@@ -5427,6 +5644,10 @@ static INLINE void wlan_free_amsdu_txq(pmlan_adapter pmadapter)
 
 t_u8 wlan_is_ralist_ready_to_send(mlan_adapter *pmadapter, raListTbl *ra_list);
 extern void print_chan_switch_block_event(t_u16 reason_code);
+t_void wlan_reset_link_info(pmlan_private priv, t_u8 idx);
+t_void wlan_reset_all_links_info(pmlan_private priv);
+t_u8 wlan_sae_group_field_lens(t_u16 group_id, t_u16 *scalar_len,
+			       t_u16 *element_len);
 
 static inline t_bool wlan_copy_on_tx_enabled(const mlan_adapter *adapter)
 {
@@ -5437,6 +5658,8 @@ static inline t_bool wlan_copy_on_rx_enabled(const mlan_adapter *adapter)
 {
 	return adapter->init_para.copy_on_rx;
 }
+t_void wlan_reset_link_info(pmlan_private priv, t_u8 idx);
+t_void wlan_reset_all_links_info(pmlan_private priv);
 
 #ifdef SECURE_HOST
 mlan_status wlan_adapter_func_init(pmlan_adapter pmadapter);
@@ -5446,6 +5669,7 @@ mlan_status wlan_process_secure_host_event(pmlan_private pmpriv, t_u8 *data,
 					   t_u32 len);
 #endif
 mlan_status mlan_read_meta_data(mlan_adapter *pmadapter, pmlan_fw_image pmfw);
+
 mlan_status wlan_cmd_mfg_set_debug_temperature(pmlan_private pmpriv,
 					       HostCmd_DS_COMMAND *cmd,
 					       t_u16 cmd_action,
@@ -5460,4 +5684,9 @@ mlan_status wlan_ret_mfg_rf_rx_bssid_filter(pmlan_private pmpriv,
 #endif
 extern mlan_status wlan_misc_ioctl_random_sn(pmlan_adapter pmadapter,
 					     mlan_ioctl_req *pioctl_req);
+mlan_status wlan_cmd_hshl_ctrl(pmlan_private pmpriv, HostCmd_DS_COMMAND *cmd,
+			       t_u16 cmd_action, t_pvoid pdata_buf);
+mlan_status wlan_ret_hshl_ctrl(pmlan_private pmpriv, HostCmd_DS_COMMAND *resp,
+			       mlan_ioctl_req *pioctl_buf);
+
 #endif /* !_MLAN_MAIN_H_ */

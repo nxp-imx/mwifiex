@@ -215,8 +215,7 @@ static const struct _mlan_pcie_card_reg mlan_reg_pcie9098 = {
 };
 #endif
 
-#if defined(PCIE9098) || defined(PCIE9097) || defined(PCIEAW693) ||            \
-	defined(PCIEIW624)
+#if defined(PCIE9098) || defined(PCIE9097) || defined(PCIEIW624)
 static const struct _mlan_card_info mlan_card_info_pcie9098 = {
 	.max_tx_buf_size = MLAN_TX_DATA_BUF_SIZE_4K,
 	.v16_fw_api = 1,
@@ -226,6 +225,18 @@ static const struct _mlan_card_info mlan_card_info_pcie9098 = {
 	.support_11mc = 1,
 };
 #endif
+
+#if defined(PCIEAW693)
+static const struct _mlan_card_info mlan_card_info_pcieaw693 = {
+	.max_tx_buf_size = MLAN_TX_DATA_BUF_SIZE_4K,
+	.v16_fw_api = 1,
+	.v17_fw_api = 1,
+	.supp_ps_handshake = 0,
+	.default_11n_tx_bf_cap = DEFAULT_11N_TX_BF_CAP_2X2,
+	.support_11mc = 1,
+};
+#endif
+
 /********************************************************
  * Global Variables
  ********************************************************
@@ -1423,6 +1434,11 @@ static mlan_status wlan_pcie_delete_txbd_ring(mlan_adapter *pmadapter)
 #endif
 
 	ENTER();
+	if (!pmadapter->pcard_pcie->txbd_ring_vbase) {
+		PRINTM(MINFO, "TXBD ring not allocated, skipping delete\n");
+		LEAVE();
+		return MLAN_STATUS_SUCCESS;
+	}
 
 	for (i = 0; i < pmadapter->pcard_pcie->txrx_bd_size; i++) {
 		if (pmadapter->pcard_pcie->tx_buf_list[i]) {
@@ -1605,8 +1621,7 @@ static mlan_status wlan_pcie_create_rxbd_ring(mlan_adapter *pmadapter)
 				    pmadapter->pmoal_handle,
 				    pmbuf->pbuf + pmbuf->data_offset,
 				    &pmbuf->buf_pa, pmadapter->rx_buf_size,
-				    PCI_DMA_FROMDEVICE) ==
-			    MLAN_STATUS_FAILURE) {
+				    PCI_DMA_FROMDEVICE)) {
 				PRINTM(MERROR,
 				       "Rx ring create : moal_map_memory failed\n");
 				wlan_pcie_delete_rxbd_ring(pmadapter);
@@ -1725,6 +1740,12 @@ static mlan_status wlan_pcie_delete_rxbd_ring(mlan_adapter *pmadapter)
 	const t_bool unmap_buffers = !wlan_copy_on_rx_enabled(pmadapter);
 
 	ENTER();
+	if (!pmadapter->pcard_pcie->rxbd_ring_vbase) {
+		PRINTM(MINFO, "RXBD ring not allocated, skipping delete\n");
+		LEAVE();
+		return MLAN_STATUS_SUCCESS;
+	}
+
 	for (i = 0; i < pmadapter->pcard_pcie->txrx_bd_size; i++) {
 		if (pmadapter->pcard_pcie->rx_buf_list[i]) {
 			pmbuf = pmadapter->pcard_pcie->rx_buf_list[i];
@@ -3373,7 +3394,8 @@ static mlan_status wlan_pcie_reattach_handle(mlan_adapter *pmadapter,
 			pmadapter->callbacks.moal_spin_unlock(
 				pmadapter->pmoal_handle,
 				pmadapter->rx_refill_start_index.plock);
-			wlan_recv_event(priv, MLAN_EVENT_ID_DRV_DEFER_HANDLING,
+			wlan_recv_event(priv, DEFAULT_LINK_IDX,
+					MLAN_EVENT_ID_DRV_DEFER_HANDLING,
 					MNULL);
 		}
 	}
@@ -3507,7 +3529,6 @@ static mlan_status wlan_pcie_process_recv_data(mlan_adapter *pmadapter)
 			mlan_buffer *staged_buf =
 				pmadapter->pcard_pcie
 					->rx_coherent_buf_list[rd_index];
-
 			pcb->moal_dma_sync_to_cpu(pmadapter->pmoal_handle,
 						  pmadapter->rx_buf_size,
 						  staged_buf->buf_pa,
@@ -3523,7 +3544,7 @@ static mlan_status wlan_pcie_process_recv_data(mlan_adapter *pmadapter)
 				   pmadapter->pmoal_handle,
 				   pmbuf->pbuf + pmbuf->data_offset,
 				   pmbuf->buf_pa, pmadapter->rx_buf_size,
-				   PCI_DMA_FROMDEVICE) == MLAN_STATUS_FAILURE) {
+				   PCI_DMA_FROMDEVICE)) {
 			PRINTM(MERROR,
 			       "RECV DATA: moal_unmap_memory failed.\n");
 			ret = MLAN_STATUS_FAILURE;
@@ -4506,7 +4527,7 @@ static mlan_status wlan_pcie_prog_fw_w_helper(mlan_adapter *pmadapter,
 		if (offset >= firmware_len)
 			break;
 
-		for (tries = 0; tries < MAX_POLL_TRIES; tries++) {
+		for (tries = 0; tries < (BOOTROM_READY_POLL_TRIES); tries++) {
 			ret = pcb->moal_read_reg(
 				pmadapter->pmoal_handle,
 				pmadapter->pcard_pcie->reg->reg_scratch_2,
@@ -4651,7 +4672,12 @@ static mlan_status wlan_pcie_prog_fw_w_helper(mlan_adapter *pmadapter,
 
 	PRINTM(MMSG, "FW download over, size %d bytes\n", offset);
 
-	ret = MLAN_STATUS_SUCCESS;
+	if (offset) {
+		ret = MLAN_STATUS_SUCCESS;
+	} else {
+		/* Return if 0 bytes download */
+		ret = MLAN_STATUS_FAILURE;
+	}
 done:
 	if (pmbuf)
 		wlan_free_mlan_buffer(pmadapter, pmbuf);
@@ -4713,7 +4739,7 @@ mlan_status wlan_get_pcie_device(pmlan_adapter pmadapter)
 #ifdef PCIEAW693
 	case CARD_TYPE_PCIEAW693:
 		pmadapter->pcard_pcie->reg = &mlan_reg_pcieaw693;
-		pmadapter->pcard_info = &mlan_card_info_pcie9098;
+		pmadapter->pcard_info = &mlan_card_info_pcieaw693;
 		pmadapter->pcard_pcie->txrx_bd_size = ADMA_DEF_TXRX_BD;
 		pmadapter->pcard_pcie->txrx_num_desc = TXRX_DEF_NUM_DESC;
 		break;
@@ -4896,6 +4922,7 @@ static mlan_status wlan_process_pcie_int_status(mlan_adapter *pmadapter)
 				pmadapter->pmoal_handle, 3, 0);
 			wlan_recv_event(
 				wlan_get_priv(pmadapter, MLAN_BSS_ROLE_ANY),
+				DEFAULT_LINK_IDX,
 				MLAN_EVENT_ID_DRV_DEFER_TX_COMPLTE, MNULL);
 		}
 		if (pcie_ireg &
@@ -4912,11 +4939,13 @@ static mlan_status wlan_process_pcie_int_status(mlan_adapter *pmadapter)
 				pmadapter->pmoal_handle, 0, 0);
 			wlan_recv_event(wlan_get_priv(pmadapter,
 						      MLAN_BSS_ROLE_ANY),
+					DEFAULT_LINK_IDX,
 					MLAN_EVENT_ID_DRV_DEFER_RX_DATA, MNULL);
 			if (wlan_is_tx_pending(pmadapter))
 				wlan_recv_event(
 					wlan_get_priv(pmadapter,
 						      MLAN_BSS_ROLE_ANY),
+					DEFAULT_LINK_IDX,
 					MLAN_EVENT_ID_DRV_DEFER_TX_COMPLTE,
 					MNULL);
 		}
@@ -4928,6 +4957,7 @@ static mlan_status wlan_process_pcie_int_status(mlan_adapter *pmadapter)
 			pmadapter->pcie_event_int = MTRUE;
 			wlan_recv_event(
 				wlan_get_priv(pmadapter, MLAN_BSS_ROLE_ANY),
+				DEFAULT_LINK_IDX,
 				MLAN_EVENT_ID_DRV_DEFER_HANDLING, MNULL);
 		}
 		if (pcie_ireg &
@@ -4942,6 +4972,7 @@ static mlan_status wlan_process_pcie_int_status(mlan_adapter *pmadapter)
 
 			wlan_recv_event(wlan_get_priv(pmadapter,
 						      MLAN_BSS_ROLE_ANY),
+					DEFAULT_LINK_IDX,
 					MLAN_EVENT_ID_DRV_DEFER_CMDRESP, MNULL);
 		}
 #if defined(PCIE9098) || defined(PCIE9097) || defined(PCIEAW693) ||            \
@@ -4955,6 +4986,7 @@ static mlan_status wlan_process_pcie_int_status(mlan_adapter *pmadapter)
 			PRINTM(MINFO, "<--- CMD DNLD DONE Interrupt --->\n");
 			wlan_recv_event(
 				wlan_get_priv(pmadapter, MLAN_BSS_ROLE_ANY),
+				DEFAULT_LINK_IDX,
 				MLAN_EVENT_ID_DRV_DEFER_HANDLING, MNULL);
 		}
 #endif
@@ -5498,8 +5530,8 @@ mlan_status wlan_alloc_pcie_dummy_tx_buf(pmlan_adapter pmadapter)
  *  @brief This function allocates the PCIE ring buffers
  *
  *  The following initializations steps are followed -
- *      - Allocate TXBD ring buffers
- *      - Allocate RXBD ring buffers
+ *      - Allocate TXBD ring buffers -- PCIE8997
+ *      - Allocate RXBD ring buffers -- PCIE8997
  *      - Allocate event BD ring buffers
  *      - Allocate command and command response buffer
  *      - Allocate sleep cookie buffer
@@ -5513,6 +5545,7 @@ mlan_status wlan_alloc_pcie_ring_buf(pmlan_adapter pmadapter)
 	mlan_status ret = MLAN_STATUS_SUCCESS;
 
 	ENTER();
+	PRINTM(MCMND, "PCIE: wlan_alloc_pcie_ring_buf\n");
 #if defined(PCIE9098) || defined(PCIE9097) || defined(PCIEAW693) ||            \
 	defined(PCIEIW624)
 	if ((pmadapter->card_type == CARD_TYPE_PCIE9098) ||
@@ -5523,12 +5556,21 @@ mlan_status wlan_alloc_pcie_ring_buf(pmlan_adapter pmadapter)
 	}
 #endif
 	pmadapter->pcard_pcie->cmdrsp_buf = MNULL;
-	ret = wlan_pcie_create_txbd_ring(pmadapter);
-	if (ret)
-		goto err_cre_txbd;
-	ret = wlan_pcie_create_rxbd_ring(pmadapter);
-	if (ret)
-		goto err_cre_rxbd;
+#ifdef PCIE8997
+	if (!pmadapter->pcard_pcie->reg->use_adma) {
+		ret = wlan_pcie_create_txbd_ring(pmadapter);
+		if (ret) {
+			LEAVE();
+			return ret;
+		}
+		ret = wlan_pcie_create_rxbd_ring(pmadapter);
+		if (ret) {
+			wlan_pcie_delete_txbd_ring(pmadapter);
+			LEAVE();
+			return ret;
+		}
+	}
+#endif
 	ret = wlan_pcie_create_evtbd_ring(pmadapter);
 	if (ret)
 		goto err_cre_evtbd;
@@ -5539,14 +5581,65 @@ mlan_status wlan_alloc_pcie_ring_buf(pmlan_adapter pmadapter)
 err_alloc_cmdbuf:
 	wlan_pcie_delete_evtbd_ring(pmadapter);
 err_cre_evtbd:
-	wlan_pcie_delete_rxbd_ring(pmadapter);
-err_cre_rxbd:
-	wlan_pcie_delete_txbd_ring(pmadapter);
-err_cre_txbd:
-
 	LEAVE();
 	return ret;
 }
+
+#if defined(PCIE9098) || defined(PCIE9097) || defined(PCIEAW693) ||            \
+	defined(PCIEIW624)
+/**
+ *  @brief This function allocates ADMA/HDDS ring buffers
+ *
+ *  The following initializations steps are followed -
+ *      - Allocate TXBD ring buffers
+ *      - Allocate RXBD ring buffers
+ *      - Allocate HDDS TX/RX ring buffers
+ *
+ *  @param pmadapter  A pointer to mlan_adapter structure
+ *
+ *  @return           MLAN_STATUS_SUCCESS or MLAN_STATUS_FAILURE
+ */
+mlan_status wlan_alloc_adma_txrx_ring_buf(pmlan_adapter pmadapter)
+{
+	mlan_status ret = MLAN_STATUS_SUCCESS;
+	pmlan_callbacks pcb = &pmadapter->callbacks;
+	ENTER();
+	if (!pmadapter->pcard_pcie->reg->use_adma) {
+		LEAVE();
+		return ret;
+	}
+	PRINTM(MCMND, "PCIE: wlan_alloc_adma_txrx_ring_buf\n");
+	ret = wlan_pcie_create_txbd_ring(pmadapter);
+	if (ret)
+		goto err_cre_txbd;
+	ret = wlan_pcie_create_rxbd_ring(pmadapter);
+	if (ret)
+		goto err_cre_rxbd;
+	/** config ADMA for Tx Data */
+	wlan_init_adma(pmadapter, ADMA_TX_DATA,
+		       pmadapter->pcard_pcie->txbd_ring_pbase,
+		       pmadapter->pcard_pcie->txrx_num_desc, MTRUE);
+	/** config ADMA for Rx Data */
+	wlan_init_adma(pmadapter, ADMA_RX_DATA,
+		       pmadapter->pcard_pcie->rxbd_ring_pbase,
+		       pmadapter->pcard_pcie->txrx_num_desc, MTRUE);
+	/* Write the RX ring write pointer in to REG_RXBD_WRPTR */
+	if (pcb->moal_write_reg(pmadapter->pmoal_handle,
+				pmadapter->pcard_pcie->reg->reg_rxbd_wrptr,
+				pmadapter->pcard_pcie->rxbd_wrptr)) {
+		PRINTM(MERROR, "Init FW: failed to write REG_RXBD_WRPTR\n");
+		ret = MLAN_STATUS_FAILURE;
+		goto err_cre_rxbd;
+	}
+	LEAVE();
+	return ret;
+err_cre_rxbd:
+	wlan_pcie_delete_txbd_ring(pmadapter);
+err_cre_txbd:
+	LEAVE();
+	return ret;
+}
+#endif
 
 /**
  *  @brief This function frees the allocated ring buffers.
@@ -5565,7 +5658,7 @@ err_cre_txbd:
 mlan_status wlan_free_pcie_ring_buf(pmlan_adapter pmadapter)
 {
 	ENTER();
-
+	PRINTM(MCMND, "PCIE: wlan free pcie ring buf\n");
 	wlan_pcie_delete_cmdrsp_buf(pmadapter);
 	wlan_pcie_delete_evtbd_ring(pmadapter);
 	wlan_pcie_delete_rxbd_ring(pmadapter);
@@ -5659,7 +5752,7 @@ mlan_status wlan_set_pcie_buf_config(mlan_private *pmpriv)
 						 32));
 		host_spec.evtbd_count = wlan_cpu_to_le32(MLAN_MAX_EVT_BD);
 
-		ret = wlan_prepare_cmd(pmpriv,
+		ret = wlan_prepare_cmd(pmpriv, DEFAULT_LINK_IDX,
 				       HostCmd_CMD_PCIE_HOST_BUF_DETAILS,
 				       HostCmd_ACT_GEN_SET, 0, MNULL,
 				       &host_spec);
@@ -5683,7 +5776,7 @@ mlan_status wlan_set_pcie_buf_config(mlan_private *pmpriv)
 			pcie_adma_cfg.evt_ring_size = MLAN_MAX_EVT_BD;
 			pcie_adma_cfg.int_mode =
 				pmadapter->pcard_pcie->pcie_int_mode;
-			ret = wlan_prepare_cmd(pmpriv,
+			ret = wlan_prepare_cmd(pmpriv, DEFAULT_LINK_IDX,
 					       HostCmd_CMD_PCIE_ADMA_INIT,
 					       HostCmd_ACT_GEN_SET, 0, MNULL,
 					       &pcie_adma_cfg);
@@ -5693,14 +5786,6 @@ mlan_status wlan_set_pcie_buf_config(mlan_private *pmpriv)
 				ret = MLAN_STATUS_FAILURE;
 			}
 		}
-		/** config ADMA for Tx Data */
-		wlan_init_adma(pmadapter, ADMA_TX_DATA,
-			       pmadapter->pcard_pcie->txbd_ring_pbase,
-			       pmadapter->pcard_pcie->txrx_num_desc, MTRUE);
-		/** config ADMA for Rx Data */
-		wlan_init_adma(pmadapter, ADMA_RX_DATA,
-			       pmadapter->pcard_pcie->rxbd_ring_pbase,
-			       pmadapter->pcard_pcie->txrx_num_desc, MTRUE);
 		/** config ADMA for Rx Event */
 		wlan_init_adma(pmadapter, ADMA_EVENT,
 			       pmadapter->pcard_pcie->evtbd_ring_pbase,

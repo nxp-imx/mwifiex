@@ -506,6 +506,11 @@ mlan_status wlan_pcie_host_to_card(pmlan_private pmpriv, t_u8 type,
 				   mlan_buffer *mbuf, mlan_tx_param *tx_param);
 /** Ring buffer allocation function */
 mlan_status wlan_alloc_pcie_ring_buf(pmlan_adapter pmadapter);
+#if defined(PCIE9098) || defined(PCIE9097) || defined(PCIEAW693) ||            \
+	defined(PCIEIW624)
+/** Ring buffer allocation function */
+mlan_status wlan_alloc_adma_txrx_ring_buf(pmlan_adapter pmadapter);
+#endif
 /** Ring buffer deallocation function */
 mlan_status wlan_free_pcie_ring_buf(pmlan_adapter pmadapter);
 /** Ring buffer cleanup function, e.g. on deauth */

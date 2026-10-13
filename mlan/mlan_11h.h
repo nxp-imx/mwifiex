@@ -64,28 +64,32 @@ extern mlan_status wlan_11h_config_slave_radar_det(mlan_private *priv,
 						   t_bool enable);
 
 /** Checks all interfaces and updates radar detect flags if necessary */
-extern mlan_status wlan_11h_check_update_radar_det_state(mlan_private *pmpriv);
+extern mlan_status wlan_11h_check_update_radar_det_state(mlan_private *pmpriv,
+							 t_u8 link_idx);
 #ifdef UAP_SUPPORT
 /** update dfs master state from uap interface */
-void wlan_11h_update_dfs_master_state_by_uap(mlan_private *pmpriv);
+void wlan_11h_update_dfs_master_state_by_uap(mlan_private *pmpriv,
+					     t_u8 link_idx);
 /** update dfs master when station disconnected */
-void wlan_11h_update_dfs_master_state_on_disconect(mlan_private *priv);
+void wlan_11h_update_dfs_master_state_on_disconect(mlan_private *priv,
+						   t_u8 link_idx);
 /** update dfs master state from STA interface */
-void wlan_11h_update_dfs_master_state_by_sta(mlan_private *pmpriv);
+void wlan_11h_update_dfs_master_state_by_sta(mlan_private *pmpriv,
+					     t_u8 link_idx);
 #endif
 
 /** Return 1 if 11h is active in the firmware, 0 if it is inactive */
 extern t_bool wlan_11h_is_active(mlan_private *priv);
 
 /** Enable the tx interface and record the new transmit state */
-extern void wlan_11h_tx_enable(mlan_private *priv);
+extern void wlan_11h_tx_enable(mlan_private *priv, t_u8 link_idx);
 
 /** Disable the tx interface and record the new transmit state */
-extern void wlan_11h_tx_disable(mlan_private *priv);
+extern void wlan_11h_tx_disable(mlan_private *priv, t_u8 link_idx);
 
 /** Activate 11h extensions in the firmware */
-extern mlan_status wlan_11h_activate(mlan_private *priv, t_void *pioctl_buf,
-				     t_bool flag);
+extern mlan_status wlan_11h_activate(mlan_private *priv, t_u8 link_idx,
+				     t_void *pioctl_buf, t_bool flag);
 
 /** Initialize the 11h device structure */
 extern void wlan_11h_init(mlan_adapter *pmadapter);
@@ -103,7 +107,7 @@ extern t_u8 wlan_11h_get_csa_closed_channel(mlan_private *priv);
 extern t_bool wlan_11h_radar_detect_required(mlan_private *priv, t_u8 channel);
 
 /** Perform a standard availibility check on the specified channel */
-extern t_s32 wlan_11h_issue_radar_detect(mlan_private *priv,
+extern t_s32 wlan_11h_issue_radar_detect(mlan_private *priv, t_u8 link_idx,
 					 pmlan_ioctl_req pioctl_req,
 					 t_u8 channel, Band_Config_t bandcfg);
 
@@ -111,24 +115,26 @@ extern t_s32 wlan_11h_issue_radar_detect(mlan_private *priv,
 extern mlan_status wlan_11h_check_chan_report(mlan_private *priv, t_u8 chan);
 
 /** Add any 11h TLVs necessary to complete an adhoc start command */
-extern t_s32 wlan_11h_process_start(mlan_private *priv, t_u8 **ppbuffer,
+extern t_s32 wlan_11h_process_start(mlan_private *priv, t_u8 link_idx,
+				    t_u8 **ppbuffer,
 				    IEEEtypes_CapInfo_t *pcap_info,
 				    t_u32 channel,
 				    wlan_11h_bss_info_t *p11h_bss_info);
 
 /** Add any 11h TLVs necessary to complete a join command (adhoc or infra) */
-extern t_s32 wlan_11h_process_join(mlan_private *priv, t_u8 **ppbuffer,
+extern t_s32 wlan_11h_process_join(mlan_private *priv, t_u8 link_idx,
+				   t_u8 **ppbuffer,
 				   IEEEtypes_CapInfo_t *pcap_info, t_u16 band,
 				   t_u32 channel,
 				   wlan_11h_bss_info_t *p11h_bss_info);
 
 /** Complete the firmware command preparation for an 11h command function */
-extern mlan_status wlan_11h_cmd_process(mlan_private *priv,
+extern mlan_status wlan_11h_cmd_process(mlan_private *priv, t_u8 link_idx,
 					HostCmd_DS_COMMAND *pcmd_ptr,
 					t_void *pinfo_buf);
 
 /** Process the response of an 11h firmware command */
-extern mlan_status wlan_11h_cmdresp_process(mlan_private *priv,
+extern mlan_status wlan_11h_cmdresp_process(mlan_private *priv, t_u8 link_idx,
 					    const HostCmd_DS_COMMAND *resp);
 
 /** Receive IEs from scan processing and record any needed info for 11h */
@@ -137,7 +143,8 @@ extern mlan_status wlan_11h_process_bss_elem(mlan_adapter *pmadapter,
 					     const t_u8 *pelement);
 
 /** Handler for EVENT_CHANNEL_SWITCH_ANN */
-extern mlan_status wlan_11h_handle_event_chanswann(mlan_private *priv);
+extern mlan_status wlan_11h_handle_event_chanswann(mlan_private *priv,
+						   t_u8 link_idx);
 
 /** Handler for EVENT_CHANNEL_REPORT_RDY */
 extern mlan_status wlan_11h_handle_event_chanrpt_ready(mlan_private *priv,
@@ -151,7 +158,7 @@ mlan_status wlan_11h_print_event_radar_detected(mlan_private *priv,
 						t_u8 *radar_chan,
 						t_u8 *bandwidth);
 
-t_s32 wlan_11h_cancel_radar_detect(mlan_private *priv);
+t_s32 wlan_11h_cancel_radar_detect(mlan_private *priv, t_u8 link_idx);
 /** Handler for DFS_TESTING IOCTL */
 extern mlan_status wlan_11h_ioctl_dfs_testing(pmlan_adapter pmadapter,
 					      pmlan_ioctl_req pioctl_req);
@@ -192,18 +199,19 @@ void wlan_11h_set_dfs_check_chan(mlan_private *priv, t_u8 chan, t_u8 bandwidth);
 
 #ifdef UAP_SUPPORT
 /** BW_change event Handler for dfs_repeater */
-void wlan_dfs_rep_bw_change(mlan_adapter *pmadapter);
+void wlan_dfs_rep_bw_change(mlan_adapter *pmadapter, t_u8 link_idx);
 
 /** disconnect event Handler for dfs_repeater */
-void wlan_dfs_rep_disconnect(mlan_adapter *pmadapter);
+void wlan_dfs_rep_disconnect(mlan_adapter *pmadapter, t_u8 link_idx);
 #endif
 
 /** Handler for RADAR_DETECTED */
 extern mlan_status wlan_11h_radar_detected_handling(mlan_adapter *pmadapter,
-						    mlan_private *priv);
+						    mlan_private *priv,
+						    t_u8 link_idx);
 
 mlan_status wlan_11h_remove_custom_ie(mlan_adapter *pmadapter,
-				      mlan_private *pmpriv);
+				      mlan_private *pmpriv, t_u8 link_idx);
 
 /** DFS Event pre-processing */
 extern mlan_status wlan_11h_dfs_event_preprocessing(mlan_adapter *pmadapter);

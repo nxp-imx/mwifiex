@@ -11,7 +11,7 @@
 	Goto source code directory
 	make [clean] build
 	The driver and utility binaries can be found in bin_wlan directory.
-	The driver source code is compatible with hosts running Linux kernel versions ranging from 2.6.32 to 7.1.
+	The driver source code is compatible with hosts running Linux kernel versions ranging from 2.6.32 to 7.2.
 
 2) FOR INTEGRATING DRIVER INTO LINUX KERNEL (BUILT-IN SUPPORT)
 

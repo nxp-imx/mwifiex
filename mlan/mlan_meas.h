@@ -51,7 +51,7 @@ extern int wlan_meas_cmd_process(mlan_private *pmpriv,
 				 const t_void *pinfo_buf);
 
 /* Handle a given measurement command response from the firmware */
-extern int wlan_meas_cmdresp_process(mlan_private *pmpriv,
+extern int wlan_meas_cmdresp_process(mlan_private *pmpriv, t_u8 link_idx,
 				     const HostCmd_DS_COMMAND *resp);
 
 #endif /* _MLAN_MEAS_H_ */

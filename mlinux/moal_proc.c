@@ -4,7 +4,7 @@
  * @brief This file contains functions for proc file.
  *
  *
- * Copyright 2008-2022, 2025-2026 NXP
+ * Copyright 2008-2022, 2024, 2026 NXP
  *
  * This software file (the File) is distributed by NXP
  * under the terms of the GNU General Public License Version 2, June 1991
@@ -182,8 +182,9 @@ static int woal_info_proc_read(struct seq_file *sfp, void *data)
 		seq_printf(sfp, "bss_mode =\"%s\"\n", szModes[info.bss_mode]);
 #endif
 	seq_printf(sfp, "media_state=\"%s\"\n",
-		   ((priv->media_connected == MFALSE) ? "Disconnected" :
-							"Connected"));
+		   ((moal_is_link_media_connected(priv) == MFALSE) ?
+			    "Disconnected" :
+			    "Connected"));
 	seq_printf(sfp, "mac_address=\"%02x:%02x:%02x:%02x:%02x:%02x\"\n",
 		   netdev->dev_addr[0], netdev->dev_addr[1],
 		   netdev->dev_addr[2], netdev->dev_addr[3],
@@ -648,6 +649,10 @@ static ssize_t woal_config_write(struct file *f, const char __user *buf,
 	moal_private *priv = NULL;
 
 	ENTER();
+	if (!capable(CAP_NET_ADMIN)) {
+		LEAVE();
+		return -EPERM;
+	}
 	if (!MODULE_GET) {
 		LEAVE();
 		return 0;
@@ -759,6 +764,11 @@ static ssize_t woal_config_write(struct file *f, const char __user *buf,
 		gfp_t flag;
 
 		if (len > 0) {
+			if (strstr(databuf + strlen("fwdump_file="), "..")) {
+				PRINTM(MERROR, "Invalid fwdump_file path\n");
+				ret = -EINVAL;
+				goto done;
+			}
 			kfree(handle->fwdump_fname);
 			flag = (in_atomic() || irqs_disabled()) ? GFP_ATOMIC :
 								  GFP_KERNEL;
@@ -911,9 +921,7 @@ static ssize_t woal_config_write(struct file *f, const char __user *buf,
 		    MLAN_STATUS_SUCCESS)
 			PRINTM(MERROR, "Could not set Antenna Diversity!!\n");
 	}
-#ifdef DUMP_TO_PROC
 done:
-#endif
 	MODULE_PUT;
 	kfree(databuf);
 	LEAVE();
@@ -1599,8 +1607,8 @@ mlan_status woal_root_proc_init(void)
 	}
 
 	/* create /proc/mwlan/wifi_status */
-	proc_create_data(STATUS_PROC, 0666, proc_mwlan, &wifi_status_proc_fops,
-			 NULL);
+	proc_create_data(STATUS_PROC, S_IRUSR | S_IRGRP | S_IROTH, proc_mwlan,
+			 &wifi_status_proc_fops, NULL);
 
 	LEAVE();
 	return MLAN_STATUS_SUCCESS;
@@ -1687,9 +1695,9 @@ void woal_proc_init(moal_handle *handle)
 		goto done;
 	}
 
-	strncpy(config_proc_dir, "config", sizeof(config_proc_dir));
+	moal_strncpy(config_proc_dir, "config", sizeof(config_proc_dir));
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(2, 6, 26)
-	r = proc_create_data(config_proc_dir, 0666, handle->proc_wlan,
+	r = proc_create_data(config_proc_dir, 0644, handle->proc_wlan,
 			     &config_proc_fops, handle);
 #else
 	r = create_proc_entry(config_proc_dir, 0644, handle->proc_wlan);
@@ -1702,7 +1710,7 @@ void woal_proc_init(moal_handle *handle)
 		PRINTM(MERROR, "Fail to create proc config\n");
 
 #ifdef DUMP_TO_PROC
-	strncpy(drv_dump_dir, "drv_dump", sizeof(drv_dump_dir));
+	moal_strncpy(drv_dump_dir, "drv_dump", sizeof(drv_dump_dir));
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(2, 6, 26)
 	r = proc_create_data(drv_dump_dir, 0644, handle->proc_wlan,
 			     &drv_dump_fops, handle);
@@ -1716,7 +1724,7 @@ void woal_proc_init(moal_handle *handle)
 	if (!r)
 		PRINTM(MERROR, "Failed to create proc drv dump\n");
 
-	strncpy(fw_dump_dir, "fw_dump", sizeof(fw_dump_dir));
+	moal_strncpy(fw_dump_dir, "fw_dump", sizeof(fw_dump_dir));
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(2, 6, 26)
 	r = proc_create_data(fw_dump_dir, 0644, handle->proc_wlan,
 			     &fw_dump_fops, handle);
@@ -1731,7 +1739,7 @@ void woal_proc_init(moal_handle *handle)
 		PRINTM(MERROR, "Failed to create proc fw dump\n");
 
 #if defined(PCIE)
-	strncpy(ssu_dump_dir, "ssu_dump", sizeof(ssu_dump_dir));
+	moal_strncpy(ssu_dump_dir, "ssu_dump", sizeof(ssu_dump_dir));
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(2, 6, 26)
 	r = proc_create_data(ssu_dump_dir, 0644, handle->proc_wlan,
 			     &ssu_dump_fops, handle);
@@ -1773,15 +1781,16 @@ void woal_proc_exit(moal_handle *handle)
 
 	PRINTM(MINFO, "Remove Proc Interface %s\n", handle->proc_wlan_name);
 	if (handle->proc_wlan) {
-		strncpy(config_proc_dir, "config", sizeof(config_proc_dir));
+		moal_strncpy(config_proc_dir, "config",
+			     sizeof(config_proc_dir));
 		remove_proc_entry(config_proc_dir, handle->proc_wlan);
 #ifdef DUMP_TO_PROC
-		strncpy(drv_dump_dir, "drv_dump", sizeof(drv_dump_dir));
+		moal_strncpy(drv_dump_dir, "drv_dump", sizeof(drv_dump_dir));
 		remove_proc_entry(drv_dump_dir, handle->proc_wlan);
-		strncpy(fw_dump_dir, "fw_dump", sizeof(fw_dump_dir));
+		moal_strncpy(fw_dump_dir, "fw_dump", sizeof(fw_dump_dir));
 		remove_proc_entry(fw_dump_dir, handle->proc_wlan);
 #if defined(PCIE)
-		strncpy(ssu_dump_dir, "ssu_dump", sizeof(ssu_dump_dir));
+		moal_strncpy(ssu_dump_dir, "ssu_dump", sizeof(ssu_dump_dir));
 		remove_proc_entry(ssu_dump_dir, handle->proc_wlan);
 #endif
 #endif
@@ -1896,7 +1905,7 @@ void woal_create_proc_entry(moal_private *priv)
 		atomic_inc(&(priv->phandle->proc_wlan->count));
 #endif /* < 3.10.0 */
 #endif /* < 2.6.26 */
-		strncpy(priv->proc_entry_name, dev->name, IFNAMSIZ - 1);
+		moal_strncpy(priv->proc_entry_name, dev->name, IFNAMSIZ - 1);
 		if (priv->proc_entry) {
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(2, 6, 26)
 			r = proc_create_data("info", 0, priv->proc_entry,

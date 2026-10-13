@@ -426,7 +426,8 @@ mlan_status wlan_misc_ioctl_host_cmd(pmlan_adapter pmadapter,
 	misc = (mlan_ds_misc_cfg *)pioctl_req->pbuf;
 
 	/* Send request to firmware */
-	ret = wlan_prepare_cmd(pmpriv, 0, 0, 0, (t_void *)pioctl_req,
+	ret = wlan_prepare_cmd(pmpriv, pioctl_req->link_idx, 0, 0, 0,
+			       (t_void *)pioctl_req,
 			       (t_void *)&misc->param.hostcmd);
 	if (ret == MLAN_STATUS_SUCCESS)
 		ret = MLAN_STATUS_PENDING;
@@ -454,9 +455,9 @@ mlan_status wlan_misc_ioctl_tx_frame(pmlan_adapter pmadapter,
 
 	misc = (mlan_ds_misc_cfg *)pioctl_req->pbuf;
 
-	ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_802_11_TX_FRAME,
-			       HostCmd_ACT_GEN_SET, 0, (t_void *)pioctl_req,
-			       &misc->param.tx_frame);
+	ret = wlan_prepare_cmd(pmpriv, pioctl_req->link_idx,
+			       HostCmd_CMD_802_11_TX_FRAME, HostCmd_ACT_GEN_SET,
+			       0, (t_void *)pioctl_req, &misc->param.tx_frame);
 	if (ret == MLAN_STATUS_SUCCESS)
 		ret = MLAN_STATUS_PENDING;
 
@@ -495,8 +496,9 @@ mlan_status wlan_misc_ioctl_init_shutdown(pmlan_adapter pmadapter,
 	}
 
 	/* Send command to firmware */
-	ret = wlan_prepare_cmd(pmpriv, cmd, HostCmd_ACT_GEN_SET, 0,
-			       (t_void *)pioctl_req, MNULL);
+	ret = wlan_prepare_cmd(pmpriv, pioctl_req->link_idx, cmd,
+			       HostCmd_ACT_GEN_SET, 0, (t_void *)pioctl_req,
+			       MNULL);
 
 	if (ret == MLAN_STATUS_SUCCESS)
 		ret = MLAN_STATUS_PENDING;
@@ -569,7 +571,7 @@ mlan_status wlan_get_info_debug_info(pmlan_adapter pmadapter,
 		debug_info->sleep_pd = pmadapter->sleep_period.period;
 		debug_info->qos_cfg = pmpriv->wmm_qosinfo;
 		debug_info->tx_lock_flag = pmadapter->tx_lock_flag;
-		debug_info->port_open = pmpriv->port_open;
+		debug_info->port_open = wlan_is_link_port_open(pmpriv);
 		debug_info->tx_pause = pmpriv->tx_pause;
 		debug_info->bypass_pkt_count =
 			util_scalar_read(pmadapter->pmoal_handle,
@@ -811,8 +813,9 @@ mlan_status wlan_misc_ioctl_mac_control(pmlan_adapter pmadapter,
 		cmd_action = HostCmd_ACT_GEN_SET;
 
 		/* Send command to firmware */
-		ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_MAC_CONTROL,
-				       cmd_action, 0, (t_void *)pioctl_req,
+		ret = wlan_prepare_cmd(pmpriv, pioctl_req->link_idx,
+				       HostCmd_CMD_MAC_CONTROL, cmd_action, 0,
+				       (t_void *)pioctl_req,
 				       &misc->param.mac_ctrl);
 
 		if (ret == MLAN_STATUS_SUCCESS)
@@ -844,6 +847,7 @@ t_void wlan_wakeup_card_timeout_func(void *function_context)
 		pmadapter->pm_wakeup_timeout++;
 		pmadapter->pm_wakeup_flag = MTRUE;
 		wlan_recv_event(wlan_get_priv(pmadapter, MLAN_BSS_ROLE_ANY),
+				DEFAULT_LINK_IDX,
 				MLAN_EVENT_ID_DRV_DEFER_HANDLING, MNULL);
 	}
 	pmadapter->wakeup_fw_timer_is_set = MFALSE;
@@ -906,7 +910,8 @@ mlan_status wlan_pm_ioctl_hscfg(pmlan_adapter pmadapter,
 			pmadapter->partial_io_enable =
 				pm->param.hs_cfg.partial_io_enable;
 			status = wlan_prepare_cmd(
-				pmpriv, HostCmd_CMD_802_11_HS_CFG_ENH,
+				pmpriv, pioctl_req->link_idx,
+				HostCmd_CMD_802_11_HS_CFG_ENH,
 				HostCmd_ACT_GEN_SET, 0, (t_void *)pioctl_req,
 				(t_void *)(&pmadapter->hs_cfg));
 			if (status == MLAN_STATUS_SUCCESS)
@@ -990,8 +995,9 @@ mlan_status wlan_fw_wakeup_method(pmlan_adapter pmadapter,
 	else
 		cmd_action = HostCmd_ACT_GEN_GET;
 
-	ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_802_11_FW_WAKE_METHOD,
-			       cmd_action, 0, (t_void *)pioctl_req,
+	ret = wlan_prepare_cmd(pmpriv, pioctl_req->link_idx,
+			       HostCmd_CMD_802_11_FW_WAKE_METHOD, cmd_action, 0,
+			       (t_void *)pioctl_req,
 			       &pmcfg->param.fw_wakeup_params);
 
 	if (ret == MLAN_STATUS_SUCCESS)
@@ -1025,8 +1031,9 @@ mlan_status wlan_misc_robustcoex(pmlan_adapter pmadapter,
 	else
 		cmd_action = HostCmd_ACT_GEN_GET;
 
-	ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_802_11_ROBUSTCOEX,
-			       cmd_action, 0, (t_void *)pioctl_req,
+	ret = wlan_prepare_cmd(pmpriv, pioctl_req->link_idx,
+			       HostCmd_CMD_802_11_ROBUSTCOEX, cmd_action, 0,
+			       (t_void *)pioctl_req,
 			       &robust_coex_cfg->param.robustcoexparams);
 
 	if (ret == MLAN_STATUS_SUCCESS)
@@ -1058,7 +1065,8 @@ mlan_status wlan_misc_dmcs_config(pmlan_adapter pmadapter,
 	else
 		cmd_action = HostCmd_ACT_GEN_GET;
 
-	ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_DMCS_CONFIG, cmd_action, 0,
+	ret = wlan_prepare_cmd(pmpriv, pioctl_req->link_idx,
+			       HostCmd_CMD_DMCS_CONFIG, cmd_action, 0,
 			       (t_void *)pioctl_req,
 			       &dmcs_cfg->param.dmcs_policy);
 
@@ -1094,8 +1102,8 @@ mlan_status wlan_misc_ssu(pmlan_adapter pmadapter, pmlan_ioctl_req pioctl_req)
 	else if (pioctl_req->action == MLAN_ACT_GET)
 		cmd_action = HostCmd_ACT_GEN_GET;
 
-	ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_SSU, cmd_action, 0,
-			       (t_void *)pioctl_req,
+	ret = wlan_prepare_cmd(pmpriv, pioctl_req->link_idx, HostCmd_CMD_SSU,
+			       cmd_action, 0, (t_void *)pioctl_req,
 			       &ssu_cfg->param.ssu_params);
 
 	if (ret == MLAN_STATUS_SUCCESS)
@@ -1125,7 +1133,8 @@ mlan_status wlan_misc_hal_phy_cfg(pmlan_adapter pmadapter,
 	ENTER();
 
 	cmd_act = HostCmd_ACT_GEN_SET;
-	ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_HAL_PHY_CFG, cmd_act, 0,
+	ret = wlan_prepare_cmd(pmpriv, pioctl_req->link_idx,
+			       HostCmd_CMD_HAL_PHY_CFG, cmd_act, 0,
 			       (t_void *)pioctl_req,
 			       &hal_phy_cfg->param.hal_phy_cfg_params);
 
@@ -1166,8 +1175,8 @@ mlan_status wlan_misc_csi(pmlan_adapter pmadapter, pmlan_ioctl_req pioctl_req)
 		cmd_act = CSI_CMD_DISABLE;
 	}
 
-	ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_CSI, cmd_act, 0,
-			       (t_void *)pioctl_req,
+	ret = wlan_prepare_cmd(pmpriv, pioctl_req->link_idx, HostCmd_CMD_CSI,
+			       cmd_act, 0, (t_void *)pioctl_req,
 			       &csi_cfg->param.csi_params);
 
 	if (ret == MLAN_STATUS_SUCCESS)
@@ -1363,7 +1372,8 @@ mlan_status wlan_bss_ioctl_bss_remove(pmlan_adapter pmadapter,
 				      pmlan_ioctl_req pioctl_req)
 {
 	ENTER();
-	wlan_cancel_bss_pending_cmd(pmadapter, pioctl_req->bss_index);
+	wlan_cancel_bss_pending_cmd(pmadapter, pioctl_req->link_idx,
+				    pioctl_req->bss_index);
 	LEAVE();
 	return MLAN_STATUS_SUCCESS;
 }
@@ -1474,7 +1484,8 @@ mlan_status wlan_bss_ioctl_bss_role(pmlan_adapter pmadapter,
 			bss_mode = BSS_MODE_WIFIDIRECT_CLIENT;
 		else
 			bss_mode = BSS_MODE_WIFIDIRECT_GO;
-		ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_SET_BSS_MODE,
+		ret = wlan_prepare_cmd(pmpriv, pioctl_req->link_idx,
+				       HostCmd_CMD_SET_BSS_MODE,
 				       HostCmd_ACT_GEN_SET, 0, MNULL,
 				       &bss_mode);
 		if (ret)
@@ -1485,8 +1496,11 @@ mlan_status wlan_bss_ioctl_bss_role(pmlan_adapter pmadapter,
 			goto done;
 
 		/* Issue dummy Get command to complete the ioctl */
+		// coverity[NO_EFFECT:SUPPRESS]
+		// coverity[misra_c_2012_rule_21_18_violation:SUPPRESS]
 		_memset(pmadapter, &dummy, 0, sizeof(HostCmd_DS_VERSION_EXT));
-		ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_VERSION_EXT,
+		ret = wlan_prepare_cmd(pmpriv, pioctl_req->link_idx,
+				       HostCmd_CMD_VERSION_EXT,
 				       HostCmd_ACT_GEN_GET, 0,
 				       (t_void *)pioctl_req, (t_void *)&dummy);
 		if (ret == MLAN_STATUS_SUCCESS)
@@ -1762,11 +1776,14 @@ mlan_status wlan_misc_ioctl_custom_ie_list(pmlan_adapter pmadapter,
 								app_data_len -=
 									ie_data->ie_length +
 									MLAN_CUSTOM_IE_HDR_SIZE;
-								memmove(pmadapter,
-									(t_u8 *)ie_data,
-									ie_data->ie_buffer +
-										ie_data->ie_length,
-									ioctl_len);
+								if (ioctl_len >
+								    0)
+									// coverity[rw_too_many_arguments:SUPPRESS]
+									memmove(pmadapter,
+										(t_u8 *)ie_data,
+										ie_data->ie_buffer +
+											ie_data->ie_length,
+										ioctl_len);
 								continue;
 							}
 						}
@@ -1791,15 +1808,17 @@ mlan_status wlan_misc_ioctl_custom_ie_list(pmlan_adapter pmadapter,
 
 	/* Send command to firmware */
 	if (GET_BSS_ROLE(pmpriv) == MLAN_BSS_ROLE_STA) {
-		ret = wlan_prepare_cmd(
-			pmpriv, HostCmd_CMD_MGMT_IE_LIST, cmd_action, 0,
-			(send_ioctl) ? (t_void *)pioctl_req : MNULL,
-			&misc->param.cust_ie);
+		ret = wlan_prepare_cmd(pmpriv, pioctl_req->link_idx,
+				       HostCmd_CMD_MGMT_IE_LIST, cmd_action, 0,
+				       (send_ioctl) ? (t_void *)pioctl_req :
+						      MNULL,
+				       &misc->param.cust_ie);
 	}
 #ifdef UAP_SUPPORT
 	else if (GET_BSS_ROLE(pmpriv) == MLAN_BSS_ROLE_UAP) {
 		ret = wlan_prepare_cmd(
-			pmpriv, HostCmd_CMD_APCMD_SYS_CONFIGURE, cmd_action, 0,
+			pmpriv, pioctl_req->link_idx,
+			HostCmd_CMD_APCMD_SYS_CONFIGURE, cmd_action, 0,
 			(send_ioctl) ? (t_void *)pioctl_req : MNULL,
 			(send_ioctl) ? MNULL : &misc->param.cust_ie);
 	}
@@ -1894,8 +1913,8 @@ mlan_status wlan_reg_mem_ioctl_reg_rw(pmlan_adapter pmadapter,
 	}
 
 	/* Send request to firmware */
-	ret = wlan_prepare_cmd(pmpriv, cmd_no, cmd_action, 0,
-			       (t_void *)pioctl_req,
+	ret = wlan_prepare_cmd(pmpriv, pioctl_req->link_idx, cmd_no, cmd_action,
+			       0, (t_void *)pioctl_req,
 			       (t_void *)&reg_mem->param.reg_rw);
 
 	if (ret == MLAN_STATUS_SUCCESS)
@@ -1929,8 +1948,9 @@ mlan_status wlan_reg_mem_ioctl_read_eeprom(pmlan_adapter pmadapter,
 		cmd_action = HostCmd_ACT_GEN_GET;
 
 	/* Send request to firmware */
-	ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_802_11_EEPROM_ACCESS,
-			       cmd_action, 0, (t_void *)pioctl_req,
+	ret = wlan_prepare_cmd(pmpriv, pioctl_req->link_idx,
+			       HostCmd_CMD_802_11_EEPROM_ACCESS, cmd_action, 0,
+			       (t_void *)pioctl_req,
 			       (t_void *)&reg_mem->param.rd_eeprom);
 
 	if (ret == MLAN_STATUS_SUCCESS)
@@ -1965,7 +1985,8 @@ mlan_status wlan_reg_mem_ioctl_mem_rw(pmlan_adapter pmadapter,
 		cmd_action = HostCmd_ACT_GEN_SET;
 
 	/* Send request to firmware */
-	ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_MEM_ACCESS, cmd_action, 0,
+	ret = wlan_prepare_cmd(pmpriv, pioctl_req->link_idx,
+			       HostCmd_CMD_MEM_ACCESS, cmd_action, 0,
 			       (t_void *)pioctl_req,
 			       (t_void *)&reg_mem->param.mem_rw);
 
@@ -1998,12 +2019,12 @@ t_u8 wlan_is_station_list_empty(mlan_private *priv)
 
 /**
  *  @brief This function will return the pointer to station entry in station
- * list table which matches the give mac address
+ * list table which matches the given mac address
  *
  *  @param priv    A pointer to mlan_private
  *  @param mac     mac address to find in station list table
  *
- *  @return	   A pointer to structure sta_node
+ *  @return	       A pointer to structure sta_node
  */
 sta_node *wlan_get_station_entry(mlan_private *priv, t_u8 *mac)
 {
@@ -2026,6 +2047,7 @@ sta_node *wlan_get_station_entry(mlan_private *priv, t_u8 *mac)
 		}
 		sta_ptr = sta_ptr->pnext;
 	}
+
 	LEAVE();
 	return MNULL;
 }
@@ -2231,6 +2253,7 @@ mlan_status wlan_misc_ioctl_tdls_config(pmlan_adapter pmadapter,
 	MrvlIEtypes_Data_t *pMrvlTlv = MNULL;
 	t_u8 *pos = MNULL;
 	t_u16 remain_len = 0;
+	t_u8 link_idx = pioctl_req->link_idx;
 
 	ENTER();
 
@@ -2247,7 +2270,7 @@ mlan_status wlan_misc_ioctl_tdls_config(pmlan_adapter pmadapter,
 				   MLAN_MAC_ADDR_LENGTH, MLAN_MAC_ADDR_LENGTH);
 			tdls_evt->reason_code =
 				tdls_all_cfg->u.tdls_tear_down.reason_code;
-			wlan_recv_event(pmpriv,
+			wlan_recv_event(pmpriv, link_idx,
 					MLAN_EVENT_ID_DRV_TDLS_TEARDOWN_REQ,
 					pevent);
 			LEAVE();
@@ -2264,6 +2287,8 @@ mlan_status wlan_misc_ioctl_tdls_config(pmlan_adapter pmadapter,
 		while (remain_len > sizeof(MrvlIEtypesHeader_t)) {
 			remain_len -= sizeof(MrvlIEtypesHeader_t);
 			pMrvlTlv = (MrvlIEtypes_Data_t *)pos;
+			if (remain_len < pMrvlTlv->header.len)
+				break;
 			switch (pMrvlTlv->header.type) {
 			case SUPPORTED_CHANNELS:
 				pmpriv->chan_supp_len = (t_u8)MIN(
@@ -2305,9 +2330,9 @@ mlan_status wlan_misc_ioctl_tdls_config(pmlan_adapter pmadapter,
 	pioctl_req->action = MLAN_ACT_SET;
 
 	/* Send command to firmware */
-	ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_TDLS_CONFIG,
-			       HostCmd_ACT_GEN_SET, 0, (t_void *)pioctl_req,
-			       &misc->param.tdls_config);
+	ret = wlan_prepare_cmd(pmpriv, pioctl_req->link_idx,
+			       HostCmd_CMD_TDLS_CONFIG, HostCmd_ACT_GEN_SET, 0,
+			       (t_void *)pioctl_req, &misc->param.tdls_config);
 
 	if (ret == MLAN_STATUS_SUCCESS)
 		ret = MLAN_STATUS_PENDING;
@@ -2345,8 +2370,9 @@ t_void wlan_tdls_config(pmlan_private pmpriv, t_u8 enable)
 	tdls_all_cfg->u.tdls_config.enable = enable;
 	tdls_config->tdls_action = WLAN_TDLS_CONFIG;
 	/* Send command to firmware */
-	ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_TDLS_CONFIG,
-			       HostCmd_ACT_GEN_SET, 0, MNULL, tdls_config);
+	ret = wlan_prepare_cmd(pmpriv, DEFAULT_LINK_IDX,
+			       HostCmd_CMD_TDLS_CONFIG, HostCmd_ACT_GEN_SET, 0,
+			       MNULL, tdls_config);
 	if (ret)
 		PRINTM(MERROR, "Error sending cmd to FW\n");
 
@@ -2391,8 +2417,9 @@ static t_void wlan_tdls_cs_param_config(pmlan_private pmpriv)
 	tdls_all_cfg->u.tdls_cs_params.threshold_directlink = 0;
 
 	/* Send command to firmware */
-	ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_TDLS_CONFIG,
-			       HostCmd_ACT_GEN_SET, 0, MNULL, tdls_config);
+	ret = wlan_prepare_cmd(pmpriv, DEFAULT_LINK_IDX,
+			       HostCmd_CMD_TDLS_CONFIG, HostCmd_ACT_GEN_SET, 0,
+			       MNULL, tdls_config);
 	if (ret)
 		PRINTM(MERROR, "Error sending cmd to FW\n");
 
@@ -2420,6 +2447,7 @@ static t_void wlan_tdls_cs_start(pmlan_private pmpriv, t_u8 *peer_mac_addr,
 	tdls_all_config *tdls_all_cfg = MNULL;
 	mlan_ds_misc_cfg *misc = MNULL;
 	mlan_status ret = MLAN_STATUS_SUCCESS;
+	t_u8 link_idx = DEFAULT_LINK_IDX;
 
 	ENTER();
 
@@ -2433,6 +2461,7 @@ static t_void wlan_tdls_cs_start(pmlan_private pmpriv, t_u8 *peer_mac_addr,
 	}
 
 	if (pioctl_buf) {
+		link_idx = pioctl_buf->link_idx;
 		misc = (mlan_ds_misc_cfg *)pioctl_buf->pbuf;
 		memcpy_ext(pmpriv->adapter, tdls_config,
 			   &misc->param.tdls_config,
@@ -2475,7 +2504,7 @@ static t_void wlan_tdls_cs_start(pmlan_private pmpriv, t_u8 *peer_mac_addr,
 	tdls_all_cfg->u.tdls_chan_switch.periodicity = 1;
 
 	/* Send command to firmware */
-	ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_TDLS_CONFIG,
+	ret = wlan_prepare_cmd(pmpriv, link_idx, HostCmd_CMD_TDLS_CONFIG,
 			       HostCmd_ACT_GEN_SET, 0, MNULL, tdls_config);
 	if (ret)
 		PRINTM(MERROR, "Error sending cmd to FW\n");
@@ -2524,8 +2553,9 @@ static t_void wlan_tdls_cs_stop(pmlan_private pmpriv, t_u8 *peer_mac_addr)
 		   peer_mac_addr, MLAN_MAC_ADDR_LENGTH, MLAN_MAC_ADDR_LENGTH);
 	PRINTM(MCMND, "Stop TDLS CS\n");
 	/* Send command to firmware */
-	wlan_prepare_cmd(pmpriv, HostCmd_CMD_TDLS_CONFIG, HostCmd_ACT_GEN_SET,
-			 0, MNULL, tdls_config);
+	wlan_prepare_cmd(pmpriv, DEFAULT_LINK_IDX,
+	     HostCmd_CMD_TDLS_CONFIG, HostCmd_ACT_GEN_SET,
+		 0, MNULL, tdls_config);
 
 	if (tdls_config)
 		pcb->moal_mfree(pmadapter->pmoal_handle, (t_u8 *)tdls_config);
@@ -2606,6 +2636,7 @@ mlan_status wlan_misc_ioctl_tdls_oper(pmlan_adapter pmadapter,
 		(tdls_tear_down_event *)ptdls_event->event_buf;
 	sta_node *sta_ptr = MNULL;
 	t_u8 i = 0;
+	t_u8 link_idx = pioctl_req->link_idx;
 
 	ENTER();
 	sta_ptr = wlan_get_station_entry(pmpriv, ptdls_oper->peer_mac);
@@ -2618,8 +2649,9 @@ mlan_status wlan_misc_ioctl_tdls_oper(pmlan_adapter pmadapter,
 			pmadapter->tdls_status = TDLS_IN_BASE_CHANNEL;
 			if (!pmpriv->txaggrctrl)
 				wlan_11n_send_delba_to_peer(
-					pmpriv,
-					pmpriv->curr_bss_params.bss_descriptor
+					pmpriv, link_idx,
+					pmpriv->links[link_idx]
+						.curr_bss_params.bss_descriptor
 						.mac_address);
 			if (sta_ptr->HTcap.ieee_hdr.element_id ==
 			    HT_CAPABILITY) {
@@ -2653,7 +2685,8 @@ mlan_status wlan_misc_ioctl_tdls_oper(pmlan_adapter pmadapter,
 				/**tdls cs start*/
 				if (pmpriv->tdls_cs_channel &&
 				    pmpriv->tdls_cs_channel !=
-					    pmpriv->curr_bss_params
+					    pmpriv->links[link_idx]
+						    .curr_bss_params
 						    .bss_descriptor.channel)
 					wlan_tdls_cs_start(pmpriv,
 							   ptdls_oper->peer_mac,
@@ -2680,7 +2713,7 @@ mlan_status wlan_misc_ioctl_tdls_oper(pmlan_adapter pmadapter,
 				tdls_evt->reason_code =
 					MLAN_REASON_TDLS_TEARDOWN_UNSPECIFIED;
 				wlan_recv_event(
-					pmpriv,
+					pmpriv, link_idx,
 					MLAN_EVENT_ID_DRV_TDLS_TEARDOWN_REQ,
 					ptdls_event);
 				wlan_restore_tdls_packets(pmpriv,
@@ -2703,12 +2736,13 @@ mlan_status wlan_misc_ioctl_tdls_oper(pmlan_adapter pmadapter,
 			}
 			ret = MLAN_STATUS_FAILURE;
 		}
-		wlan_recv_event(pmpriv, MLAN_EVENT_ID_DRV_DEFER_HANDLING,
-				MNULL);
+		wlan_recv_event(pmpriv, link_idx,
+				MLAN_EVENT_ID_DRV_DEFER_HANDLING, MNULL);
 		break;
 	case WLAN_TDLS_DISABLE_LINK:
 		/* Send command to firmware to delete tdls link*/
-		ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_TDLS_OPERATION,
+		ret = wlan_prepare_cmd(pmpriv, link_idx,
+				       HostCmd_CMD_TDLS_OPERATION,
 				       HostCmd_ACT_GEN_SET, 0,
 				       (t_void *)pioctl_req, ptdls_oper);
 		if (ret == MLAN_STATUS_SUCCESS)
@@ -2729,7 +2763,8 @@ mlan_status wlan_misc_ioctl_tdls_oper(pmlan_adapter pmadapter,
 			wlan_hold_tdls_packets(pmpriv,
 					       misc->param.tdls_oper.peer_mac);
 		}
-		ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_TDLS_OPERATION,
+		ret = wlan_prepare_cmd(pmpriv, pioctl_req->link_idx,
+				       HostCmd_CMD_TDLS_OPERATION,
 				       HostCmd_ACT_GEN_SET, 0,
 				       (t_void *)pioctl_req, ptdls_oper);
 		if (ret == MLAN_STATUS_SUCCESS)
@@ -2741,7 +2776,8 @@ mlan_status wlan_misc_ioctl_tdls_oper(pmlan_adapter pmadapter,
 			ret = MLAN_STATUS_FAILURE;
 			break;
 		}
-		ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_TDLS_OPERATION,
+		ret = wlan_prepare_cmd(pmpriv, pioctl_req->link_idx,
+				       HostCmd_CMD_TDLS_OPERATION,
 				       HostCmd_ACT_GEN_SET, 0,
 				       (t_void *)pioctl_req, ptdls_oper);
 		if (ret == MLAN_STATUS_SUCCESS)
@@ -2756,8 +2792,8 @@ mlan_status wlan_misc_ioctl_tdls_oper(pmlan_adapter pmadapter,
 			wlan_tdls_cs_start(pmpriv, ptdls_oper->peer_mac,
 					   pioctl_req);
 		}
-		wlan_recv_event(pmpriv, MLAN_EVENT_ID_DRV_DEFER_HANDLING,
-				MNULL);
+		wlan_recv_event(pmpriv, link_idx,
+				MLAN_EVENT_ID_DRV_DEFER_HANDLING, MNULL);
 		break;
 	default:
 		break;
@@ -2769,17 +2805,19 @@ mlan_status wlan_misc_ioctl_tdls_oper(pmlan_adapter pmadapter,
 /**
  *  @brief Get AP's ext capability
  *
- *  @param pmpriv	A pointer to mlan_adapter structure
- *  @param ext_cap  A pointer to ExtCap_t structure
+ *  @param pmpriv    A pointer to mlan_adapter structure
+ *  @param link_idx  Link index
+ *  @param ext_cap   A pointer to ExtCap_t structure
  *
  *  @return		MLAN_STATUS_PENDING --success, otherwise fail
  */
-static void wlan_get_ap_ext_cap(mlan_private *pmpriv, ExtCap_t *ext_cap)
+static void wlan_get_ap_ext_cap(mlan_private *pmpriv, t_u8 link_idx,
+				ExtCap_t *ext_cap)
 {
 	pmlan_adapter pmadapter = pmpriv->adapter;
 	BSSDescriptor_t *pbss_desc;
 
-	pbss_desc = &pmpriv->curr_bss_params.bss_descriptor;
+	pbss_desc = &pmpriv->links[link_idx].curr_bss_params.bss_descriptor;
 	memset(pmadapter, ext_cap, 0, sizeof(ExtCap_t));
 	if (pbss_desc->pext_cap) {
 		/* pointer arithmetic is safely bounded and offset is validated
@@ -2830,14 +2868,15 @@ mlan_status wlan_misc_ioctl_tdls_get_ies(pmlan_adapter pmadapter,
 								   class*/
 	IEEEtypes_Generic_t *pSupp_chan = MNULL, *pRegulatory_class = MNULL;
 	sta_node *sta_ptr = MNULL;
+	t_u8 link_idx = pioctl_req->link_idx;
 
 	ENTER();
 
 	/* We don't need peer information for TDLS setup */
 	if (!(tdls_ies->flags & TDLS_IE_FLAGS_SETUP))
 		sta_ptr = wlan_get_station_entry(pmpriv, tdls_ies->peer_mac);
-	pbss_desc = &pmpriv->curr_bss_params.bss_descriptor;
-	wlan_get_ap_ext_cap(pmpriv, &ap_ext_cap);
+	pbss_desc = &pmpriv->links[link_idx].curr_bss_params.bss_descriptor;
+	wlan_get_ap_ext_cap(pmpriv, link_idx, &ap_ext_cap);
 	if (pbss_desc->bss_band & BAND_A)
 		usr_dot_11n_dev_cap = pmpriv->usr_dot_11n_dev_cap_a;
 	else
@@ -2878,7 +2917,7 @@ mlan_status wlan_misc_ioctl_tdls_get_ies(pmlan_adapter pmadapter,
 
 		RESET_EXTCAP_TDLS_WIDER_BANDWIDTH(ext_cap->ext_cap);
 		if ((pmadapter->fw_bands & BAND_AAC) &&
-		    (wlan_is_ap_in_11ac_mode(pmpriv) == MFALSE))
+		    (MFALSE == wlan_is_ap_in_11ac_mode(pmpriv, link_idx)))
 			SET_EXTCAP_TDLS_WIDER_BANDWIDTH(ext_cap->ext_cap);
 		/* if peer does not support wider bandwidth, don't set wider
 		 * bandwidth
@@ -2941,7 +2980,8 @@ mlan_status wlan_misc_ioctl_tdls_get_ies(pmlan_adapter pmadapter,
 		if (sta_ptr &&
 		    (sta_ptr->vht_cap.ieee_hdr.element_id == VHT_CAPABILITY) &&
 		    (pbss_desc->bss_band & BAND_A)) {
-			wlan_fill_tdls_vht_oprat_ie(pmpriv, vht_oprat, sta_ptr);
+			wlan_fill_tdls_vht_oprat_ie(pmpriv, link_idx, vht_oprat,
+						    sta_ptr);
 		}
 		if (sta_ptr)
 			memcpy_ext(pmadapter, &sta_ptr->vht_oprat,
@@ -2953,7 +2993,7 @@ mlan_status wlan_misc_ioctl_tdls_get_ies(pmlan_adapter pmadapter,
 	}
 	/** fill the AID info */
 	if (tdls_ies->flags & TDLS_IE_FLAGS_AID) {
-		if (pmpriv->curr_bss_params.host_mlme)
+		if (pmpriv->links[link_idx].curr_bss_params.host_mlme)
 			passoc_rsp = (IEEEtypes_AssocRsp_t
 					      *)(pmpriv->assoc_rsp_buf +
 						 sizeof(IEEEtypes_MgmtHdr_t));
@@ -2979,7 +3019,7 @@ mlan_status wlan_misc_ioctl_tdls_get_ies(pmlan_adapter pmadapter,
 	if (tdls_ies->flags & TDLS_IE_FLAGS_HEOP) {
 		he_op = (IEEEtypes_HeOp_t *)tdls_ies->he_op;
 		memset(pmadapter, he_op, 0, sizeof(IEEEtypes_HeOp_t));
-		wlan_fill_he_op_ie(pmpriv, he_op);
+		wlan_fill_he_op_ie(pmpriv, link_idx, he_op);
 	}
 	if (sta_ptr) {
 		memcpy_ext(pmadapter, &sta_ptr->he_op, tdls_ies->he_op,
@@ -2990,7 +3030,8 @@ mlan_status wlan_misc_ioctl_tdls_get_ies(pmlan_adapter pmadapter,
 	/** fill the htinfo */
 	if (tdls_ies->flags & TDLS_IE_FLAGS_HTINFO) {
 		ht_info = (IEEEtypes_HTInfo_t *)tdls_ies->ht_info;
-		pbss_desc = &pmpriv->curr_bss_params.bss_descriptor;
+		pbss_desc =
+			&pmpriv->links[link_idx].curr_bss_params.bss_descriptor;
 		ht_info->ieee_hdr.element_id = HT_OPERATION;
 		ht_info->ieee_hdr.len = sizeof(HTInfo_t);
 		ht_info->ht_info.pri_chan = pbss_desc->channel;
@@ -3088,7 +3129,8 @@ mlan_status wlan_radio_ioctl_mimo_switch_cfg(pmlan_adapter pmadapter,
 	ENTER();
 
 	/* Send request to firmware */
-	ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_802_11_MIMO_SWITCH, 0, 0,
+	ret = wlan_prepare_cmd(pmpriv, pioctl_req->link_idx,
+			       HostCmd_CMD_802_11_MIMO_SWITCH, 0, 0,
 			       (t_void *)pioctl_req,
 			       &(radio_cfg->param.mimo_switch_cfg));
 
@@ -3117,8 +3159,9 @@ mlan_status wlan_get_info_ver_ext(pmlan_adapter pmadapter,
 	ENTER();
 
 	/* Send request to firmware */
-	ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_VERSION_EXT,
-			       HostCmd_ACT_GEN_GET, 0, (t_void *)pioctl_req,
+	ret = wlan_prepare_cmd(pmpriv, pioctl_req->link_idx,
+			       HostCmd_CMD_VERSION_EXT, HostCmd_ACT_GEN_GET, 0,
+			       (t_void *)pioctl_req,
 			       &pinfo->param.ver_ext.version_str_sel);
 
 	if (ret == MLAN_STATUS_SUCCESS)
@@ -3171,8 +3214,9 @@ mlan_status wlan_ioctl_link_statistic(mlan_private *pmpriv,
 	}
 
 	/* Send request to firmware */
-	ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_802_11_LINK_STATS,
-			       cmd_action, 0, (t_void *)pioctl_req, MNULL);
+	ret = wlan_prepare_cmd(pmpriv, pioctl_req->link_idx,
+			       HostCmd_CMD_802_11_LINK_STATS, cmd_action, 0,
+			       (t_void *)pioctl_req, MNULL);
 
 	if (ret == MLAN_STATUS_SUCCESS)
 		ret = MLAN_STATUS_PENDING;
@@ -3201,9 +3245,10 @@ mlan_status wlan_ftm_session_cfg(pmlan_adapter pmadapter,
 
 	ENTER();
 
-	ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_FTM_SESSION_CFG,
-			       HostCmd_ACT_GEN_SET, cmd_oid,
-			       (t_void *)pioctl_req, cfg);
+	/* Allocate command buffer */
+	ret = wlan_prepare_cmd(pmpriv, pioctl_req->link_idx,
+			       HostCmd_CMD_FTM_SESSION_CFG, HostCmd_ACT_GEN_SET,
+			       cmd_oid, (t_void *)pioctl_req, cfg);
 
 	if (ret == MLAN_STATUS_SUCCESS)
 		ret = MLAN_STATUS_PENDING;
@@ -3230,8 +3275,9 @@ mlan_status wlan_ftm_session_ctrl(pmlan_adapter pmadapter,
 
 	ENTER();
 
-	ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_FTM_SESSION_CTRL,
-			       ctrl->action, 0, (t_void *)pioctl_req, ctrl);
+	ret = wlan_prepare_cmd(pmpriv, pioctl_req->link_idx,
+			       HostCmd_CMD_FTM_SESSION_CTRL, ctrl->action, 0,
+			       (t_void *)pioctl_req, ctrl);
 
 	if (ret == MLAN_STATUS_SUCCESS)
 		ret = MLAN_STATUS_PENDING;
@@ -3268,7 +3314,8 @@ mlan_status wlan_rtt_responder_cfg(pmlan_adapter pmadapter,
 	pmpriv = pmadapter->priv[pioctl_req->bss_index];
 
 	/* Send request to firmware */
-	ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_FTM_CONFIG_RESPONDER,
+	ret = wlan_prepare_cmd(pmpriv, pioctl_req->link_idx,
+			       HostCmd_CMD_FTM_CONFIG_RESPONDER,
 			       HostCmd_ACT_GEN_SET, 0, (t_void *)pioctl_req,
 			       &(misc->param.rtt_rsp_cfg));
 
@@ -3298,8 +3345,9 @@ mlan_status wlan_get_tx_rx_histogram(pmlan_adapter pmadapter,
 	ENTER();
 
 	/* Send request to firmware */
-	ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_TX_RX_PKT_STATS,
-			       HostCmd_ACT_GEN_GET, 0, (t_void *)pioctl_req,
+	ret = wlan_prepare_cmd(pmpriv, pioctl_req->link_idx,
+			       HostCmd_CMD_TX_RX_PKT_STATS, HostCmd_ACT_GEN_GET,
+			       0, (t_void *)pioctl_req,
 			       &(pmisc->param.tx_rx_histogram));
 
 	if (ret == MLAN_STATUS_SUCCESS)
@@ -3354,7 +3402,8 @@ mlan_status wlan_reg_rx_mgmt_ind(pmlan_adapter pmadapter,
 	pmpriv->mgmt_frame_passthru_mask = misc->param.mgmt_subtype_mask;
 
 	/* Send request to firmware */
-	ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_RX_MGMT_IND,
+	ret = wlan_prepare_cmd(pmpriv, pioctl_req->link_idx,
+			       HostCmd_CMD_RX_MGMT_IND,
 			       (t_u16)pioctl_req->action, 0,
 			       (t_void *)pioctl_req,
 			       &misc->param.mgmt_subtype_mask);
@@ -3370,7 +3419,6 @@ mlan_status wlan_reg_rx_mgmt_ind(pmlan_adapter pmadapter,
  *   @brief This function processes the 802.11 mgmt Frame
  *
  *   @param priv            A pointer to mlan_private
- *
  *   @param payload         A pointer to the received buffer
  *   @param payload_len     Length of the received buffer
  *   @param prx_pd          A pointer to RxPD
@@ -3399,11 +3447,14 @@ mlan_status wlan_process_802dot11_mgmt_pkt(mlan_private *priv, t_u8 *payload,
 	MrvlIETypes_MgmtFrameSet_t *tlv;
 	pmlan_buffer pmbuf;
 #endif
+	t_u8 *mac_addr = priv->curr_addr;
+	t_u8 link_idx = DEFAULT_LINK_IDX;
 
 	ENTER();
+
 	if (payload_len > (MAX_EVENT_SIZE - sizeof(mlan_event))) {
-		PRINTM(MERROR, "Dropping large mgmt frame,len =%d\n",
-		       payload_len);
+		PRINTM(MERROR, "wlan[%d]: Dropping large mgmt frame,len =%d\n",
+		       link_idx, payload_len);
 		LEAVE();
 		return ret;
 	}
@@ -3413,8 +3464,9 @@ mlan_status wlan_process_802dot11_mgmt_pkt(mlan_private *priv, t_u8 *payload,
 	pieee_pkt_hdr = (wlan_802_11_header *)payload;
 	sub_type = IEEE80211_GET_FC_MGMT_FRAME_SUBTYPE(pieee_pkt_hdr->frm_ctl);
 	if (((1 << sub_type) & priv->mgmt_frame_passthru_mask) == 0) {
-		PRINTM(MINFO, "Dropping mgmt frame for subtype %d snr=%d.\n",
-		       sub_type, prx_pd->snr);
+		PRINTM(MINFO,
+		       "wlan[%d]: Dropping mgmt frame for subtype %d snr=%d.\n",
+		       link_idx, sub_type, prx_pd->snr);
 		LEAVE();
 		return ret;
 	}
@@ -3426,12 +3478,12 @@ mlan_status wlan_process_802dot11_mgmt_pkt(mlan_private *priv, t_u8 *payload,
 #ifdef UAP_SUPPORT
 		if (priv->uap_host_based & UAP_FLAG_HOST_MLME) {
 			PRINTM_NETINTF(MMSG, priv);
-			if (!memcmp(pmadapter, pieee_pkt_hdr->addr3,
-				    priv->curr_addr, MLAN_MAC_ADDR_LENGTH)) {
+			if (!memcmp(pmadapter, pieee_pkt_hdr->addr3, mac_addr,
+				    MLAN_MAC_ADDR_LENGTH)) {
 				PRINTM(MMSG,
-				       "wlan: HostMlme MICRO_AP_STA_ASSOC " MACSTR
+				       "wlan[%d]: HostMlme MICRO_AP_STA_ASSOC " MACSTR
 				       "\n",
-				       MAC2STR(pieee_pkt_hdr->addr2));
+				       link_idx, MAC2STR(pieee_pkt_hdr->addr2));
 				mgmt = (IEEE80211_MGMT *)payload;
 				sta_ptr = wlan_add_station_entry(
 					priv, pieee_pkt_hdr->addr2);
@@ -3488,16 +3540,17 @@ mlan_status wlan_process_802dot11_mgmt_pkt(mlan_private *priv, t_u8 *payload,
 								pmbuf->data_offset,
 							pmbuf->data_len);
 						wlan_check_sta_capability(
-							priv, pmbuf, sta_ptr);
+							priv, link_idx, pmbuf,
+							sta_ptr);
 						wlan_free_mlan_buffer(pmadapter,
 								      pmbuf);
 					}
 				}
 			} else {
 				PRINTM(MMSG,
-				       "wlan: Drop MICRO_AP_STA_ASSOC " MACSTR
+				       "wlan[%d]: Drop MICRO_AP_STA_ASSOC " MACSTR
 				       " from unknown BSSID " MACSTR "\n",
-				       MAC2STR(pieee_pkt_hdr->addr2),
+				       link_idx, MAC2STR(pieee_pkt_hdr->addr2),
 				       MAC2STR(pieee_pkt_hdr->addr3));
 			}
 		}
@@ -3508,8 +3561,9 @@ mlan_status wlan_process_802dot11_mgmt_pkt(mlan_private *priv, t_u8 *payload,
 		unicast = MTRUE;
 		priv->delay_link_lost = MFALSE;
 		PRINTM_NETINTF(MMSG, priv);
-		PRINTM(MMSG, "wlan: HostMlme Auth received from " MACSTR "\n",
-		       MAC2STR(pieee_pkt_hdr->addr2));
+		PRINTM(MMSG,
+		       "wlan[%d]: HostMlme Auth received from " MACSTR "\n",
+		       link_idx, MAC2STR(pieee_pkt_hdr->addr2));
 		break;
 	case SUBTYPE_PROBE_RESP:
 		unicast = MTRUE;
@@ -3521,71 +3575,86 @@ mlan_status wlan_process_802dot11_mgmt_pkt(mlan_private *priv, t_u8 *payload,
 			unicast = MTRUE;
 #ifdef UAP_SUPPORT
 		if (priv->uap_host_based & UAP_FLAG_HOST_MLME) {
-			if (!memcmp(pmadapter, pieee_pkt_hdr->addr3,
-				    priv->curr_addr, MLAN_MAC_ADDR_LENGTH)) {
+			if (!memcmp(pmadapter, pieee_pkt_hdr->addr3, mac_addr,
+				    MLAN_MAC_ADDR_LENGTH)) {
 				PRINTM_NETINTF(MMSG, priv);
 				PRINTM(MMSG,
-				       "wlan: HostMlme Deauth Receive from " MACSTR
+				       "wlan[%d]: HostMlme Deauth Receive from " MACSTR
 				       "\n",
-				       MAC2STR(pieee_pkt_hdr->addr2));
+				       link_idx, MAC2STR(pieee_pkt_hdr->addr2));
 			}
 		}
 #endif
 		if (priv->bss_role == MLAN_BSS_ROLE_STA) {
 			/* Igone DeAuth/DisAssoc frame from OLD AP during
 			 * Roaming */
-			if (priv->curr_bss_params.host_mlme) {
-				if ((memcmp(pmadapter, pieee_pkt_hdr->addr3,
-					    (t_u8 *)priv->curr_bss_params
+			if (priv->links[link_idx].curr_bss_params.host_mlme) {
+				if (priv->assoc_link_idx != link_idx ||
+				    (memcmp(pmadapter, pieee_pkt_hdr->addr3,
+					    (t_u8 *)priv->links[link_idx]
+						    .curr_bss_params
 						    .bss_descriptor.mac_address,
 					    MLAN_MAC_ADDR_LENGTH)) ||
 				    !priv->assoc_rsp_size ||
 				    !memcmp(pmadapter, pieee_pkt_hdr->addr3,
-					    (t_u8 *)priv->curr_bss_params
-						    .prev_bssid,
+					    (t_u8 *)priv->links[link_idx]
+						    .curr_bss_params.prev_bssid,
 					    MLAN_MAC_ADDR_LENGTH) ||
 				    (pmadapter->enable_net_mon && unicast &&
 				     !memcmp(pmadapter, pieee_pkt_hdr->addr3,
-					     (t_u8 *)priv->curr_bss_params
+					     (t_u8 *)priv->links[link_idx]
+						     .curr_bss_params
 						     .bss_descriptor.mac_address,
 					     MLAN_MAC_ADDR_LENGTH) &&
 				     memcmp(pmadapter, pieee_pkt_hdr->addr1,
 					    (t_u8 *)priv->curr_addr,
 					    MLAN_MAC_ADDR_LENGTH))) {
 					PRINTM(MCMND,
-					       "Dropping Deauth frame from other bssid: type=%d " MACSTR
-					       "\n",
-					       sub_type,
+					       "wlan[%d]: Dropping Deauth frame from other bssid: "
+					       "type=%d " MACSTR "\n",
+					       link_idx, sub_type,
 					       MAC2STR(pieee_pkt_hdr->addr3));
 					LEAVE();
 					return ret;
 				}
 				PRINTM_NETINTF(MMSG, priv);
 				PRINTM(MMSG,
-				       "wlan: HostMlme Disconnected: sub_type=%d " MACSTR
+				       "wlan[%d]: HostMlme Disconnected: sub_type=%d " MACSTR
 				       "\n",
-				       sub_type, MAC2STR(pieee_pkt_hdr->addr3));
+				       link_idx, sub_type,
+				       MAC2STR(pieee_pkt_hdr->addr3));
 				pmadapter->pending_disconnect_priv = priv;
+				pmadapter->pending_disconnect_priv->link_idx =
+					link_idx;
 				wlan_recv_event(
-					priv, MLAN_EVENT_ID_DRV_DEFER_HANDLING,
+					priv, link_idx,
+					MLAN_EVENT_ID_DRV_DEFER_HANDLING,
 					MNULL);
 			}
 		}
 		break;
 	case SUBTYPE_ACTION:
+		if (payload_len < sizeof(wlan_802_11_header) + 2) {
+			PRINTM(MERROR,
+			       "Action frame too short: payload_len=%d\n",
+			       payload_len);
+			LEAVE();
+			return ret;
+		}
 		category = *(payload + sizeof(wlan_802_11_header));
 		action_code = *(payload + sizeof(wlan_802_11_header) + 1);
 		if (category == IEEE_MGMT_ACTION_CATEGORY_BLOCK_ACK) {
 			PRINTM(MINFO,
-			       "Drop BLOCK ACK action frame: action_code=%d\n",
-			       action_code);
+			       "wlan[%d]: Drop BLOCK ACK action frame: action_code=%d\n",
+			       link_idx, action_code);
 			LEAVE();
 			return ret;
 		}
 		if ((category == IEEE_MGMT_ACTION_CATEGORY_PUBLIC) &&
 		    (action_code == BSS_20_40_COEX)) {
 			PRINTM(MINFO,
-			       "Drop 20/40 BSS Coexistence Management frame\n");
+			       "wlan[%d]: Drop 20/40 BSS Coexistence Management frame\n",
+			       link_idx);
 			LEAVE();
 			return ret;
 		}
@@ -3608,12 +3677,13 @@ mlan_status wlan_process_802dot11_mgmt_pkt(mlan_private *priv, t_u8 *payload,
 		break;
 	}
 	if (unicast == MTRUE) {
-		if (memcmp(pmadapter, pieee_pkt_hdr->addr1, priv->curr_addr,
+		if (memcmp(pmadapter, pieee_pkt_hdr->addr1, mac_addr,
 			   MLAN_MAC_ADDR_LENGTH)) {
 			PRINTM(MINFO,
-			       "Dropping mgmt frame for others: type=%d " MACSTR
+			       "wlan[%d]: Dropping mgmt frame for others: type=%d " MACSTR
 			       "\n",
-			       sub_type, MAC2STR(pieee_pkt_hdr->addr1));
+			       link_idx, sub_type,
+			       MAC2STR(pieee_pkt_hdr->addr1));
 			LEAVE();
 			return ret;
 		}
@@ -3630,12 +3700,21 @@ mlan_status wlan_process_802dot11_mgmt_pkt(mlan_private *priv, t_u8 *payload,
 	pevent->bss_index = priv->bss_index;
 	mgmt = (IEEE80211_MGMT *)payload;
 	if (priv->bss_role == MLAN_BSS_ROLE_STA &&
-	    !priv->curr_bss_params.host_mlme && sub_type == SUBTYPE_ACTION &&
+	    !priv->links[link_idx].curr_bss_params.host_mlme &&
+	    sub_type == SUBTYPE_ACTION &&
 	    mgmt->u.ft_resp.category == FT_CATEGORY &&
 	    mgmt->u.ft_resp.action == FT_ACTION_RESPONSE &&
 	    mgmt->u.ft_resp.status_code == 0) {
 		PRINTM(MCMND, "FT Action response received\n");
 #define FT_ACTION_HEAD_LEN (24 + 6 + 16)
+		if (payload_len < FT_ACTION_HEAD_LEN) {
+			PRINTM(MERROR,
+			       "FT Action frame too short: payload_len=%d\n",
+			       payload_len);
+			pcb->moal_mfree(pmadapter->pmoal_handle, event_buf);
+			LEAVE();
+			return MLAN_STATUS_FAILURE;
+		}
 		pevent->event_id = MLAN_EVENT_ID_DRV_FT_RESPONSE;
 		pevent->event_len =
 			payload_len + MLAN_MAC_ADDR_LENGTH - FT_ACTION_HEAD_LEN;
@@ -3648,13 +3727,21 @@ mlan_status wlan_process_802dot11_mgmt_pkt(mlan_private *priv, t_u8 *payload,
 			   payload_len - FT_ACTION_HEAD_LEN,
 			   pevent->event_len - MLAN_MAC_ADDR_LENGTH);
 	} else if (priv->bss_role == MLAN_BSS_ROLE_STA &&
-		   !priv->curr_bss_params.host_mlme &&
+		   !priv->links[link_idx].curr_bss_params.host_mlme &&
 		   sub_type == SUBTYPE_AUTH &&
 		   mgmt->u.auth.auth_alg == MLAN_AUTH_MODE_FT &&
 		   mgmt->u.auth.auth_transaction == 2 &&
 		   mgmt->u.auth.status_code == 0) {
 		PRINTM(MCMND, "FT auth response received\n");
 #define AUTH_PACKET_LEN (24 + 6 + 6)
+		if (payload_len < AUTH_PACKET_LEN) {
+			PRINTM(MERROR,
+			       "FT Auth frame too short: payload_len=%d\n",
+			       payload_len);
+			pcb->moal_mfree(pmadapter->pmoal_handle, event_buf);
+			LEAVE();
+			return MLAN_STATUS_FAILURE;
+		}
 		pevent->event_id = MLAN_EVENT_ID_DRV_FT_RESPONSE;
 		pevent->event_len =
 			payload_len + MLAN_MAC_ADDR_LENGTH - AUTH_PACKET_LEN;
@@ -3674,9 +3761,11 @@ mlan_status wlan_process_802dot11_mgmt_pkt(mlan_private *priv, t_u8 *payload,
 		memcpy_ext(
 			pmadapter,
 			(t_u8 *)(pevent->event_buf + sizeof(pevent->event_id)),
-			payload, payload_len, payload_len);
+			payload, payload_len,
+			MAX_EVENT_SIZE - sizeof(mlan_event) -
+				sizeof(pevent->event_id));
 	}
-	wlan_recv_event(priv, pevent->event_id, pevent);
+	wlan_recv_event(priv, link_idx, pevent->event_id, pevent);
 	if (event_buf)
 		pcb->moal_mfree(pmadapter->pmoal_handle, event_buf);
 	LEAVE();
@@ -3792,7 +3881,7 @@ mlan_status wlan_misc_multi_ap_cfg(pmlan_adapter pmadapter,
 		misc->param.multi_ap.multi_ap_flag = pmpriv->multi_ap_flag;
 	else if (pioctl_req->action == MLAN_ACT_SET) {
 		if (GET_BSS_ROLE(pmpriv) == MLAN_BSS_ROLE_UAP) {
-			ret = wlan_prepare_cmd(pmpriv,
+			ret = wlan_prepare_cmd(pmpriv, pioctl_req->link_idx,
 					       HostCmd_CMD_APCMD_SYS_CONFIGURE,
 					       HostCmd_ACT_GEN_SET, 0,
 					       (t_void *)pioctl_req, MNULL);
@@ -3898,7 +3987,8 @@ mlan_status wlan_misc_otp_user_data(pmlan_adapter pmadapter,
 		return ret;
 	}
 
-	ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_OTP_READ_USER_DATA,
+	ret = wlan_prepare_cmd(pmpriv, pioctl_req->link_idx,
+			       HostCmd_CMD_OTP_READ_USER_DATA,
 			       HostCmd_ACT_GEN_GET, 0, (t_void *)pioctl_req,
 			       &misc->param.otp_user_data);
 
@@ -4045,6 +4135,10 @@ static void wlan_check_sta_vendor_ies(pmlan_adapter pmadapter,
 		}
 		switch (element_id) {
 		case VENDOR_SPECIFIC_221:
+			/* Need at least oui(3) + oui_type(1) = 4 bytes of IE
+			 * data */
+			if (element_len < 4)
+				break;
 			pvendor_ie = (IEEEtypes_VendorSpecific_t *)pcurrent_ptr;
 			if (!memcmp(pmadapter, pvendor_ie->vend_hdr.oui,
 				    apple_oui, sizeof(apple_oui))) {
@@ -4155,19 +4249,20 @@ static t_u8 wlan_get_multi_ap_ie(pmlan_adapter pmadapter, t_u8 *pbuf,
 /**
  *  @brief This function will search for the specific ie
  *
- *  @param priv    A pointer to mlan_private
- *  @param pevent  A pointer to event buf
- *  @param sta_ptr A pointer to sta_node
+ *  @param priv      A pointer to mlan_private
+ *  @param link_idx  link index
+ *  @param pevent    A pointer to event buf
+ *  @param sta_ptr   A pointer to sta_node
  *
- *  @return	       N/A
+ *  @return	         N/A
  */
-void wlan_check_sta_capability(pmlan_private priv, pmlan_buffer pevent,
-			       sta_node *sta_ptr)
+void wlan_check_sta_capability(pmlan_private priv, t_u8 link_idx,
+			       pmlan_buffer pevent, sta_node *sta_ptr)
 {
 	t_u16 tlv_type, tlv_len;
 	t_u16 frame_control, frame_sub_type = 0;
 	t_u8 *assoc_req_ie = MNULL;
-	t_u8 ie_len = 0, assoc_ie_len = 0;
+	t_u16 ie_len = 0, assoc_ie_len = 0;
 	IEEEtypes_HTCap_t *pht_cap = MNULL;
 	IEEEtypes_VHTCap_t *pvht_cap = MNULL;
 	IEEEtypes_Extension_t *phe_cap = MNULL;
@@ -4225,6 +4320,12 @@ void wlan_check_sta_capability(pmlan_private priv, pmlan_buffer pevent,
 					assoc_ie_len =
 						sizeof(IEEEtypes_ReAssocRqst_t);
 #endif
+				if (tlv_len < (sizeof(IEEEtypes_FrameCtl_t) +
+					       assoc_ie_len)) {
+					PRINTM(MERROR, "tlv_len %d too small\n",
+					       tlv_len);
+					break;
+				}
 				ie_len = tlv_len -
 					 sizeof(IEEEtypes_FrameCtl_t) -
 					 assoc_ie_len;
@@ -4250,7 +4351,10 @@ void wlan_check_sta_capability(pmlan_private priv, pmlan_buffer pevent,
 					wlan_get_specific_ie(priv, assoc_req_ie,
 							     ie_len,
 							     HT_CAPABILITY, 0);
-				if (pht_cap) {
+				if (pht_cap &&
+				    (pht_cap->ieee_hdr.len +
+					     sizeof(IEEEtypes_Header_t) >=
+				     sizeof(IEEEtypes_HTCap_t))) {
 					PRINTM(MCMND, "STA supports 11n\n");
 					sta_ptr->is_11n_enabled = MTRUE;
 					memcpy_ext(priv->adapter,
@@ -4356,21 +4460,25 @@ void wlan_check_sta_capability(pmlan_private priv, pmlan_buffer pevent,
 				if (sta_ptr->is_11ax_enabled) {
 					if (phe_6g_cap) {
 						sta_ptr->bandmode = BAND_6G;
-					} else if (priv->uap_channel <= 14)
+					} else if (priv->links[link_idx]
+							   .uap_channel <= 14)
 						sta_ptr->bandmode = BAND_GAX;
 					else
 						sta_ptr->bandmode = BAND_AAX;
 				} else if (sta_ptr->is_11ac_enabled) {
-					if (priv->uap_channel <= 14)
+					if (priv->links[link_idx].uap_channel <=
+					    14)
 						sta_ptr->bandmode = BAND_GAC;
 					else
 						sta_ptr->bandmode = BAND_AAC;
 				} else if (sta_ptr->is_11n_enabled) {
-					if (priv->uap_channel <= 14)
+					if (priv->links[link_idx].uap_channel <=
+					    14)
 						sta_ptr->bandmode = BAND_GN;
 					else
 						sta_ptr->bandmode = BAND_AN;
-				} else if (priv->uap_channel <= 14) {
+				} else if (priv->links[link_idx].uap_channel <=
+					   14) {
 					if (b_only)
 						sta_ptr->bandmode = BAND_B;
 					else
@@ -4481,6 +4589,10 @@ t_u8 wlan_is_wmm_ie_present(pmlan_adapter pmadapter, t_u8 *pbuf, t_u16 buf_len)
 		}
 		switch (element_id) {
 		case VENDOR_SPECIFIC_221:
+			/* Need at least oui(3) + oui_type(1) = 4 bytes of IE
+			 * data */
+			if (element_len < 4)
+				break;
 			pvendor_ie = (IEEEtypes_VendorSpecific_t *)pcurrent_ptr;
 			if (!memcmp(pmadapter, pvendor_ie->vend_hdr.oui,
 				    wmm_oui, sizeof(wmm_oui))) {
@@ -4531,13 +4643,15 @@ t_u8 *wlan_get_specific_ie(pmlan_private priv, t_u8 *ie_buf, t_u16 ie_len,
 	while (bytes_left >= 2) {
 		element_id = (IEEEtypes_ElementId_e)(*((t_u8 *)pcurrent_ptr));
 		element_len = *((t_u8 *)pcurrent_ptr + 1);
-		element_eid = *((t_u8 *)pcurrent_ptr + 2);
 		total_ie_len = element_len + sizeof(IEEEtypes_Header_t);
 		if (bytes_left < total_ie_len) {
 			PRINTM(MERROR,
 			       "InterpretIE: Error in processing IE, bytes left < IE length\n");
 			break;
 		}
+		/* Read EXT element id only after bounds check */
+		element_eid =
+			(element_len >= 1) ? *((t_u8 *)pcurrent_ptr + 2) : 0;
 		if ((!ext_id && element_id == id) ||
 		    (id == EXTENSION && element_id == id &&
 		     ext_id == element_eid)) {
@@ -4632,7 +4746,8 @@ mlan_status wlan_get_hs_wakeup_reason(pmlan_adapter pmadapter,
 	pm_cfg = (mlan_ds_pm_cfg *)pioctl_req->pbuf;
 
 	/* Send command to firmware */
-	ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_HS_WAKEUP_REASON,
+	ret = wlan_prepare_cmd(pmpriv, pioctl_req->link_idx,
+			       HostCmd_CMD_HS_WAKEUP_REASON,
 			       HostCmd_ACT_GEN_GET, 0, (t_void *)pioctl_req,
 			       &pm_cfg->param.wakeup_reason);
 
@@ -4667,7 +4782,8 @@ mlan_status wlan_radio_ioctl_radio_ctl(pmlan_adapter pmadapter,
 			ret = MLAN_STATUS_SUCCESS;
 			goto exit;
 		} else {
-			if (pmpriv->media_connected == MTRUE) {
+			if (pmpriv->links[pioctl_req->link_idx]
+				    .media_connected == MTRUE) {
 				ret = MLAN_STATUS_FAILURE;
 				goto exit;
 			}
@@ -4677,8 +4793,9 @@ mlan_status wlan_radio_ioctl_radio_ctl(pmlan_adapter pmadapter,
 		cmd_action = HostCmd_ACT_GEN_GET;
 
 	/* Send request to firmware */
-	ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_802_11_RADIO_CONTROL,
-			       cmd_action, 0, (t_void *)pioctl_req,
+	ret = wlan_prepare_cmd(pmpriv, pioctl_req->link_idx,
+			       HostCmd_CMD_802_11_RADIO_CONTROL, cmd_action, 0,
+			       (t_void *)pioctl_req,
 			       &radio_cfg->param.radio_on_off);
 
 	if (ret == MLAN_STATUS_SUCCESS)
@@ -4849,8 +4966,9 @@ mlan_status wlan_radio_ioctl_ant_cfg(pmlan_adapter pmadapter,
 		ant_cfg_1x1 = &radio_cfg->param.ant_cfg_1x1;
 
 	/* Send request to firmware */
-	ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_802_11_RF_ANTENNA,
-			       cmd_action, 0, (t_void *)pioctl_req,
+	ret = wlan_prepare_cmd(pmpriv, pioctl_req->link_idx,
+			       HostCmd_CMD_802_11_RF_ANTENNA, cmd_action, 0,
+			       (t_void *)pioctl_req,
 			       (IS_STREAM_2X2(pmadapter->feature_control)) ?
 				       (t_void *)ant_cfg :
 				       (t_void *)ant_cfg_1x1);
@@ -5007,7 +5125,8 @@ mlan_status wlan_handle_antcfg(mlan_private *pmpriv, t_u32 init_antcfg)
 	}
 
 	/* Send request to firmware */
-	ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_802_11_RF_ANTENNA,
+	ret = wlan_prepare_cmd(pmpriv, DEFAULT_LINK_IDX,
+			       HostCmd_CMD_802_11_RF_ANTENNA,
 			       HostCmd_ACT_GEN_SET, 0, MNULL,
 			       (IS_STREAM_2X2(pmadapter->feature_control)) ?
 				       (t_void *)&ant_cfg :
@@ -5034,9 +5153,9 @@ static mlan_status wlan_rate_ioctl_get_rate_bitmap(pmlan_adapter pmadapter,
 	ENTER();
 
 	/* Send request to firmware */
-	ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_TX_RATE_CFG,
-			       HostCmd_ACT_GEN_GET, 0, (t_void *)pioctl_req,
-			       MNULL);
+	ret = wlan_prepare_cmd(pmpriv, pioctl_req->link_idx,
+			       HostCmd_CMD_TX_RATE_CFG, HostCmd_ACT_GEN_GET, 0,
+			       (t_void *)pioctl_req, MNULL);
 	if (ret == MLAN_STATUS_SUCCESS)
 		ret = MLAN_STATUS_PENDING;
 
@@ -5077,9 +5196,9 @@ static mlan_status wlan_rate_ioctl_set_rate_bitmap(pmlan_adapter pmadapter,
 	       pmpriv->is_data_rate_auto, pmpriv->data_rate);
 
 	/* Send request to firmware */
-	ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_TX_RATE_CFG,
-			       HostCmd_ACT_GEN_SET, 0, (t_void *)pioctl_req,
-			       (t_void *)bitmap_rates);
+	ret = wlan_prepare_cmd(pmpriv, pioctl_req->link_idx,
+			       HostCmd_CMD_TX_RATE_CFG, HostCmd_ACT_GEN_SET, 0,
+			       (t_void *)pioctl_req, (t_void *)bitmap_rates);
 	if (ret == MLAN_STATUS_SUCCESS)
 		ret = MLAN_STATUS_PENDING;
 
@@ -5111,7 +5230,7 @@ static mlan_status wlan_rate_ioctl_get_rate_value(pmlan_adapter pmadapter,
 		sizeof(mlan_rate_cfg_t) + MLAN_SUB_COMMAND_SIZE;
 
 	/* If not connected, set rate to the lowest in each band */
-	if (pmpriv->media_connected != MTRUE) {
+	if (pmpriv->links[pioctl_req->link_idx].media_connected != MTRUE) {
 		if (pmpriv->config_bands & (BAND_B | BAND_G)) {
 			/* Return the lowest supported rate for BG band */
 			rate->param.rate_cfg.rate = SupportedRates_BG[0] & 0x7f;
@@ -5137,7 +5256,8 @@ static mlan_status wlan_rate_ioctl_get_rate_value(pmlan_adapter pmadapter,
 
 	} else {
 		/* Send request to firmware */
-		ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_802_11_TX_RATE_QUERY,
+		ret = wlan_prepare_cmd(pmpriv, pioctl_req->link_idx,
+				       HostCmd_CMD_802_11_TX_RATE_QUERY,
 				       HostCmd_ACT_GEN_GET, 0,
 				       (t_void *)pioctl_req, MNULL);
 		if (ret == MLAN_STATUS_SUCCESS)
@@ -5188,7 +5308,8 @@ static mlan_status wlan_rate_ioctl_set_rate_value(pmlan_adapter pmadapter,
 			bitmap_rates[i + 10] = 0x03FF; /* 10 Bits valid */
 	} else {
 		memset(pmadapter, rates, 0, sizeof(rates));
-		wlan_get_active_data_rates(pmpriv, pmpriv->bss_mode,
+		wlan_get_active_data_rates(pmpriv, pioctl_req->link_idx,
+					   pmpriv->bss_mode,
 					   pmpriv->config_bands, rates);
 		rate = rates;
 		for (i = 0; (rate[i] && i < WLAN_SUPPORTED_RATES); i++) {
@@ -5224,9 +5345,9 @@ static mlan_status wlan_rate_ioctl_set_rate_value(pmlan_adapter pmadapter,
 	}
 
 	/* Send request to firmware */
-	ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_TX_RATE_CFG,
-			       HostCmd_ACT_GEN_SET, 0, (t_void *)pioctl_req,
-			       bitmap_rates);
+	ret = wlan_prepare_cmd(pmpriv, pioctl_req->link_idx,
+			       HostCmd_CMD_TX_RATE_CFG, HostCmd_ACT_GEN_SET, 0,
+			       (t_void *)pioctl_req, bitmap_rates);
 	if (ret == MLAN_STATUS_SUCCESS)
 		ret = MLAN_STATUS_PENDING;
 
@@ -5252,9 +5373,9 @@ static mlan_status wlan_rate_ioctl_get_rate_index(pmlan_adapter pmadapter,
 	ENTER();
 
 	/* Send request to firmware */
-	ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_TX_RATE_CFG,
-			       HostCmd_ACT_GEN_GET, 0, (t_void *)pioctl_req,
-			       MNULL);
+	ret = wlan_prepare_cmd(pmpriv, pioctl_req->link_idx,
+			       HostCmd_CMD_TX_RATE_CFG, HostCmd_ACT_GEN_GET, 0,
+			       (t_void *)pioctl_req, MNULL);
 	if (ret == MLAN_STATUS_SUCCESS)
 		ret = MLAN_STATUS_PENDING;
 
@@ -5394,20 +5515,23 @@ static mlan_status wlan_rate_ioctl_set_rate_index(pmlan_adapter pmadapter,
 
 	/* Send request to firmware */
 	if (ds_rate->auto_null_fixrate_enable == 1) {
-		ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_TX_RATE_CFG,
+		ret = wlan_prepare_cmd(pmpriv, pioctl_req->link_idx,
+				       HostCmd_CMD_TX_RATE_CFG,
 				       HostCmd_ACT_SPC_AUTO_SET, 0,
 				       (t_void *)pioctl_req,
 				       (t_void *)bitmap_rates);
 		ds_rate->auto_null_fixrate_enable = 0xff;
 	} else if (ds_rate->auto_null_fixrate_enable == 0) {
-		ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_TX_RATE_CFG,
+		ret = wlan_prepare_cmd(pmpriv, pioctl_req->link_idx,
+				       HostCmd_CMD_TX_RATE_CFG,
 				       HostCmd_ACT_SPC_AUTO_NOSET, 0,
 				       (t_void *)pioctl_req,
 				       (t_void *)bitmap_rates);
 		ds_rate->auto_null_fixrate_enable = 0xff;
 	} else
 
-		ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_TX_RATE_CFG,
+		ret = wlan_prepare_cmd(pmpriv, pioctl_req->link_idx,
+				       HostCmd_CMD_TX_RATE_CFG,
 				       HostCmd_ACT_GEN_SET, 0,
 				       (t_void *)pioctl_req,
 				       (t_void *)bitmap_rates);
@@ -5485,7 +5609,8 @@ mlan_status wlan_rate_ioctl_get_data_rate(pmlan_adapter pmadapter,
 	}
 
 	/* Send request to firmware */
-	ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_802_11_TX_RATE_QUERY,
+	ret = wlan_prepare_cmd(pmpriv, pioctl_req->link_idx,
+			       HostCmd_CMD_802_11_TX_RATE_QUERY,
 			       HostCmd_ACT_GEN_GET, 0, (t_void *)pioctl_req,
 			       MNULL);
 	if (ret == MLAN_STATUS_SUCCESS)
@@ -5529,8 +5654,9 @@ mlan_status wlan_radio_ioctl_remain_chan_cfg(pmlan_adapter pmadapter,
 	}
 
 	/* Send request to firmware */
-	ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_802_11_REMAIN_ON_CHANNEL,
-			       cmd_action, 0, (t_void *)pioctl_req,
+	ret = wlan_prepare_cmd(pmpriv, pioctl_req->link_idx,
+			       HostCmd_CMD_802_11_REMAIN_ON_CHANNEL, cmd_action,
+			       0, (t_void *)pioctl_req,
 			       &radio_cfg->param.remain_chan);
 
 	if (ret == MLAN_STATUS_SUCCESS)
@@ -5568,9 +5694,9 @@ mlan_status wlan_bss_ioctl_wifi_direct_mode(pmlan_adapter pmadapter,
 		cmd_action = HostCmd_ACT_GEN_GET;
 
 	/* Send request to firmware */
-	ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_WIFI_DIRECT_MODE_CONFIG,
-			       cmd_action, 0, (t_void *)pioctl_req,
-			       &bss->param.wfd_mode);
+	ret = wlan_prepare_cmd(pmpriv, pioctl_req->link_idx,
+			       HostCmd_CMD_WIFI_DIRECT_MODE_CONFIG, cmd_action,
+			       0, (t_void *)pioctl_req, &bss->param.wfd_mode);
 
 	if (ret == MLAN_STATUS_SUCCESS)
 		ret = MLAN_STATUS_PENDING;
@@ -5604,8 +5730,9 @@ mlan_status wlan_misc_p2p_config(pmlan_adapter pmadapter,
 		cmd_action = HostCmd_ACT_GEN_GET;
 
 	/* Send request to firmware */
-	ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_P2P_PARAMS_CONFIG,
-			       cmd_action, 0, (t_void *)pioctl_req,
+	ret = wlan_prepare_cmd(pmpriv, pioctl_req->link_idx,
+			       HostCmd_CMD_P2P_PARAMS_CONFIG, cmd_action, 0,
+			       (t_void *)pioctl_req,
 			       &misc_cfg->param.p2p_config);
 
 	if (ret == MLAN_STATUS_SUCCESS)
@@ -5641,7 +5768,8 @@ mlan_status wlan_misc_gpio_tsf_latch_config(pmlan_adapter pmadapter,
 		cmd_action = HostCmd_ACT_GEN_GET;
 
 	/* Send request to firmware */
-	ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_GPIO_TSF_LATCH_PARAM_CONFIG,
+	ret = wlan_prepare_cmd(pmpriv, pioctl_req->link_idx,
+			       HostCmd_CMD_GPIO_TSF_LATCH_PARAM_CONFIG,
 			       cmd_action, 0, (t_void *)pioctl_req,
 			       &misc_cfg->param.gpio_tsf_latch_config);
 
@@ -5674,7 +5802,8 @@ mlan_status wlan_misc_get_tsf_info(pmlan_adapter pmadapter,
 	cmd_action = HostCmd_ACT_GEN_GET;
 
 	/* Send request to firmware */
-	ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_GPIO_TSF_LATCH_PARAM_CONFIG,
+	ret = wlan_prepare_cmd(pmpriv, pioctl_req->link_idx,
+			       HostCmd_CMD_GPIO_TSF_LATCH_PARAM_CONFIG,
 			       cmd_action, 0, (t_void *)pioctl_req,
 			       &misc_cfg->param.tsf_info);
 
@@ -5715,8 +5844,9 @@ mlan_status wlan_misc_ioctl_cross_chip_synch(pmlan_adapter pmadapter,
 	}
 
 	/* Send request to firmware */
-	ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_CROSS_CHIP_SYNCH, cmd_action,
-			       0, (t_void *)pioctl_req,
+	ret = wlan_prepare_cmd(pmpriv, pioctl_req->link_idx,
+			       HostCmd_CMD_CROSS_CHIP_SYNCH, cmd_action, 0,
+			       (t_void *)pioctl_req,
 			       &misc_cfg->param.gpio_tsf_latch_config);
 
 	if (ret == MLAN_STATUS_SUCCESS)
@@ -5756,7 +5886,8 @@ mlan_status wlan_misc_ioctl_tsp_config(pmlan_adapter pmadapter,
 	}
 
 	/* Send request to firmware */
-	ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_TSP_CFG, cmd_action, 0,
+	ret = wlan_prepare_cmd(pmpriv, pioctl_req->link_idx,
+			       HostCmd_CMD_TSP_CFG, cmd_action, 0,
 			       (t_void *)pioctl_req,
 			       &misc_cfg->param.gpio_tsf_latch_config);
 
@@ -5792,7 +5923,8 @@ mlan_status wlan_misc_ioctl_coalesce_cfg(pmlan_adapter pmadapter,
 		cmd_action = HostCmd_ACT_GEN_GET;
 
 	/* Send request to firmware */
-	ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_COALESCE_CFG, cmd_action, 0,
+	ret = wlan_prepare_cmd(pmpriv, pioctl_req->link_idx,
+			       HostCmd_CMD_COALESCE_CFG, cmd_action, 0,
 			       (t_void *)pioctl_req,
 			       &misc_cfg->param.coalesce_cfg);
 
@@ -5828,9 +5960,9 @@ mlan_status wlan_misc_ioctl_aggr_ctrl(pmlan_adapter pmadapter,
 		cmd_action = HostCmd_ACT_GEN_GET;
 
 	/* Send request to firmware */
-	ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_PACKET_AGGR_CTRL, cmd_action,
-			       0, (t_void *)pioctl_req,
-			       &misc->param.aggr_params);
+	ret = wlan_prepare_cmd(pmpriv, pioctl_req->link_idx,
+			       HostCmd_CMD_PACKET_AGGR_CTRL, cmd_action, 0,
+			       (t_void *)pioctl_req, &misc->param.aggr_params);
 
 	if (ret == MLAN_STATUS_SUCCESS)
 		ret = MLAN_STATUS_PENDING;
@@ -5872,7 +6004,7 @@ mlan_status wlan_misc_ioctl_usb_aggr_ctrl(pmlan_adapter pmadapter,
 		cmd_action = HostCmd_ACT_GEN_GET;
 
 	/* Send request to firmware */
-	ret = wlan_prepare_cmd(pmpriv,
+	ret = wlan_prepare_cmd(pmpriv, pioctl_req->link_idx,
 			       HostCmd_CMD_PACKET_AGGR_OVER_HOST_INTERFACE,
 			       cmd_action, 0, (t_void *)pioctl_req,
 			       &misc->param.usb_aggr_params);
@@ -5938,8 +6070,9 @@ mlan_status wlan_misc_ioctl_multi_chan_config(pmlan_adapter pmadapter,
 		cmd_action = HostCmd_ACT_GEN_GET;
 
 	/* Send request to firmware */
-	ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_MULTI_CHAN_CONFIG,
-			       cmd_action, 0, (t_void *)pioctl_req,
+	ret = wlan_prepare_cmd(pmpriv, pioctl_req->link_idx,
+			       HostCmd_CMD_MULTI_CHAN_CONFIG, cmd_action, 0,
+			       (t_void *)pioctl_req,
 			       &misc->param.multi_chan_cfg);
 
 	if (ret == MLAN_STATUS_SUCCESS)
@@ -5982,8 +6115,9 @@ mlan_status wlan_misc_ioctl_multi_chan_policy(pmlan_adapter pmadapter,
 	}
 
 	/* Send request to firmware */
-	ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_MULTI_CHAN_POLICY,
-			       cmd_action, 0, (t_void *)pioctl_req,
+	ret = wlan_prepare_cmd(pmpriv, pioctl_req->link_idx,
+			       HostCmd_CMD_MULTI_CHAN_POLICY, cmd_action, 0,
+			       (t_void *)pioctl_req,
 			       &misc->param.multi_chan_policy);
 
 	if (ret == MLAN_STATUS_SUCCESS)
@@ -6019,7 +6153,8 @@ mlan_status wlan_misc_ioctl_drcs_config(pmlan_adapter pmadapter,
 		cmd_action = HostCmd_ACT_GEN_GET;
 
 	/* Send request to firmware */
-	ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_DRCS_CONFIG, cmd_action, 0,
+	ret = wlan_prepare_cmd(pmpriv, pioctl_req->link_idx,
+			       HostCmd_CMD_DRCS_CONFIG, cmd_action, 0,
 			       (t_void *)pioctl_req, &misc->param.drcs_cfg);
 
 	if (ret == MLAN_STATUS_SUCCESS)
@@ -6055,9 +6190,9 @@ mlan_status wlan_misc_ioctl_lte_coex_band_cfg(pmlan_adapter pmadapter,
 		cmd_action = HostCmd_ACT_GEN_GET;
 
 	/* Send request to firmware */
-	ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_LTE_COEX_BAND_CONFIG,
-			       cmd_action, 0, (t_void *)pioctl_req,
-			       &misc->param.lte_cfg);
+	ret = wlan_prepare_cmd(pmpriv, pioctl_req->link_idx,
+			       HostCmd_CMD_LTE_COEX_BAND_CONFIG, cmd_action, 0,
+			       (t_void *)pioctl_req, &misc->param.lte_cfg);
 
 	if (ret == MLAN_STATUS_SUCCESS)
 		ret = MLAN_STATUS_PENDING;
@@ -6089,11 +6224,11 @@ t_bool wlan_check_interface_active(mlan_adapter *pmadapter)
 		if (pmpriv) {
 #ifdef UAP_SUPPORT
 			if (GET_BSS_ROLE(pmpriv) == MLAN_BSS_ROLE_UAP)
-				ret = pmpriv->uap_bss_started;
+				ret = wlan_is_link_uap_bss_started(pmpriv);
 			else
 #endif
 				if (GET_BSS_ROLE(pmpriv) == MLAN_BSS_ROLE_STA)
-				ret = pmpriv->media_connected;
+				ret = wlan_is_link_media_connected(pmpriv);
 		}
 		if (ret)
 			return MTRUE;
@@ -6148,9 +6283,9 @@ mlan_status wlan_misc_ioctl_dfs_repeater_cfg(pmlan_adapter pmadapter,
 	}
 
 	/* Send request to firmware */
-	ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_DFS_REPEATER_MODE,
-			       cmd_action, 0, (t_void *)pioctl_req,
-			       &misc->param.dfs_repeater);
+	ret = wlan_prepare_cmd(pmpriv, pioctl_req->link_idx,
+			       HostCmd_CMD_DFS_REPEATER_MODE, cmd_action, 0,
+			       (t_void *)pioctl_req, &misc->param.dfs_repeater);
 
 done:
 	if (ret == MLAN_STATUS_SUCCESS)
@@ -6180,7 +6315,8 @@ mlan_status wlan_misc_ioctl_low_pwr_mode(pmlan_adapter pmadapter,
 	misc = (mlan_ds_misc_cfg *)pioctl_req->pbuf;
 
 	/* Send request to firmware */
-	ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_CONFIG_LOW_POWER_MODE,
+	ret = wlan_prepare_cmd(pmpriv, pioctl_req->link_idx,
+			       HostCmd_CMD_CONFIG_LOW_POWER_MODE,
 			       HostCmd_ACT_GEN_SET, 0, (t_void *)pioctl_req,
 			       &misc->param.low_pwr_mode);
 
@@ -6208,9 +6344,9 @@ mlan_status wlan_misc_ioctl_pmic_configure(pmlan_adapter pmadapter,
 	ENTER();
 
 	/* Send request to firmware */
-	ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_PMIC_CONFIGURE,
-			       HostCmd_ACT_GEN_SET, 0, (t_void *)pioctl_req,
-			       MNULL);
+	ret = wlan_prepare_cmd(pmpriv, pioctl_req->link_idx,
+			       HostCmd_CMD_PMIC_CONFIGURE, HostCmd_ACT_GEN_SET,
+			       0, (t_void *)pioctl_req, MNULL);
 
 	if (ret == MLAN_STATUS_SUCCESS)
 		ret = MLAN_STATUS_PENDING;
@@ -6267,6 +6403,10 @@ inline mlan_status mef_push(pmlan_adapter pmadapter, mef_stack *s, mef_op *op)
 		break;
 	case OPERAND_BYTE_SEQ:
 		nbytes = op->val[0];
+		if (nbytes > MAX_NUM_BYTE_SEQ) {
+			ret = MLAN_STATUS_FAILURE;
+			break;
+		}
 		if (push_n(pmadapter, s, nbytes, op->val + 1) ==
 			    MLAN_STATUS_SUCCESS &&
 		    push_n(pmadapter, s, 1, op->val) == MLAN_STATUS_SUCCESS &&
@@ -6540,6 +6680,7 @@ static mlan_status wlan_push_filter(pmlan_adapter pmadapter, mef_stack *s,
  *
  *  @return             MLAN_STATUS_SUCCESS or FAIL
  */
+// coverity[HIS_VOCF:SUPPRESS]
 static mlan_status wlan_generate_mef_filter_stack(pmlan_adapter pmadapter,
 						  mef_stack *s,
 						  mef_entry_t *entry)
@@ -6550,6 +6691,12 @@ static mlan_status wlan_generate_mef_filter_stack(pmlan_adapter pmadapter,
 
 	ENTER();
 
+	if (entry->filter_num > MAX_NUM_FILTERS) {
+		PRINTM(MERROR, "MEF filter_num %d exceeds max %d\n",
+		       entry->filter_num, MAX_NUM_FILTERS);
+		ret = MLAN_STATUS_FAILURE;
+		goto done;
+	}
 	for (i = 0; i < entry->filter_num; i++) {
 		ret = wlan_push_filter(pmadapter, s, &entry->filter_item[i]);
 		if (ret != MLAN_STATUS_SUCCESS) {
@@ -6646,8 +6793,8 @@ mlan_status wlan_set_mef_entry(mlan_private *pmpriv, pmlan_adapter pmadapter,
 	DBG_HEXDUMP(MCMD_D, "MEF DATA", (t_u8 *)hostcmd, buf_len + 4);
 
 	/** Send command to firmware*/
-	ret = wlan_prepare_cmd(pmpriv, 0, 0, 0, (t_void *)MNULL,
-			       (t_void *)hostcmd);
+	ret = wlan_prepare_cmd(pmpriv, DEFAULT_LINK_IDX, 0, 0, 0,
+			       (t_void *)MNULL, (t_void *)hostcmd);
 
 err_handle:
 	if (hostcmd)
@@ -6917,8 +7064,9 @@ mlan_status wlan_sec_ioctl_passphrase(pmlan_adapter pmadapter,
 	}
 
 	/* Send request to firmware */
-	ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_SUPPLICANT_PMK, cmd_action,
-			       0, (t_void *)pioctl_req, (t_void *)sec);
+	ret = wlan_prepare_cmd(pmpriv, pioctl_req->link_idx,
+			       HostCmd_CMD_SUPPLICANT_PMK, cmd_action, 0,
+			       (t_void *)pioctl_req, (t_void *)sec);
 	if (ret == MLAN_STATUS_SUCCESS)
 		ret = MLAN_STATUS_PENDING;
 
@@ -7033,8 +7181,9 @@ mlan_status wlan_misc_ioctl_ind_rst_cfg(pmlan_adapter pmadapter,
 		cmd_action = HostCmd_ACT_GEN_SET;
 
 	/* Send request to firmware */
-	ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_INDEPENDENT_RESET_CFG,
-			       cmd_action, 0, (t_void *)pioctl_req,
+	ret = wlan_prepare_cmd(pmpriv, pioctl_req->link_idx,
+			       HostCmd_CMD_INDEPENDENT_RESET_CFG, cmd_action, 0,
+			       (t_void *)pioctl_req,
 			       (t_void *)&misc->param.ind_rst_cfg);
 
 	if (ret == MLAN_STATUS_SUCCESS)
@@ -7069,7 +7218,8 @@ mlan_status wlan_misc_ioctl_get_tsf(pmlan_adapter pmadapter,
 	}
 
 	/* Send request to firmware */
-	ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_GET_TSF, cmd_action, 0,
+	ret = wlan_prepare_cmd(pmpriv, pioctl_req->link_idx,
+			       HostCmd_CMD_GET_TSF, cmd_action, 0,
 			       (t_void *)pioctl_req, MNULL);
 
 	if (ret == MLAN_STATUS_SUCCESS)
@@ -7095,7 +7245,8 @@ mlan_status wlan_misc_region_power_cfg(pmlan_adapter pmadapter,
 
 	ENTER();
 
-	ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_REGION_POWER_CFG,
+	ret = wlan_prepare_cmd(pmpriv, pioctl_req->link_idx,
+			       HostCmd_CMD_REGION_POWER_CFG,
 			       HostCmd_ACT_GEN_SET, 0, (t_void *)pioctl_req,
 			       MNULL);
 
@@ -7128,7 +7279,7 @@ mlan_status wlan_misc_chan_reg_cfg(pmlan_adapter pmadapter,
 	if (pioctl_req->action == MLAN_ACT_GET) {
 		/* Send 6G CFP table request to the firmware */
 		if (IS_FW_SUPPORT_6G(pmadapter))
-			ret = wlan_prepare_cmd(pmpriv,
+			ret = wlan_prepare_cmd(pmpriv, pioctl_req->link_idx,
 					       HostCmd_CMD_CHAN_REGION_CFG,
 					       HostCmd_ACT_GET_6G_CFP_TBL, 0,
 					       MNULL, MNULL);
@@ -7151,17 +7302,18 @@ mlan_status wlan_misc_chan_reg_cfg(pmlan_adapter pmadapter,
 			pmadapter->country_code[2] = '\0';
 		}
 		/* Send 2G/5G/6G CFP table request to the firmware */
-		ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_CHAN_REGION_CFG,
-				       cmd_action, 0, (t_void *)pioctl_req,
-				       MNULL);
+		ret = wlan_prepare_cmd(pmpriv, pioctl_req->link_idx,
+				       HostCmd_CMD_CHAN_REGION_CFG, cmd_action,
+				       0, (t_void *)pioctl_req, MNULL);
 	} else {
 		if (pioctl_req->action == MLAN_ACT_SET_6G_CFP_TBL)
 			cmd_action = HostCmd_ACT_SET_6G_CFP_TBL;
 		else
 			cmd_action = HostCmd_ACT_GEN_SET;
 		/* Send 2G/5G/6G CFP table to the firmware */
-		ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_CHAN_REGION_CFG,
-				       cmd_action, 0, (t_void *)pioctl_req,
+		ret = wlan_prepare_cmd(pmpriv, pioctl_req->link_idx,
+				       HostCmd_CMD_CHAN_REGION_CFG, cmd_action,
+				       0, (t_void *)pioctl_req,
 				       &misc_cfg->param.chan_attr_cfg);
 	}
 	if (ret == MLAN_STATUS_SUCCESS)
@@ -7228,8 +7380,9 @@ mlan_status wlan_get_rgchnpwr_cfg(pmlan_adapter pmadapter,
 	cmd_action = HostCmd_ACT_GEN_GET;
 
 	/* Send request to firmware */
-	ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_CHAN_REGION_CFG, cmd_action,
-			       0, (t_void *)pioctl_req, MNULL);
+	ret = wlan_prepare_cmd(pmpriv, pioctl_req->link_idx,
+			       HostCmd_CMD_CHAN_REGION_CFG, cmd_action, 0,
+			       (t_void *)pioctl_req, MNULL);
 
 	if (ret == MLAN_STATUS_SUCCESS)
 		ret = MLAN_STATUS_PENDING;
@@ -7260,7 +7413,8 @@ mlan_status wlan_misc_ioctl_mc_aggr_cfg(pmlan_adapter pmadapter,
 	cmd_action = pioctl_req->action;
 
 	/* Send request to firmware */
-	ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_MC_AGGR_CFG, cmd_action, 0,
+	ret = wlan_prepare_cmd(pmpriv, pioctl_req->link_idx,
+			       HostCmd_CMD_MC_AGGR_CFG, cmd_action, 0,
 			       (t_void *)pioctl_req,
 			       (t_void *)&misc->param.mc_aggr_cfg);
 
@@ -7332,7 +7486,8 @@ mlan_status wlan_misc_ioctl_ch_load(pmlan_adapter pmadapter,
 	/* Send request to firmware */
 	pmpriv->ch_load_param = 255; /* Default value for identifying
 					update/non-updated value*/
-	ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_GET_CH_LOAD, cmd_action, 0,
+	ret = wlan_prepare_cmd(pmpriv, pioctl_req->link_idx,
+			       HostCmd_CMD_GET_CH_LOAD, cmd_action, 0,
 			       (t_void *)pioctl_req,
 			       (t_void *)&misc->param.ch_load);
 
@@ -7359,8 +7514,9 @@ mlan_status wlan_misc_ioctl_foundry_type(pmlan_adapter pmadapter,
 	}
 
 	/* Send request to firmware */
-	ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_DS_GET_FOUNDRY_TYPE,
-			       cmd_action, 0, (t_void *)pioctl_req, MNULL);
+	ret = wlan_prepare_cmd(pmpriv, pioctl_req->link_idx,
+			       HostCmd_CMD_DS_GET_FOUNDRY_TYPE, cmd_action, 0,
+			       (t_void *)pioctl_req, MNULL);
 
 	if (ret == MLAN_STATUS_SUCCESS)
 		ret = MLAN_STATUS_PENDING;
@@ -7394,8 +7550,9 @@ mlan_status wlan_misc_ioctl_debug_temperature(pmlan_adapter pmadapter,
 		cmd_action = HostCmd_ACT_GEN_GET;
 
 	/* Send request to firmware */
-	ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_SET_DEBUG_TEMPERATURE,
-			       cmd_action, 0, (t_void *)pioctl_req,
+	ret = wlan_prepare_cmd(pmpriv, pioctl_req->link_idx,
+			       HostCmd_CMD_SET_DEBUG_TEMPERATURE, cmd_action, 0,
+			       (t_void *)pioctl_req,
 			       (t_void *)&misc_cfg->param.temp_cfg);
 
 	if (ret == MLAN_STATUS_SUCCESS)
@@ -7427,8 +7584,9 @@ mlan_status wlan_get_chan_trpc_cfg(pmlan_adapter pmadapter,
 	cmd_action = HostCmd_ACT_GEN_GET;
 
 	/* Send request to firmware */
-	ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_CHANNEL_TRPC_CONFIG,
-			       cmd_action, 0, (t_void *)pioctl_req,
+	ret = wlan_prepare_cmd(pmpriv, pioctl_req->link_idx,
+			       HostCmd_CMD_CHANNEL_TRPC_CONFIG, cmd_action, 0,
+			       (t_void *)pioctl_req,
 			       (t_void *)&misc->param.trpc_cfg);
 
 	if (ret == MLAN_STATUS_SUCCESS)
@@ -7462,9 +7620,9 @@ mlan_status wlan_misc_ioctl_per_band_txpwr_cap(pmlan_adapter pmadapter,
 		cmd_action = HostCmd_ACT_GEN_SET;
 
 	/* Send request to firmware */
-	ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_CHANNEL_TRPC_CONFIG,
-			       cmd_action, misc->sub_command,
-			       (t_void *)pioctl_req,
+	ret = wlan_prepare_cmd(pmpriv, pioctl_req->link_idx,
+			       HostCmd_CMD_CHANNEL_TRPC_CONFIG, cmd_action,
+			       misc->sub_command, (t_void *)pioctl_req,
 			       (t_void *)&misc->param.per_band_txpwr_cap);
 
 	if (ret == MLAN_STATUS_SUCCESS)
@@ -7502,6 +7660,9 @@ mlan_status wlan_misc_ioctl_oper_class(pmlan_adapter pmadapter,
 		break;
 	case 80:
 		bandwidth = BW_80MHZ;
+		break;
+	case 160:
+		bandwidth = BW_160MHZ;
 		break;
 	default:
 		bandwidth = BW_20MHZ;
@@ -7550,7 +7711,8 @@ mlan_status wlan_misc_ioctl_fw_dump_event(pmlan_adapter pmadapter,
 	}
 
 	/* Send request to firmware */
-	ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_FW_DUMP_EVENT, cmd_action, 0,
+	ret = wlan_prepare_cmd(pmpriv, pioctl_req->link_idx,
+			       HostCmd_CMD_FW_DUMP_EVENT, cmd_action, 0,
 			       (t_void *)pioctl_req, MNULL);
 
 	if (ret == MLAN_STATUS_SUCCESS)
@@ -7591,9 +7753,9 @@ mlan_status wlan_misc_ioctl_net_monitor(pmlan_adapter pmadapter,
 		cmd_action = HostCmd_ACT_GEN_GET;
 
 	/* Send command to firmware */
-	ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_802_11_NET_MONITOR,
-			       cmd_action, 0, (t_void *)pioctl_req,
-			       &misc->param.net_mon);
+	ret = wlan_prepare_cmd(pmpriv, pioctl_req->link_idx,
+			       HostCmd_CMD_802_11_NET_MONITOR, cmd_action, 0,
+			       (t_void *)pioctl_req, &misc->param.net_mon);
 
 	if (ret == MLAN_STATUS_SUCCESS)
 		ret = MLAN_STATUS_PENDING;
@@ -7627,7 +7789,8 @@ mlan_status wlan_misc_gpiocfg(pmlan_adapter pmadapter,
 	else
 		cmd_action = HostCmd_ACT_GEN_SET;
 
-	ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_GPIO_CFG, cmd_action, 0,
+	ret = wlan_prepare_cmd(pmpriv, pioctl_req->link_idx,
+			       HostCmd_CMD_GPIO_CFG, cmd_action, 0,
 			       (t_void *)pioctl_req, (t_void *)misc);
 
 	if (ret == MLAN_STATUS_SUCCESS)
@@ -7669,7 +7832,8 @@ mlan_status wlan_misc_bootsleep(pmlan_adapter pmadapter,
 	}
 
 	/* Send request to firmware */
-	ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_BOOT_SLEEP, cmd_action, 0,
+	ret = wlan_prepare_cmd(pmpriv, pioctl_req->link_idx,
+			       HostCmd_CMD_BOOT_SLEEP, cmd_action, 0,
 			       (t_void *)pioctl_req, &misc->param.boot_sleep);
 
 	if (ret == MLAN_STATUS_SUCCESS)
@@ -7741,10 +7905,12 @@ mlan_status wlan_radio_ioctl_band_cfg(pmlan_adapter pmadapter,
 		if (infra_band) {
 			/* update FW with user defined band config information
 			 */
-			ret = wlan_prepare_cmd(
-				pmpriv, HostCmd_CMD_802_11_SNMP_MIB,
-				HostCmd_ACT_GEN_SET, User_band_config_i,
-				(t_void *)pioctl_req, &pmpriv->config_bands);
+			ret = wlan_prepare_cmd(pmpriv, pioctl_req->link_idx,
+					       HostCmd_CMD_802_11_SNMP_MIB,
+					       HostCmd_ACT_GEN_SET,
+					       User_band_config_i,
+					       (t_void *)pioctl_req,
+					       &pmpriv->config_bands);
 			if (ret == MLAN_STATUS_SUCCESS)
 				return MLAN_STATUS_PENDING;
 			else
@@ -7787,7 +7953,8 @@ mlan_status wlan_misc_ioctl_rxabortcfg(pmlan_adapter pmadapter,
 		cmd_action = HostCmd_ACT_GEN_SET;
 	else
 		cmd_action = HostCmd_ACT_GEN_GET;
-	ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_RX_ABORT_CFG, cmd_action, 0,
+	ret = wlan_prepare_cmd(pmpriv, pioctl_req->link_idx,
+			       HostCmd_CMD_RX_ABORT_CFG, cmd_action, 0,
 			       (t_void *)pioctl_req,
 			       &(pmisc->param.rx_abort_cfg));
 	if (ret == MLAN_STATUS_SUCCESS)
@@ -7819,8 +7986,9 @@ mlan_status wlan_misc_ioctl_ofdmdesense_cfg(pmlan_adapter pmadapter,
 		cmd_action = HostCmd_ACT_GEN_SET;
 	else
 		cmd_action = HostCmd_ACT_GEN_GET;
-	ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_OFDM_DESENSE_CFG, cmd_action,
-			       0, (t_void *)pioctl_req,
+	ret = wlan_prepare_cmd(pmpriv, pioctl_req->link_idx,
+			       HostCmd_CMD_OFDM_DESENSE_CFG, cmd_action, 0,
+			       (t_void *)pioctl_req,
 			       &(pmisc->param.ofdm_desense_cfg));
 	if (ret == MLAN_STATUS_SUCCESS)
 		ret = MLAN_STATUS_PENDING;
@@ -7850,8 +8018,9 @@ mlan_status wlan_misc_ioctl_rxabortcfg_ext(pmlan_adapter pmadapter,
 		cmd_action = HostCmd_ACT_GEN_SET;
 	else
 		cmd_action = HostCmd_ACT_GEN_GET;
-	ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_RX_ABORT_CFG_EXT, cmd_action,
-			       0, (t_void *)pioctl_req,
+	ret = wlan_prepare_cmd(pmpriv, pioctl_req->link_idx,
+			       HostCmd_CMD_RX_ABORT_CFG_EXT, cmd_action, 0,
+			       (t_void *)pioctl_req,
 			       &(pmisc->param.rx_abort_cfg_ext));
 	if (ret == MLAN_STATUS_SUCCESS)
 		ret = MLAN_STATUS_PENDING;
@@ -7882,8 +8051,9 @@ mlan_status wlan_misc_ioctl_nav_mitigation(pmlan_adapter pmadapter,
 		cmd_action = HostCmd_ACT_GEN_SET;
 	else
 		cmd_action = HostCmd_ACT_GEN_GET;
-	ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_NAV_MITIGATION_CFG,
-			       cmd_action, 0, (t_void *)pioctl_req,
+	ret = wlan_prepare_cmd(pmpriv, pioctl_req->link_idx,
+			       HostCmd_CMD_NAV_MITIGATION_CFG, cmd_action, 0,
+			       (t_void *)pioctl_req,
 			       &(pmisc->param.nav_mitigation));
 	if (ret == MLAN_STATUS_SUCCESS)
 		ret = MLAN_STATUS_PENDING;
@@ -7914,8 +8084,9 @@ mlan_status wlan_misc_ioctl_nav_mitigation_hw(pmlan_adapter pmadapter,
 		cmd_action = HostCmd_ACT_GEN_SET;
 	else
 		cmd_action = HostCmd_ACT_GEN_GET;
-	ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_NAV_MITIGATION_HW_CFG,
-			       cmd_action, 0, (t_void *)pioctl_req,
+	ret = wlan_prepare_cmd(pmpriv, pioctl_req->link_idx,
+			       HostCmd_CMD_NAV_MITIGATION_HW_CFG, cmd_action, 0,
+			       (t_void *)pioctl_req,
 			       &(pmisc->param.nav_mitigation_hw));
 	if (ret == MLAN_STATUS_SUCCESS)
 		ret = MLAN_STATUS_PENDING;
@@ -7947,8 +8118,9 @@ mlan_status wlan_misc_ioctl_led(pmlan_adapter pmadapter,
 	else
 		cmd_action = HostCmd_ACT_GEN_GET;
 
-	ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_802_11_LED_CONTROL,
-			       cmd_action, 0, (t_void *)pioctl_req,
+	ret = wlan_prepare_cmd(pmpriv, pioctl_req->link_idx,
+			       HostCmd_CMD_802_11_LED_CONTROL, cmd_action, 0,
+			       (t_void *)pioctl_req,
 			       &(pmisc->param.led_config));
 	if (ret == MLAN_STATUS_SUCCESS)
 		ret = MLAN_STATUS_PENDING;
@@ -7979,8 +8151,9 @@ mlan_status wlan_misc_ioctl_dot11mc_unassoc_ftm_cfg(pmlan_adapter pmadapter,
 		cmd_action = HostCmd_ACT_GEN_SET;
 	else
 		cmd_action = HostCmd_ACT_GEN_GET;
-	ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_DOT11MC_UNASSOC_FTM_CFG,
-			       cmd_action, 0, (t_void *)pioctl_req,
+	ret = wlan_prepare_cmd(pmpriv, pioctl_req->link_idx,
+			       HostCmd_CMD_DOT11MC_UNASSOC_FTM_CFG, cmd_action,
+			       0, (t_void *)pioctl_req,
 			       &(pmisc->param.dot11mc_unassoc_ftm_cfg));
 	if (ret == MLAN_STATUS_SUCCESS)
 		ret = MLAN_STATUS_PENDING;
@@ -8011,8 +8184,9 @@ mlan_status wlan_misc_ioctl_tx_ampdu_prot_mode(pmlan_adapter pmadapter,
 		cmd_action = HostCmd_ACT_GEN_SET;
 	else
 		cmd_action = HostCmd_ACT_GEN_GET;
-	ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_TX_AMPDU_PROT_MODE,
-			       cmd_action, 0, (t_void *)pioctl_req,
+	ret = wlan_prepare_cmd(pmpriv, pioctl_req->link_idx,
+			       HostCmd_CMD_TX_AMPDU_PROT_MODE, cmd_action, 0,
+			       (t_void *)pioctl_req,
 			       &(pmisc->param.tx_ampdu_prot_mode));
 	if (ret == MLAN_STATUS_SUCCESS)
 		ret = MLAN_STATUS_PENDING;
@@ -8043,8 +8217,9 @@ mlan_status wlan_misc_ioctl_preamble_pwr_boost(pmlan_adapter pmadapter,
 		cmd_action = HostCmd_ACT_GEN_SET;
 	else
 		cmd_action = HostCmd_ACT_GEN_GET;
-	ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_PREAMBLE_PWR_BOOST,
-			       cmd_action, 0, (t_void *)pioctl_req,
+	ret = wlan_prepare_cmd(pmpriv, pioctl_req->link_idx,
+			       HostCmd_CMD_PREAMBLE_PWR_BOOST, cmd_action, 0,
+			       (t_void *)pioctl_req,
 			       &(pmisc->param.preamble_pwr_boost));
 	if (ret == MLAN_STATUS_SUCCESS)
 		ret = MLAN_STATUS_PENDING;
@@ -8074,8 +8249,9 @@ mlan_status wlan_misc_ioctl_rate_adapt_cfg(pmlan_adapter pmadapter,
 		cmd_action = HostCmd_ACT_GEN_SET;
 	else
 		cmd_action = HostCmd_ACT_GEN_GET;
-	ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_RATE_ADAPT_CFG, cmd_action,
-			       0, (t_void *)pioctl_req,
+	ret = wlan_prepare_cmd(pmpriv, pioctl_req->link_idx,
+			       HostCmd_CMD_RATE_ADAPT_CFG, cmd_action, 0,
+			       (t_void *)pioctl_req,
 			       &(pmisc->param.rate_adapt_cfg));
 	if (ret == MLAN_STATUS_SUCCESS)
 		ret = MLAN_STATUS_PENDING;
@@ -8106,8 +8282,9 @@ mlan_status wlan_misc_ioctl_cck_desense_cfg(pmlan_adapter pmadapter,
 		cmd_action = HostCmd_ACT_GEN_SET;
 	else
 		cmd_action = HostCmd_ACT_GEN_GET;
-	ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_CCK_DESENSE_CFG, cmd_action,
-			       0, (t_void *)pioctl_req,
+	ret = wlan_prepare_cmd(pmpriv, pioctl_req->link_idx,
+			       HostCmd_CMD_CCK_DESENSE_CFG, cmd_action, 0,
+			       (t_void *)pioctl_req,
 			       &(pmisc->param.cck_desense_cfg));
 	if (ret == MLAN_STATUS_SUCCESS)
 		ret = MLAN_STATUS_PENDING;
@@ -8147,8 +8324,9 @@ mlan_status wlan_misc_ioctl_dyn_bw(pmlan_adapter pmadapter,
 	}
 
 	/* Send request to firmware */
-	ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_DYN_BW, cmd_action, 0,
-			       (t_void *)pioctl_req, &misc->param.dyn_bw);
+	ret = wlan_prepare_cmd(pmpriv, pioctl_req->link_idx, HostCmd_CMD_DYN_BW,
+			       cmd_action, 0, (t_void *)pioctl_req,
+			       &misc->param.dyn_bw);
 
 	if (ret == MLAN_STATUS_SUCCESS)
 		ret = MLAN_STATUS_PENDING;
@@ -8182,8 +8360,9 @@ mlan_status wlan_power_ioctl_set_get_lpm(pmlan_adapter pmadapter,
 		lpm = pm_cfg->param.lpm;
 	}
 
-	ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_LOW_POWER_MODE_CFG,
-			       cmd_action, 0, (t_void *)pioctl_req, &lpm);
+	ret = wlan_prepare_cmd(pmpriv, pioctl_req->link_idx,
+			       HostCmd_CMD_LOW_POWER_MODE_CFG, cmd_action, 0,
+			       (t_void *)pioctl_req, &lpm);
 
 	if (ret == MLAN_STATUS_SUCCESS)
 		ret = MLAN_STATUS_PENDING;
@@ -8222,8 +8401,9 @@ mlan_status wlan_misc_ioctl_rf_test_cfg(pmlan_adapter pmadapter,
 			cmd_action = HostCmd_ACT_GEN_SET;
 		else
 			cmd_action = HostCmd_ACT_GEN_GET;
-		ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_MFG_COMMAND,
-				       cmd_action, 0, (t_void *)pioctl_req,
+		ret = wlan_prepare_cmd(pmpriv, pioctl_req->link_idx,
+				       HostCmd_CMD_MFG_COMMAND, cmd_action, 0,
+				       (t_void *)pioctl_req,
 				       &(pmisc->param.mfg_generic_cfg));
 		break;
 	case MLAN_OID_MISC_RF_TEST_TX_CONT:
@@ -8234,8 +8414,9 @@ mlan_status wlan_misc_ioctl_rf_test_cfg(pmlan_adapter pmadapter,
 			ret = MLAN_STATUS_FAILURE;
 			goto done;
 		}
-		ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_MFG_COMMAND,
-				       cmd_action, 0, (t_void *)pioctl_req,
+		ret = wlan_prepare_cmd(pmpriv, pioctl_req->link_idx,
+				       HostCmd_CMD_MFG_COMMAND, cmd_action, 0,
+				       (t_void *)pioctl_req,
 				       &(pmisc->param.mfg_tx_cont));
 		break;
 	case MLAN_OID_MISC_RF_TEST_TX_FRAME:
@@ -8246,8 +8427,9 @@ mlan_status wlan_misc_ioctl_rf_test_cfg(pmlan_adapter pmadapter,
 			ret = MLAN_STATUS_FAILURE;
 			goto done;
 		}
-		ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_MFG_COMMAND,
-				       cmd_action, 0, (t_void *)pioctl_req,
+		ret = wlan_prepare_cmd(pmpriv, pioctl_req->link_idx,
+				       HostCmd_CMD_MFG_COMMAND, cmd_action, 0,
+				       (t_void *)pioctl_req,
 				       &(pmisc->param.mfg_tx_frame2));
 		break;
 	case MLAN_OID_MISC_RF_TEST_CONFIG_TRIGGER_FRAME:
@@ -8258,8 +8440,9 @@ mlan_status wlan_misc_ioctl_rf_test_cfg(pmlan_adapter pmadapter,
 			ret = MLAN_STATUS_FAILURE;
 			goto done;
 		}
-		ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_MFG_COMMAND,
-				       cmd_action, 0, (t_void *)pioctl_req,
+		ret = wlan_prepare_cmd(pmpriv, pioctl_req->link_idx,
+				       HostCmd_CMD_MFG_COMMAND, cmd_action, 0,
+				       (t_void *)pioctl_req,
 				       &(pmisc->param.mfg_tx_trigger_config));
 		break;
 
@@ -8271,8 +8454,9 @@ mlan_status wlan_misc_ioctl_rf_test_cfg(pmlan_adapter pmadapter,
 			ret = MLAN_STATUS_FAILURE;
 			goto done;
 		}
-		ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_MFG_COMMAND,
-				       cmd_action, 0, (t_void *)pioctl_req,
+		ret = wlan_prepare_cmd(pmpriv, pioctl_req->link_idx,
+				       HostCmd_CMD_MFG_COMMAND, cmd_action, 0,
+				       (t_void *)pioctl_req,
 				       &(pmisc->param.mfg_he_power));
 		break;
 
@@ -8286,8 +8470,9 @@ mlan_status wlan_misc_ioctl_rf_test_cfg(pmlan_adapter pmadapter,
 			ret = MLAN_STATUS_FAILURE;
 			goto done;
 		}
-		ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_MFG_COMMAND,
-				       cmd_action, 0, (t_void *)pioctl_req,
+		ret = wlan_prepare_cmd(pmpriv, pioctl_req->link_idx,
+				       HostCmd_CMD_MFG_COMMAND, cmd_action, 0,
+				       (t_void *)pioctl_req,
 				       &(pmisc->param.mfg_otp_mac_addr_rd_wr));
 		break;
 
@@ -8301,8 +8486,9 @@ mlan_status wlan_misc_ioctl_rf_test_cfg(pmlan_adapter pmadapter,
 			ret = MLAN_STATUS_FAILURE;
 			goto done;
 		}
-		ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_MFG_COMMAND,
-				       cmd_action, 0, (t_void *)pioctl_req,
+		ret = wlan_prepare_cmd(pmpriv, pioctl_req->link_idx,
+				       HostCmd_CMD_MFG_COMMAND, cmd_action, 0,
+				       (t_void *)pioctl_req,
 				       &(pmisc->param.mfg_otp_cal_data_rd_wr));
 		break;
 
@@ -8314,8 +8500,9 @@ mlan_status wlan_misc_ioctl_rf_test_cfg(pmlan_adapter pmadapter,
 			ret = MLAN_STATUS_FAILURE;
 			goto done;
 		}
-		ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_MFG_COMMAND,
-				       cmd_action, 0, (t_void *)pioctl_req,
+		ret = wlan_prepare_cmd(pmpriv, pioctl_req->link_idx,
+				       HostCmd_CMD_MFG_COMMAND, cmd_action, 0,
+				       (t_void *)pioctl_req,
 				       &(pmisc->param.mfg_InternalTest_t));
 		break;
 
@@ -8331,8 +8518,9 @@ mlan_status wlan_misc_ioctl_rf_test_cfg(pmlan_adapter pmadapter,
 		}
 		/* Send request to firmware */
 		PRINTM(MERROR, " sending request to FW mlan_misc\n");
-		ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_MFG_COMMAND,
-				       cmd_action, 0, (t_void *)pioctl_req,
+		ret = wlan_prepare_cmd(pmpriv, pioctl_req->link_idx,
+				       HostCmd_CMD_MFG_COMMAND, cmd_action, 0,
+				       (t_void *)pioctl_req,
 				       (&(pmisc->param.mfg_debug_temp)));
 		break;
 
@@ -8349,8 +8537,9 @@ mlan_status wlan_misc_ioctl_rf_test_cfg(pmlan_adapter pmadapter,
 		}
 		/* Send request to firmware */
 		PRINTM(MERROR, " sending request to FW mlan_misc\n");
-		ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_MFG_COMMAND,
-				       cmd_action, 0, (t_void *)pioctl_req,
+		ret = wlan_prepare_cmd(pmpriv, pioctl_req->link_idx,
+				       HostCmd_CMD_MFG_COMMAND, cmd_action, 0,
+				       (t_void *)pioctl_req,
 				       (&(pmisc->param.mfg_rx_bssid_addr)));
 		break;
 #endif
@@ -8384,7 +8573,8 @@ mlan_status wlan_misc_ioctl_range_ext(pmlan_adapter pmadapter,
 		cmd_action = HostCmd_ACT_GEN_SET;
 	else
 		cmd_action = HostCmd_ACT_GEN_GET;
-	ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_RANGE_EXT, cmd_action, 0,
+	ret = wlan_prepare_cmd(pmpriv, pioctl_req->link_idx,
+			       HostCmd_CMD_RANGE_EXT, cmd_action, 0,
 			       (t_void *)pioctl_req,
 			       &(pmisc->param.range_ext_mode));
 	if (ret == MLAN_STATUS_SUCCESS)
@@ -8412,7 +8602,8 @@ mlan_status wlan_misc_ioctl_twt_report(pmlan_adapter pmadapter,
 	ENTER();
 
 	cmd_action = HostCmd_ACT_GEN_GET;
-	ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_TWT_CFG, cmd_action, 0,
+	ret = wlan_prepare_cmd(pmpriv, pioctl_req->link_idx,
+			       HostCmd_CMD_TWT_CFG, cmd_action, 0,
 			       (t_void *)pioctl_req,
 			       &(pmisc->param.twt_report_info));
 	if (ret == MLAN_STATUS_SUCCESS)
@@ -8481,7 +8672,8 @@ mlan_status wlan_misc_ioctl_warm_reset(pmlan_adapter pmadapter,
 
 	if (misc->param.fw_reload != MTRUE) {
 		/* Restart the firmware */
-		ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_FUNC_SHUTDOWN,
+		ret = wlan_prepare_cmd(pmpriv, pioctl_req->link_idx,
+				       HostCmd_CMD_FUNC_SHUTDOWN,
 				       HostCmd_ACT_GEN_SET, 0, MNULL, MNULL);
 		if (ret)
 			goto done;
@@ -8507,7 +8699,8 @@ mlan_status wlan_misc_ioctl_warm_reset(pmlan_adapter pmadapter,
 		LEAVE();
 		return ret;
 	}
-	ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_MULTI_CHAN_POLICY,
+	ret = wlan_prepare_cmd(pmpriv, pioctl_req->link_idx,
+			       HostCmd_CMD_MULTI_CHAN_POLICY,
 			       HostCmd_ACT_GEN_SET, 0, MNULL, &mc_policy);
 	if (ret == MLAN_STATUS_FAILURE) {
 		LEAVE();
@@ -8548,8 +8741,9 @@ mlan_status wlan_misc_ioctl_wacp_mode(IN pmlan_adapter pmadapter,
 	else
 		cmd_action = HostCmd_ACT_GEN_GET;
 
-	ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_APCMD_SYS_CONFIGURE,
-			       cmd_action, 0, (t_void *)pioctl_req,
+	ret = wlan_prepare_cmd(pmpriv, pioctl_req->link_idx,
+			       HostCmd_CMD_APCMD_SYS_CONFIGURE, cmd_action, 0,
+			       (t_void *)pioctl_req,
 			       (t_void *)&misc->param.wacp_mode);
 
 	if (ret == MLAN_STATUS_SUCCESS)
@@ -8586,8 +8780,9 @@ mlan_status wlan_misc_ioctl_get_sensor_temp(pmlan_adapter pmadapter,
 	}
 
 	/* Send request to firmware */
-	ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_DS_GET_SENSOR_TEMP,
-			       cmd_action, 0, (t_void *)pioctl_req, MNULL);
+	ret = wlan_prepare_cmd(pmpriv, pioctl_req->link_idx,
+			       HostCmd_CMD_DS_GET_SENSOR_TEMP, cmd_action, 0,
+			       (t_void *)pioctl_req, MNULL);
 
 	if (ret == MLAN_STATUS_SUCCESS)
 		ret = MLAN_STATUS_PENDING;
@@ -8758,8 +8953,9 @@ mlan_status wlan_misc_ioctl_edmac_cfg(pmlan_adapter pmadapter,
 		misc->param.edmac_cfg.ed_ctrl_6g = 0x0;
 	}
 
-	ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_EDMAC_CFG,
-			       HostCmd_ACT_GEN_SET, 0, (t_void *)pioctl_req,
+	ret = wlan_prepare_cmd(pmpriv, pioctl_req->link_idx,
+			       HostCmd_CMD_EDMAC_CFG, HostCmd_ACT_GEN_SET, 0,
+			       (t_void *)pioctl_req,
 			       (t_void *)&misc->param.edmac_cfg);
 
 	if (ret == MLAN_STATUS_SUCCESS)
@@ -9006,4 +9202,153 @@ mlan_status wlan_misc_ioctl_random_sn(pmlan_adapter pmadapter,
 
 	LEAVE();
 	return ret;
+}
+
+/**
+ *   @brief Look up SAE IANA DH group scalar and element field lengths
+ *
+ *   @param group_id    IANA DH group identifier (from SAE Commit frame)
+ *   @param scalar_len  Output: byte length of the scalar field
+ *   @param element_len Output: byte length of the element field
+ *
+ *   @return            MTRUE if group is known, MFALSE otherwise
+ */
+t_u8 wlan_sae_group_field_lens(t_u16 group_id, t_u16 *scalar_len,
+			       t_u16 *element_len)
+{
+	/* For ECC groups the element is an uncompressed affine point
+	 * (x, y coordinates), so element_len = 2 * prime_len.
+	 * For FFC groups the element is a field element of the same size as
+	 * the prime modulus, so element_len = prime_len = scalar_len.
+	 *
+	 * Supported ECC groups (Wi-Fi Alliance WPA3 mandatory/optional):
+	 *    19 = P-256  (prime_len=32)   mandatory
+	 *    20 = P-384  (prime_len=48)   optional
+	 *    21 = P-521  (prime_len=66)   optional
+	 *    25 = P-192  (prime_len=24)   optional (legacy)
+	 *    26 = P-224  (prime_len=28)   optional (legacy)
+	 *    28 = Brainpool P-256 (prime_len=32)  optional
+	 *    29 = Brainpool P-384 (prime_len=48)  optional
+	 *    30 = Brainpool P-512 (prime_len=64)  optional
+	 *
+	 *  Supported FFC groups (RFC 3526 / RFC 5114, technically allowed by
+	 *  IEEE 802.11 but prohibited by WPA3 certification):
+	 *     1 =  768-bit MODP (prime_len=96)
+	 *     2 = 1024-bit MODP (prime_len=128)
+	 *     5 = 1536-bit MODP (prime_len=192)
+	 *    14 = 2048-bit MODP (prime_len=256)
+	 *    15 = 3072-bit MODP (prime_len=384)
+	 *    16 = 4096-bit MODP (prime_len=512)
+	 *    22 = 1024+160 MODP (prime_len=128)
+	 *    23 = 2048+224 MODP (prime_len=256)
+	 *    24 = 2048+256 MODP (prime_len=256)
+	 */
+
+	/* ECC groups: element = 2 * prime_len */
+	static const struct {
+		t_u16 group_id;
+		t_u16 prime_len;
+	} ecc_groups[] = {
+		{19, 32}, /* P-256           */
+		{20, 48}, /* P-384           */
+		{21, 66}, /* P-521           */
+		{25, 24}, /* P-192           */
+		{26, 28}, /* P-224           */
+		{28, 32}, /* Brainpool P-256 */
+		{29, 48}, /* Brainpool P-384 */
+		{30, 64}, /* Brainpool P-512 */
+	};
+	/* FFC groups: element = prime_len */
+	static const struct {
+		t_u16 group_id;
+		t_u16 prime_len;
+	} ffc_groups[] = {
+		{1, 96}, /* 768-bit MODP  */
+		{2, 128}, /* 1024-bit MODP */
+		{5, 192}, /* 1536-bit MODP */
+		{14, 256}, /* 2048-bit MODP */
+		{15, 384}, /* 3072-bit MODP */
+		{16, 512}, /* 4096-bit MODP */
+		{22, 128}, /* 1024+160 MODP */
+		{23, 256}, /* 2048+224 MODP */
+		{24, 256}, /* 2048+256 MODP */
+	};
+	t_u32 i;
+
+	for (i = 0; i < sizeof(ecc_groups) / sizeof(ecc_groups[0]); i++) {
+		if (ecc_groups[i].group_id == group_id) {
+			*scalar_len = ecc_groups[i].prime_len;
+			*element_len = ecc_groups[i].prime_len * 2;
+			return MTRUE;
+		}
+	}
+	for (i = 0; i < sizeof(ffc_groups) / sizeof(ffc_groups[0]); i++) {
+		if (ffc_groups[i].group_id == group_id) {
+			*scalar_len = ffc_groups[i].prime_len;
+			*element_len = ffc_groups[i].prime_len;
+			return MTRUE;
+		}
+	}
+	PRINTM(MWARN, "SAE: unknown group_id=%u, cannot parse auth frame\n",
+	       group_id);
+	return MFALSE;
+}
+
+/**
+ *  @brief This function reset link_info on specific link index
+ *  @param priv           A pointer to mlan_private structure
+ *  @param idx            A link index
+ *
+ *  @return               N/A
+ */
+t_void wlan_reset_link_info(pmlan_private priv, t_u8 idx)
+{
+	pmlan_adapter pmadapter = priv->adapter;
+
+	ENTER();
+
+	if (idx >= MLAN_MAX_LINK_NUM) {
+		PRINTM(MERROR, "Invalid link index %d\n", idx);
+		LEAVE();
+		return;
+	}
+
+	/* Set link_id as default */
+	priv->links[idx].link_id = UNDEFINED_LINK_ID;
+	/* Set Link MAC address as default */
+	memset(pmadapter, priv->links[idx].mac_addr, 0xff,
+	       MLAN_MAC_ADDR_LENGTH);
+
+	if (priv->link_num > 0) {
+		priv->link_num--;
+	}
+
+	LEAVE();
+	return;
+}
+
+/**
+ *  @brief This function reset link_info for each link
+ *  @param priv           A pointer to mlan_private structure
+ *
+ *  @return               N/A
+ */
+t_void wlan_reset_all_links_info(pmlan_private priv)
+{
+	t_u8 i = 0;
+
+	ENTER();
+
+	if (!priv->link_num) {
+		PRINTM(MINFO,
+		       "Skip resetting all links - No link info was setup\n");
+		LEAVE();
+		return;
+	}
+
+	for (i = 0; i < MLAN_MAX_LINK_NUM; i++)
+		wlan_reset_link_info(priv, i);
+
+	LEAVE();
+	return;
 }

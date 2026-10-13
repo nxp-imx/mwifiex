@@ -218,14 +218,14 @@ extern mlan_status wlan_cmd_wmm_host_delts_req(pmlan_private pmpriv,
  *  Functions used in the cmdresp handling routine
  */
 /** WMM get status command response handler */
-extern mlan_status wlan_ret_wmm_get_status(pmlan_private priv, t_u8 *ptlv,
-					   int resp_len);
+extern mlan_status wlan_ret_wmm_get_status(pmlan_private priv, t_u8 link_idx,
+					   t_u8 *ptlv, int resp_len);
 /** WMM ADDTS request command response handler */
 extern mlan_status wlan_ret_wmm_addts_req(pmlan_private pmpriv,
 					  const HostCmd_DS_COMMAND *resp,
 					  mlan_ioctl_req *pioctl_buf);
 /** WMM DELTS request command response handler */
-extern mlan_status wlan_ret_wmm_delts_req(pmlan_private pmpriv,
+extern mlan_status wlan_ret_wmm_delts_req(pmlan_private pmpriv, t_u8 link_idx,
 					  const HostCmd_DS_COMMAND *resp,
 					  mlan_ioctl_req *pioctl_buf);
 /** WMM QUEUE_STATS command response handler */

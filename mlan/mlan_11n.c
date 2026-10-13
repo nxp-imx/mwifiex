@@ -74,7 +74,7 @@ static mlan_status wlan_11n_ioctl_max_tx_buf_size(pmlan_adapter pmadapter,
 	if (pioctl_req->action == MLAN_ACT_SET) {
 		if (cfg->param.tx_buf_size == 0xffff) {
 			PRINTM(MIOCTL, "Send reconfigure tx buf to FW\n");
-			ret = wlan_prepare_cmd(pmpriv,
+			ret = wlan_prepare_cmd(pmpriv, pioctl_req->link_idx,
 					       HostCmd_CMD_RECONFIGURE_TX_BUFF,
 					       HostCmd_ACT_GEN_SET, 0,
 					       (t_void *)pioctl_req,
@@ -195,8 +195,9 @@ static mlan_status wlan_11n_ioctl_amsdu_aggr_ctrl(pmlan_adapter pmadapter,
 		cmd_action = HostCmd_ACT_GEN_GET;
 
 	/* Send request to firmware */
-	ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_AMSDU_AGGR_CTRL, cmd_action,
-			       0, (t_void *)pioctl_req,
+	ret = wlan_prepare_cmd(pmpriv, pioctl_req->link_idx,
+			       HostCmd_CMD_AMSDU_AGGR_CTRL, cmd_action, 0,
+			       (t_void *)pioctl_req,
 			       (t_void *)&cfg->param.amsdu_aggr_ctrl);
 	if (ret == MLAN_STATUS_SUCCESS)
 		ret = MLAN_STATUS_PENDING;
@@ -220,28 +221,18 @@ static mlan_status wlan_11n_ioctl_httxcfg(pmlan_adapter pmadapter,
 	mlan_private *pmpriv = pmadapter->priv[pioctl_req->bss_index];
 	mlan_ds_11n_cfg *cfg = MNULL;
 	t_u16 cmd_action = 0;
-	t_u32 cfg_value = 0;
-	t_u32 hw_value = 0;
 
 	ENTER();
 
 	cfg = (mlan_ds_11n_cfg *)pioctl_req->pbuf;
-	if (pioctl_req->action == MLAN_ACT_SET) {
-		RESETHT_MAXAMSDU(cfg->param.tx_cfg.httxcap);
-		cfg_value = GETHT_MAXAMSDU(cfg->param.tx_cfg.httxcap);
-		hw_value = ISSUPP_MAXAMSDU(pmadapter->hw_dot_11n_dev_cap);
-		if (cfg_value && hw_value &&
-		    (pmpriv->adapter->rx_buf_size >=
-		     MLAN_RX_DATA_BUF_SIZE_8K)) {
-			SETHT_MAXAMSDU(cfg->param.tx_cfg.httxcap);
-		}
+	if (pioctl_req->action == MLAN_ACT_SET)
 		cmd_action = HostCmd_ACT_GEN_SET;
-	} else {
+	else
 		cmd_action = HostCmd_ACT_GEN_GET;
-	}
 
 	/* Send request to firmware */
-	ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_11N_CFG, cmd_action, 0,
+	ret = wlan_prepare_cmd(pmpriv, pioctl_req->link_idx,
+			       HostCmd_CMD_11N_CFG, cmd_action, 0,
 			       (t_void *)pioctl_req,
 			       (t_void *)&cfg->param.tx_cfg);
 	if (ret == MLAN_STATUS_SUCCESS)
@@ -303,7 +294,8 @@ static mlan_status wlan_11n_ioctl_tx_bf_cfg(pmlan_adapter pmadapter,
 		cmd_action = HostCmd_ACT_GEN_GET;
 
 	/* Send request to firmware */
-	ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_TX_BF_CFG, cmd_action, 0,
+	ret = wlan_prepare_cmd(pmpriv, pioctl_req->link_idx,
+			       HostCmd_CMD_TX_BF_CFG, cmd_action, 0,
 			       (t_void *)pioctl_req,
 			       (t_void *)&cfg->param.tx_bf);
 	if (ret == MLAN_STATUS_SUCCESS)
@@ -390,12 +382,13 @@ static mlan_status wlan_11n_ioctl_coex_rx_winsize(pmlan_adapter pmadapter,
  *  @brief This function will send delba request to
  *          the peer in the TxBAStreamTbl
  *
- *  @param priv     A pointer to mlan_private
- *  @param ra       MAC Address to send DELBA
+ *  @param priv      A pointer to mlan_private
+ *  @param link_idx  Link index
+ *  @param ra        MAC Address to send DELBA
  *
- *  @return         N/A
+ *  @return          N/A
  */
-void wlan_11n_send_delba_to_peer(mlan_private *priv, t_u8 *ra)
+void wlan_11n_send_delba_to_peer(mlan_private *priv, t_u8 link_idx, t_u8 *ra)
 {
 	TxBAStreamTbl *ptx_tbl;
 
@@ -423,7 +416,8 @@ void wlan_11n_send_delba_to_peer(mlan_private *priv, t_u8 *ra)
 	}
 	wlan_release_ralist_lock(priv);
 	/* Signal MOAL to trigger mlan_main_process */
-	wlan_recv_event(priv, MLAN_EVENT_ID_DRV_DEFER_HANDLING, MNULL);
+	wlan_recv_event(priv, link_idx, MLAN_EVENT_ID_DRV_DEFER_HANDLING,
+			MNULL);
 	LEAVE();
 	return;
 }
@@ -442,6 +436,7 @@ static mlan_status wlan_11n_ioctl_txaggrctrl(pmlan_adapter pmadapter,
 	mlan_status ret = MLAN_STATUS_SUCCESS;
 	mlan_ds_11n_cfg *cfg = MNULL;
 	mlan_private *pmpriv = pmadapter->priv[pioctl_req->bss_index];
+	t_u8 link_idx = pioctl_req->link_idx;
 
 	ENTER();
 
@@ -451,12 +446,14 @@ static mlan_status wlan_11n_ioctl_txaggrctrl(pmlan_adapter pmadapter,
 	else if (pioctl_req->action == MLAN_ACT_SET)
 		pmpriv->txaggrctrl = (t_u8)cfg->param.txaggrctrl;
 
-	if (pmpriv->media_connected == MTRUE) {
+	if (pmpriv->links[link_idx].media_connected == MTRUE) {
 		if (pioctl_req->action == MLAN_ACT_SET && !pmpriv->txaggrctrl &&
 		    pmpriv->adapter->tdls_status != TDLS_NOT_SETUP)
 			wlan_11n_send_delba_to_peer(
-				pmpriv, pmpriv->curr_bss_params.bss_descriptor
-						.mac_address);
+				pmpriv, link_idx,
+				pmpriv->links[link_idx]
+					.curr_bss_params.bss_descriptor
+					.mac_address);
 	}
 	LEAVE();
 	return ret;
@@ -466,11 +463,12 @@ static mlan_status wlan_11n_ioctl_txaggrctrl(pmlan_adapter pmadapter,
  *  @brief This function will resend addba request to all
  *          the peer in the TxBAStreamTbl
  *
- *  @param priv     A pointer to mlan_private
+ *  @param priv      A pointer to mlan_private
+ *  @param link_idx  Link index
  *
- *  @return         N/A
+ *  @return          N/A
  */
-static void wlan_11n_update_addba_request(mlan_private *priv)
+static void wlan_11n_update_addba_request(mlan_private *priv, t_u8 link_idx)
 {
 	TxBAStreamTbl *ptx_tbl;
 
@@ -493,7 +491,8 @@ static void wlan_11n_update_addba_request(mlan_private *priv)
 	}
 	wlan_release_ralist_lock(priv);
 	/* Signal MOAL to trigger mlan_main_process */
-	wlan_recv_event(priv, MLAN_EVENT_ID_DRV_DEFER_HANDLING, MNULL);
+	wlan_recv_event(priv, link_idx, MLAN_EVENT_ID_DRV_DEFER_HANDLING,
+			MNULL);
 	LEAVE();
 	return;
 }
@@ -544,7 +543,8 @@ static mlan_status wlan_11n_ioctl_addba_param(pmlan_adapter pmadapter,
 		pmpriv->add_ba_param.tx_amsdu = cfg->param.addba_param.txamsdu;
 		pmpriv->add_ba_param.rx_amsdu = cfg->param.addba_param.rxamsdu;
 		if (timeout != pmpriv->add_ba_param.timeout)
-			wlan_11n_update_addba_request(pmpriv);
+			wlan_11n_update_addba_request(pmpriv,
+						      pioctl_req->link_idx);
 	}
 
 	LEAVE();
@@ -626,7 +626,7 @@ static mlan_status wlan_11n_ioctl_addba_reject(pmlan_adapter pmadapter,
 
 			pmpriv->addba_reject[i] = cfg->param.addba_reject[i];
 		}
-		if (pmpriv->media_connected == MTRUE) {
+		if (wlan_is_link_media_connected(pmpriv) == MTRUE) {
 			for (i = 0; i < MAX_NUM_TID; i++) {
 				if (cfg->param.addba_reject[i] ==
 				    ADDBA_RSP_STATUS_REJECT) {
@@ -636,7 +636,7 @@ static mlan_status wlan_11n_ioctl_addba_reject(pmlan_adapter pmadapter,
 					wlan_11n_delba(pmpriv, i);
 				}
 			}
-			wlan_recv_event(pmpriv,
+			wlan_recv_event(pmpriv, pioctl_req->link_idx,
 					MLAN_EVENT_ID_DRV_DEFER_HANDLING,
 					MNULL);
 		}
@@ -936,8 +936,9 @@ static mlan_status wlan_11n_ioctl_rejectaddbareq(pmlan_adapter pmadapter,
 		cmd_action = HostCmd_ACT_GEN_GET;
 
 	/* Send command to firmware */
-	ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_REJECT_ADDBA_REQ, cmd_action,
-			       0, (t_void *)pioctl_req,
+	ret = wlan_prepare_cmd(pmpriv, pioctl_req->link_idx,
+			       HostCmd_CMD_REJECT_ADDBA_REQ, cmd_action, 0,
+			       (t_void *)pioctl_req,
 			       &cfg->param.reject_addba_req);
 
 	if (ret == MLAN_STATUS_SUCCESS)
@@ -1097,7 +1098,7 @@ static mlan_status wlan_11n_ioctl_aggr_prio_tbl(pmlan_adapter pmadapter,
 					cfg->param.aggr_prio_tbl.amsdu[i];
 			}
 		}
-		if (pmpriv->media_connected == MTRUE) {
+		if (wlan_is_link_media_connected(pmpriv) == MTRUE) {
 			for (i = 0; i < MAX_NUM_TID; i++) {
 				if (cfg->param.aggr_prio_tbl.ampdu[i] ==
 				    BA_STREAM_NOT_ALLOWED) {
@@ -1109,7 +1110,7 @@ static mlan_status wlan_11n_ioctl_aggr_prio_tbl(pmlan_adapter pmadapter,
 				}
 			}
 			wlan_update_all_stations_ampdu(pmpriv);
-			wlan_recv_event(pmpriv,
+			wlan_recv_event(pmpriv, pioctl_req->link_idx,
 					MLAN_EVENT_ID_DRV_DEFER_HANDLING,
 					MNULL);
 		}
@@ -1123,11 +1124,11 @@ static mlan_status wlan_11n_ioctl_aggr_prio_tbl(pmlan_adapter pmadapter,
  *  @brief This function update all the tx_win_size
  *
  *  @param pmadapter    A pointer to mlan_adapter
- *
+ *  @param link_idx     Link index
  *
  *  @return             N/A
  */
-void wlan_update_ampdu_txwinsize(pmlan_adapter pmadapter)
+void wlan_update_ampdu_txwinsize(pmlan_adapter pmadapter, t_u8 link_idx)
 {
 	t_u8 i;
 	t_u32 tx_win_size = 0;
@@ -1160,12 +1161,13 @@ void wlan_update_ampdu_txwinsize(pmlan_adapter pmadapter)
 					pmadapter->coex_tx_win_size;
 
 			if (tx_win_size != priv->add_ba_param.tx_win_size) {
-				if (priv->media_connected == MTRUE) {
+				if (wlan_is_link_media_connected(priv) ==
+				    MTRUE) {
 					for (i = 0; i < MAX_NUM_TID; i++)
 						wlan_send_delba_txbastream_tbl(
 							priv, i);
 					wlan_recv_event(
-						priv,
+						priv, link_idx,
 						MLAN_EVENT_ID_DRV_DEFER_HANDLING,
 						MNULL);
 				}
@@ -1312,7 +1314,6 @@ static TxBAStreamTbl *wlan_11n_get_txbastream_status(mlan_private *priv,
 static void wlan_fill_cap_info(mlan_private *priv, HTCap_t *ht_cap, t_u16 bands)
 {
 	t_u32 usr_dot_11n_dev_cap;
-	t_u32 cfg_value = 0;
 
 	ENTER();
 
@@ -1373,12 +1374,10 @@ static void wlan_fill_cap_info(mlan_private *priv, HTCap_t *ht_cap, t_u16 bands)
 	RESETHT_DELAYEDBACK(ht_cap->ht_cap_info);
 
 	/* Need change to support 8k AMSDU receive */
-	RESETHT_MAXAMSDU(ht_cap->ht_cap_info);
-	cfg_value = ISSUPP_MAXAMSDU(usr_dot_11n_dev_cap);
-	if (cfg_value &&
-	    (priv->adapter->rx_buf_size >= MLAN_RX_DATA_BUF_SIZE_8K)) {
+	if (ISSUPP_MAXAMSDU(usr_dot_11n_dev_cap))
 		SETHT_MAXAMSDU(ht_cap->ht_cap_info);
-	}
+	else
+		RESETHT_MAXAMSDU(ht_cap->ht_cap_info);
 
 	/* SM power save */
 	RESETHT_SM_POWERSAVE(ht_cap->ht_cap_info); /* Clear to HT SMPS static
@@ -1713,10 +1712,10 @@ void wlan_show_devmcssupport(pmlan_adapter pmadapter, t_u8 support)
  *  @brief This function handles the command response of
  *              delete a block ack request
  *
- *  @param priv    A pointer to mlan_private structure
- *  @param resp    A pointer to HostCmd_DS_COMMAND
+ *  @param priv      A pointer to mlan_private structure
+ *  @param resp      A pointer to HostCmd_DS_COMMAND
  *
- *  @return        MLAN_STATUS_SUCCESS
+ *  @return          MLAN_STATUS_SUCCESS
  */
 mlan_status wlan_ret_11n_delba(mlan_private *priv, HostCmd_DS_COMMAND *resp)
 {
@@ -1773,15 +1772,31 @@ mlan_status wlan_ret_11n_delba(mlan_private *priv, HostCmd_DS_COMMAND *resp)
 }
 
 /**
- *  @brief This function handles the command response of
- *              add a block ack request
+ *  @brief This function will handle the command response error case
+ *          for HostCmd_CMD_11N_ADDBA_REQ to release the HDDS Txq
  *
  *  @param priv    A pointer to mlan_private structure
  *  @param resp    A pointer to HostCmd_DS_COMMAND
  *
- *  @return        MLAN_STATUS_SUCCESS
+ *  @return        N/A
  */
-mlan_status wlan_ret_11n_addba_req(mlan_private *priv, HostCmd_DS_COMMAND *resp)
+void wlan_ret_11n_addba_req_error(mlan_private *priv, HostCmd_DS_COMMAND *resp)
+{
+	return;
+}
+
+/**
+ *  @brief This function handles the command response of
+ *              add a block ack request
+ *
+ *  @param priv      A pointer to mlan_private structure
+ *  @param link_idx  Link index
+ *  @param resp      A pointer to HostCmd_DS_COMMAND
+ *
+ *  @return          MLAN_STATUS_SUCCESS
+ */
+mlan_status wlan_ret_11n_addba_req(mlan_private *priv, t_u8 link_idx,
+				   HostCmd_DS_COMMAND *resp)
 {
 	t_u8 tid;
 	HostCmd_DS_11N_ADDBA_RSP *padd_ba_rsp =
@@ -1809,6 +1824,7 @@ mlan_status wlan_ret_11n_addba_req(mlan_private *priv, HostCmd_DS_COMMAND *resp)
 	tid_down = wlan_get_wmm_tid_down(priv, tid);
 	ra_list = wlan_wmm_get_ralist_node(priv, tid_down,
 					   padd_ba_rsp->peer_mac_addr);
+
 	if (padd_ba_rsp->status_code == BA_RESULT_SUCCESS) {
 		ptx_ba_tbl = wlan_11n_get_txbastream_tbl(
 			priv, tid, padd_ba_rsp->peer_mac_addr, MTRUE);
@@ -1847,6 +1863,7 @@ mlan_status wlan_ret_11n_addba_req(mlan_private *priv, HostCmd_DS_COMMAND *resp)
 		mlan_11n_delete_bastream_tbl(priv, tid,
 					     padd_ba_rsp->peer_mac_addr,
 					     TYPE_DELBA_SENT, MTRUE, 0);
+
 		if (padd_ba_rsp->add_rsp_result != BA_RESULT_TIMEOUT) {
 #ifdef UAP_SUPPORT
 			if (GET_BSS_ROLE(priv) == MLAN_BSS_ROLE_UAP)
@@ -1880,7 +1897,8 @@ mlan_status wlan_ret_11n_addba_req(mlan_private *priv, HostCmd_DS_COMMAND *resp)
 				   padd_ba_rsp->peer_mac_addr,
 				   MLAN_MAC_ADDR_LENGTH, MLAN_MAC_ADDR_LENGTH);
 			evtbuf->tid = tid;
-			wlan_recv_event(priv, MLAN_EVENT_ID_DRV_ADDBA_TIMEOUT,
+			wlan_recv_event(priv, link_idx,
+					MLAN_EVENT_ID_DRV_ADDBA_TIMEOUT,
 					pevent);
 		}
 	}
@@ -2557,11 +2575,6 @@ int wlan_cmd_append_11n_tlv(mlan_private *pmpriv, BSSDescriptor_t *pbss_desc,
 			wlan_le16_to_cpu(pht_cap->ht_cap.ht_ext_cap);
 		wlan_fill_ht_cap_tlv(pmpriv, pht_cap, pbss_desc->bss_band,
 				     MTRUE);
-
-		/** check if need support 80+80MHZ */
-		/** reset the 2 spatial stream rate for 80 + 80 Mhz */
-		if (wlan_is_bw_160or8080_support(pmpriv, pbss_desc))
-			pht_cap->ht_cap.supported_mcs_set[1] = 0;
 		HEXDUMP("HT_CAPABILITIES IE", (t_u8 *)pht_cap,
 			sizeof(MrvlIETypes_HTCap_t));
 		*ppbuffer += sizeof(MrvlIETypes_HTCap_t);
@@ -2936,7 +2949,7 @@ void wlan_11n_set_txbastream_status(mlan_private *priv, int tid, t_u8 *ra,
 
 /**
  *  @brief This function will create a entry in tx ba stream table for the
- *          given RA/TID.
+ *          given RA/TID
  *
  *  @param priv      A pointer to mlan_private
  *  @param ra        RA to find in reordering table
@@ -2989,25 +3002,30 @@ void wlan_11n_create_txbastream_tbl(mlan_private *priv, t_u8 *ra, int tid,
 /**
  *  @brief This function will send a block ack to given tid/ra
  *
- *  @param priv     A pointer to mlan_private
- *  @param tid      TID to send the ADDBA
- *  @param peer_mac MAC address to send the ADDBA
+ *  @param priv        A pointer to mlan_private
+ *  @param link_idx    Link index
+ *  @param tid         TID to send the ADDBA
+ *  @param peer_mac    MAC address to send the ADDBA
  *
- *  @return         MLAN_STATUS_SUCCESS or MLAN_STATUS_FAILURE
+ *  @return            MLAN_STATUS_SUCCESS or MLAN_STATUS_FAILURE
  */
 int wlan_send_addba(mlan_private *priv, int tid, t_u8 *peer_mac)
 {
 	HostCmd_DS_11N_ADDBA_REQ add_ba_req;
 	static t_u8 dialog_tok;
 	mlan_status ret;
+	t_u8 link_idx = DEFAULT_LINK_IDX;
 
 	ENTER();
 
-	if (tid < 0) {
+	if (tid < 0 || !peer_mac) {
 		LEAVE();
 		return MLAN_STATUS_FAILURE;
 	}
-	PRINTM(MCMND, "Send addba: TID %d, " MACSTR "\n", tid,
+
+	link_idx = wlan_get_link_idx_by_mac_addr(priv, peer_mac);
+
+	PRINTM(MCMND, "Send addba[%d]: TID %d, " MACSTR "\n", link_idx, tid,
 	       MAC2STR(peer_mac));
 
 	add_ba_req.block_ack_param_set =
@@ -3031,8 +3049,8 @@ int wlan_send_addba(mlan_private *priv, int tid, t_u8 *peer_mac)
 		   MLAN_MAC_ADDR_LENGTH, MLAN_MAC_ADDR_LENGTH);
 
 	/* We don't wait for the response of this command */
-	ret = wlan_prepare_cmd(priv, HostCmd_CMD_11N_ADDBA_REQ, 0, 0, MNULL,
-			       &add_ba_req);
+	ret = wlan_prepare_cmd(priv, link_idx, HostCmd_CMD_11N_ADDBA_REQ, 0, 0,
+			       MNULL, &add_ba_req);
 
 	LEAVE();
 	return ret;
@@ -3054,11 +3072,19 @@ int wlan_send_delba(mlan_private *priv, pmlan_ioctl_req pioctl_req, int tid,
 {
 	HostCmd_DS_11N_DELBA delba;
 	mlan_status ret;
+	t_u8 link_idx = DEFAULT_LINK_IDX;
 
 	ENTER();
 
-	PRINTM(MCMND, "Send delba: TID %d initiator=%d, " MACSTR "\n", tid,
-	       initiator, MAC2STR(peer_mac));
+	if (!peer_mac) {
+		LEAVE();
+		return MLAN_STATUS_FAILURE;
+	}
+
+	link_idx = wlan_get_link_idx_by_mac_addr(priv, peer_mac);
+
+	PRINTM(MCMND, "Send delba[%d]: TID %d initiator=%d, " MACSTR "\n",
+	       link_idx, tid, initiator, MAC2STR(peer_mac));
 
 	memset(priv->adapter, &delba, 0, sizeof(delba));
 	delba.del_ba_param_set = (tid << DELBA_TID_POS);
@@ -3071,8 +3097,9 @@ int wlan_send_delba(mlan_private *priv, pmlan_ioctl_req pioctl_req, int tid,
 	memcpy_ext(priv->adapter, &delba.peer_mac_addr, peer_mac,
 		   MLAN_MAC_ADDR_LENGTH, MLAN_MAC_ADDR_LENGTH);
 
-	ret = wlan_prepare_cmd(priv, HostCmd_CMD_11N_DELBA, HostCmd_ACT_GEN_SET,
-			       0, (t_void *)pioctl_req, (t_void *)&delba);
+	ret = wlan_prepare_cmd(priv, link_idx, HostCmd_CMD_11N_DELBA,
+			       HostCmd_ACT_GEN_SET, 0, (t_void *)pioctl_req,
+			       (t_void *)&delba);
 
 	if (ret == MLAN_STATUS_SUCCESS)
 		ret = MLAN_STATUS_PENDING;

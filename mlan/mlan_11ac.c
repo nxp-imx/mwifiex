@@ -155,12 +155,10 @@ static void wlan_fill_cap_info(mlan_private *priv, VHT_capa_t *vht_cap,
 	   Set to 0 for 3895 octets.
 	   Set to 1 for 7991 octets.
 	   Set to 2 for 11 454 octets.
-	 */
+	*/
 	cfg_value = GET_VHTCAP_MAXMPDULEN(usr_dot_11ac_dev_cap);
-	if (cfg_value &&
-	    (priv->adapter->rx_buf_size >= MLAN_RX_DATA_BUF_SIZE_8K)) {
+	if (cfg_value >= 1)
 		SET_VHTCAP_MAXMPDULEN(vht_cap->vht_cap_info, 1);
-	}
 	LEAVE();
 }
 
@@ -223,16 +221,12 @@ static mlan_status wlan_11ac_ioctl_vhtcfg(pmlan_adapter pmadapter,
 				   cfg->param.vht_cfg.vht_cap_info &
 				   pmadapter->hw_dot_11ac_dev_cap;
 		/** set MAX MPDU LEN field (bit 0 - bit 1) */
-		RESET_VHTCAP_MAXMPDULEN(usr_vht_cap_info);
 		cfg_value =
 			GET_VHTCAP_MAXMPDULEN(cfg->param.vht_cfg.vht_cap_info);
 		hw_value =
 			GET_VHTCAP_MAXMPDULEN(pmadapter->hw_dot_11ac_dev_cap);
-		if (cfg_value && hw_value &&
-		    (pmpriv->adapter->rx_buf_size >=
-		     MLAN_RX_DATA_BUF_SIZE_8K)) {
-			SET_VHTCAP_MAXMPDULEN(usr_vht_cap_info, 1);
-		}
+		SET_VHTCAP_MAXMPDULEN(usr_vht_cap_info,
+				      MIN(cfg_value, hw_value));
 		/** set CHAN Width Set field (bit 2 - bit 3) */
 		cfg_value = GET_VHTCAP_CHWDSET(cfg->param.vht_cfg.vht_cap_info);
 		hw_value = GET_VHTCAP_CHWDSET(pmadapter->hw_dot_11ac_dev_cap);
@@ -445,7 +439,8 @@ static mlan_status wlan_11ac_ioctl_vhtcfg(pmlan_adapter pmadapter,
 		cmd_action = HostCmd_ACT_GEN_GET;
 
 	/* Send request to firmware */
-	ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_11AC_CFG, cmd_action, 0,
+	ret = wlan_prepare_cmd(pmpriv, pioctl_req->link_idx,
+			       HostCmd_CMD_11AC_CFG, cmd_action, 0,
 			       (t_void *)pioctl_req,
 			       (t_void *)&cfg->param.vht_cfg);
 	if (ret == MLAN_STATUS_SUCCESS)
@@ -810,9 +805,6 @@ void wlan_fill_vht_cap_tlv(mlan_private *priv, MrvlIETypes_VHTCap_t *pvht_cap,
 			tx_nss = GET_TXMCSSUPP(priv->adapter->user_htstream) &
 				 0x0f;
 		}
-		/** force 1x1 when enable 80P80 */
-		if (bw_160or8080)
-			rx_nss = tx_nss = 1;
 	}
 #endif
 	mcs_map_result = 0;
@@ -924,15 +916,16 @@ void wlan_fill_vht_cap_ie(mlan_private *priv, IEEEtypes_VHTCap_t *pvht_cap,
  *  @brief This function check if AP is in 11ac mode
  *
  *  @param priv         A pointer to mlan_private structure
+ *  @param link_idx     Link index
  *
  *  @return             MTRUE/MFALSE
  */
-t_u8 wlan_is_ap_in_11ac_mode(mlan_private *priv)
+t_u8 wlan_is_ap_in_11ac_mode(mlan_private *priv, t_u8 link_idx)
 {
 	BSSDescriptor_t *pbss_desc;
 	IEEEtypes_VHTOprat_t *vht_oprat = MNULL;
 
-	pbss_desc = &priv->curr_bss_params.bss_descriptor;
+	pbss_desc = &priv->links[link_idx].curr_bss_params.bss_descriptor;
 	vht_oprat = pbss_desc->pvht_oprat;
 	if (!pbss_desc->pvht_cap)
 		return MFALSE;
@@ -949,12 +942,13 @@ t_u8 wlan_is_ap_in_11ac_mode(mlan_private *priv)
  *  @brief This function fills the VHTOperation ie out put format is CPU
  *
  *  @param priv         A pointer to mlan_private structure
+ *  @param link_idx     Link index
  *  @param vht_oprat    A pointer to IEEEtypes_VHTOprat_t structure
  *  @param sta_ptr      A pointer to sta_node
  *
  *  @return             N/A
  */
-void wlan_fill_tdls_vht_oprat_ie(mlan_private *priv,
+void wlan_fill_tdls_vht_oprat_ie(mlan_private *priv, t_u8 link_idx,
 				 IEEEtypes_VHTOprat_t *vht_oprat,
 				 sta_node *sta_ptr)
 {
@@ -973,13 +967,12 @@ void wlan_fill_tdls_vht_oprat_ie(mlan_private *priv,
 	BSSDescriptor_t *pbss_desc;
 	IEEEtypes_VHTCap_t *pvht_cap = &sta_ptr->vht_cap;
 	IEEEtypes_VHTCap_t *ap_vht_cap = MNULL;
-
 	ENTER();
 
-	pbss_desc = &priv->curr_bss_params.bss_descriptor;
+	pbss_desc = &priv->links[link_idx].curr_bss_params.bss_descriptor;
 
 	/* Check if AP is in 11ac mode */
-	if (wlan_is_ap_in_11ac_mode(priv) == MFALSE) {
+	if (MFALSE == wlan_is_ap_in_11ac_mode(priv, link_idx)) {
 		if (sta_ptr->ExtCap.ieee_hdr.element_id != EXT_CAPABILITY) {
 			PRINTM(MMSG, "No Peer's Ext_cap info\n");
 			return;
@@ -1090,9 +1083,11 @@ t_u8 wlan_is_bw_160or8080_support(mlan_private *pmpriv,
 	t_u8 user_he_bw_160or8080 = 0;
 	t_u8 ap_he_bw_160or8080 = 0;
 	t_u16 rx_nss = 0, tx_nss = 0;
+	t_u8 bw_160_vht = MFALSE;
 	IEEEtypes_VHTCap_t *pvht_cap = pbss_desc->pvht_cap;
 	MrvlIEtypes_He_cap_t *phecap = MNULL;
 	IEEEtypes_HECap_t *pBsshecap = MNULL;
+	t_u8 bw_160_he = MFALSE;
 
 	ENTER();
 
@@ -1101,23 +1096,23 @@ t_u8 wlan_is_bw_160or8080_support(mlan_private *pmpriv,
 	    !IS_CARD9097(pmpriv->adapter->card_type) &&
 	    !IS_CARDAW693(pmpriv->adapter->card_type))
 		return ret;
-	/** check band A */
-	if (!(pbss_desc->bss_band & BAND_A))
-		return ret;
-
-	/** check band A antenna setting */
-	rx_nss = GET_RXMCSSUPP(pmpriv->adapter->user_htstream >> 8);
-	tx_nss = GET_TXMCSSUPP(pmpriv->adapter->user_htstream >> 8) & 0x0f;
-	/** check if support 2*2 */
-	if (rx_nss != 2 || tx_nss != 2)
-		return ret;
-	/** check if AP support AC 160 or 80P80 */
-	user_bw_160or8080 = GET_VHTCAP_CHWDSET(pmpriv->usr_dot_11ac_dev_cap_a);
-	if (pvht_cap)
-		ap_bw_160or8080 =
-			GET_VHTCAP_CHWDSET(pvht_cap->vht_cap.vht_cap_info);
-	if (user_bw_160or8080 & ap_bw_160or8080)
-		ret = MTRUE;
+	if (pbss_desc->pvht_cap) {
+		/** check band A antenna setting */
+		rx_nss = GET_RXMCSSUPP(pmpriv->adapter->user_htstream >> 8);
+		tx_nss = GET_TXMCSSUPP(pmpriv->adapter->user_htstream >> 8) &
+			 0x0f;
+		/** check if support 2*2 */
+		if (rx_nss != 2 || tx_nss != 2)
+			return ret;
+		/** check if AP support AC 160 or 80P80 */
+		user_bw_160or8080 =
+			GET_VHTCAP_CHWDSET(pmpriv->usr_dot_11ac_dev_cap_a);
+		if (pvht_cap)
+			ap_bw_160or8080 = GET_VHTCAP_CHWDSET(
+				pvht_cap->vht_cap.vht_cap_info);
+		if (user_bw_160or8080 & ap_bw_160or8080)
+			bw_160_vht = MTRUE;
+	}
 /* channel width 160 or 80p80 mask */
 #define PHY_CAP0_BW_160_MASK (MBIT(3) | MBIT(4))
 	/** check if AP support AX 160 or 80P80 */
@@ -1128,11 +1123,15 @@ t_u8 wlan_is_bw_160or8080_support(mlan_private *pmpriv,
 			pBsshecap->he_phy_cap[0] & PHY_CAP0_BW_160_MASK;
 		user_he_bw_160or8080 =
 			phecap->he_phy_cap[0] & PHY_CAP0_BW_160_MASK;
-		if (ret && (ap_he_bw_160or8080 & user_he_bw_160or8080))
-			ret = MTRUE;
-		else
-			ret = MFALSE;
+		if (ap_he_bw_160or8080 & user_he_bw_160or8080)
+			bw_160_he = MTRUE;
 	}
+	if (pbss_desc->pvht_cap && pbss_desc->phe_cap)
+		ret = (bw_160_vht && bw_160_he);
+	else if (pbss_desc->pvht_cap)
+		ret = bw_160_vht;
+	else if (pbss_desc->phe_cap)
+		ret = bw_160_he;
 #endif
 	LEAVE();
 	return ret;
@@ -1273,6 +1272,9 @@ int wlan_cmd_append_11ac_tlv(mlan_private *pmpriv, BSSDescriptor_t *pbss_desc,
 			break;
 		case BW_40MHZ:
 			SET_OPER_MODE_40M(pmrvl_oper_mode->oper_mode);
+			break;
+		case BW_160MHZ:
+			SET_OPER_MODE_160M(pmrvl_oper_mode->oper_mode);
 			break;
 		case BW_80MHZ:
 		default:

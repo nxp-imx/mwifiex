@@ -26,6 +26,15 @@
 
 #include "moal_main.h"
 
+/* DRIVER_INTERFACE_VERSION is used for wifi_hal and driver backward/forward
+ * compatibilty check.
+ * During wifi_initialize, wifi_hal sends its interface
+ * version(VHAL_INTERFACE_VERSION) to driver and requests
+ * DRIVER_INTERFACE_VERSION. These versions are used further to ensure
+ * compatibility on both sides.
+ */
+#define DRIVER_INTERFACE_VERSION 1
+
 #if KERNEL_VERSION(3, 14, 0) <= CFG80211_VERSION_CODE
 #define RING_NAME_MAX 32
 typedef int wifi_ring_buffer_id;
@@ -893,6 +902,13 @@ enum ATTR_RSSI_MONITOR {
 };
 void woal_cfg80211_rssi_monitor_event(moal_private *priv, t_s16 rssi);
 
+enum ATTR_INTERFACE_VERSION {
+	ATTR_INTERFACE_VERSION_INVALID = 0,
+	ATTR_VHAL_INTERFACE_VERSION = 1,
+	ATTR_DRIVER_INTERFACE_VERSION = 2,
+	ATTR_INTERFACE_VERSION_MAX,
+};
+
 /**vendor sub command*/
 enum vendor_sub_command {
 	sub_cmd_set_drvdbg = 0,
@@ -951,6 +967,8 @@ enum vendor_sub_command {
 	subcmd_btwt_ap_config_get = 0x1928,
 	// Get Usable channel list
 	subcmd_get_usable_channels = 0x1950,
+	// Get driver interface version
+	subcmd_get_driver_interface_version = 0x1951,
 	sub_cmd_max,
 };
 

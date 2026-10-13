@@ -881,6 +881,7 @@ static t_bool wlan_11h_is_slave_radar_det_active(mlan_private *priv)
 	LEAVE();
 	return priv->adapter->state_11h.is_slave_radar_det_active;
 }
+
 /**
  *  @brief Return whether the slave interface is active, and on DFS channel.
  *  priv is assumed to already be a dfs slave interface, doesn't check this.
@@ -894,13 +895,20 @@ static t_bool wlan_11h_is_slave_radar_det_active(mlan_private *priv)
 static t_bool wlan_11h_is_slave_active_on_dfs_chan(mlan_private *priv)
 {
 	t_bool ret = MFALSE;
+	t_u8 i = 0;
 
 	ENTER();
-	if ((priv->media_connected == MTRUE) &&
-	    (priv->curr_bss_params.band & BAND_A) &&
-	    wlan_11h_radar_detect_required(
-		    priv, priv->curr_bss_params.bss_descriptor.channel))
-		ret = MTRUE;
+	for (i = 0; i < MLAN_MAX_LINK_NUM; i++) {
+		if ((priv->links[i].media_connected == MTRUE) &&
+		    (priv->links[i].curr_bss_params.band & BAND_A) &&
+		    wlan_11h_radar_detect_required(
+			    priv,
+			    priv->links[i]
+				    .curr_bss_params.bss_descriptor.channel)) {
+			ret = MTRUE;
+			break;
+		}
+	}
 
 	LEAVE();
 	return ret;
@@ -954,7 +962,7 @@ static t_bool wlan_11h_is_master_active_on_dfs_chan(mlan_private *priv)
 	} else if (GET_BSS_ROLE(priv) == MLAN_BSS_ROLE_UAP) {
 		/* UAP */
 #ifdef UAP_SUPPORT
-		if ((priv->uap_bss_started == MTRUE) &&
+		if ((wlan_is_link_uap_bss_started(priv) == MTRUE) &&
 		    (priv->uap_state_chan_cb.bandcfg.chanBand == BAND_5GHZ) &&
 		    wlan_11h_radar_detect_required(
 			    priv, priv->uap_state_chan_cb.channel))
@@ -1025,11 +1033,11 @@ t_bool wlan_is_intf_active(mlan_private *pmpriv)
 		 * associated. Need different variable to tell if UAP
 		 * has been started.
 		 */
-		ret = pmpriv->uap_bss_started;
+		ret = wlan_is_link_uap_bss_started(pmpriv);
 	else
 #endif
 		if (GET_BSS_ROLE(pmpriv) == MLAN_BSS_ROLE_STA)
-		ret = pmpriv->media_connected;
+		ret = wlan_is_link_media_connected(pmpriv);
 
 	LEAVE();
 	return ret;
@@ -1137,6 +1145,7 @@ static t_u8 wlan_11h_get_channel_freq_idx(t_u8 channel_num)
  * handling
  *
  *  @param pmadapter        Pointer to mlan_adapter
+ *  @param link_idx         Link index
  *  @param pioctl_req       Pointer to completed mlan_ioctl_req (allocated
  * inside)
  *  @param ppcust_chansw_ie Poniter to customer ie
@@ -1146,7 +1155,7 @@ static t_u8 wlan_11h_get_channel_freq_idx(t_u8 channel_num)
  *  @return                 MLAN_STATUS_SUCCESS or MLAN_STATUS_FAILURE
  */
 static mlan_status
-wlan_11h_prepare_custom_ie_chansw(mlan_adapter *pmadapter,
+wlan_11h_prepare_custom_ie_chansw(mlan_adapter *pmadapter, t_u8 link_idx,
 				  mlan_ioctl_req **ppioctl_req,
 				  t_bool is_adding_ie)
 {
@@ -1186,6 +1195,7 @@ wlan_11h_prepare_custom_ie_chansw(mlan_adapter *pmadapter,
 	/* prepare mlan_ioctl_req */
 	pioctl_req->req_id = MLAN_IOCTL_MISC_CFG;
 	pioctl_req->action = MLAN_ACT_SET;
+	pioctl_req->link_idx = link_idx;
 	pioctl_req->pbuf = (t_u8 *)pds_misc_cfg;
 	pioctl_req->buf_len = sizeof(mlan_ds_misc_cfg);
 
@@ -1690,13 +1700,21 @@ mlan_status wlan_11h_config_slave_radar_det(mlan_private *priv, t_bool enable)
 static t_bool wlan_11h_is_slave_on_dfs_chan(mlan_private *priv)
 {
 	t_bool ret = MFALSE;
+	t_u8 i = 0;
 
 	ENTER();
-	if ((priv->media_connected == MTRUE) &&
-	    (priv->curr_bss_params.band & BAND_A) &&
-	    wlan_11h_is_radar_channel(
-		    priv, priv->curr_bss_params.bss_descriptor.channel))
-		ret = MTRUE;
+
+	for (i = 0; i < MLAN_MAX_LINK_NUM; i++) {
+		if ((priv->links[i].media_connected == MTRUE) &&
+		    (priv->links[i].curr_bss_params.band & BAND_A) &&
+		    wlan_11h_is_radar_channel(
+			    priv,
+			    priv->links[i]
+				    .curr_bss_params.bss_descriptor.channel)) {
+			ret = MTRUE;
+			break;
+		}
+	}
 
 	LEAVE();
 	return ret;
@@ -1707,7 +1725,8 @@ static t_bool wlan_11h_is_slave_on_dfs_chan(mlan_private *priv)
  *
  *  @param pmadapter Pointer to mlan_adapter structure
  *
- *  @return        MTRUE-dfs_master and dfs_slave interface on same DFS channel
+ *  @return          MTRUE-dfs_master and dfs_slave interface on same DFS
+ * channel
  *
  */
 static t_u8 wlan_11h_check_dfs_channel(mlan_adapter *pmadapter)
@@ -1715,6 +1734,7 @@ static t_u8 wlan_11h_check_dfs_channel(mlan_adapter *pmadapter)
 	mlan_private *priv_master = MNULL;
 	mlan_private *priv_slave = MNULL;
 	mlan_private *priv_list[MLAN_MAX_BSS_NUM] = {MNULL};
+	t_u8 i = 0;
 
 	if (wlan_get_privs_by_two_cond(
 		    pmadapter, wlan_11h_is_master_active_on_dfs_chan,
@@ -1732,21 +1752,27 @@ static t_u8 wlan_11h_check_dfs_channel(mlan_adapter *pmadapter)
 	}
 	if (!priv_slave || !priv_master)
 		return MFALSE;
-	if (priv_master->uap_state_chan_cb.channel !=
-	    priv_slave->curr_bss_params.bss_descriptor.channel)
-		return MFALSE;
-	return MTRUE;
+	for (i = 0; i < MLAN_MAX_LINK_NUM; i++) {
+		if (priv_slave->links[i].media_connected &&
+		    priv_master->uap_state_chan_cb.channel ==
+			    priv_slave->links[i]
+				    .curr_bss_params.bss_descriptor.channel)
+			return MTRUE;
+	}
+	return MFALSE;
 }
 
 /**
  *   @brief disable 11h and DFS function
  *
  *  @param priv         Private driver information structure
+ *  @param link_idx     Link index
  *  @param pioctl_buf   A pointer to MLAN IOCTL Request buffer
  *
  *  @return      MLAN_STATUS_SUCCESS or MLAN_STATUS_FAILURE
  */
-static mlan_status wlan_11h_disable_dfs(mlan_private *priv, t_void *pioctl_buf)
+static mlan_status wlan_11h_disable_dfs(mlan_private *priv, t_u8 link_idx,
+					t_void *pioctl_buf)
 {
 	t_u32 enable = 0;
 	mlan_status ret = MLAN_STATUS_SUCCESS;
@@ -1756,7 +1782,7 @@ static mlan_status wlan_11h_disable_dfs(mlan_private *priv, t_void *pioctl_buf)
 	/*
 	 * Send cmd to FW to enable/disable 11h function in firmware
 	 */
-	ret = wlan_prepare_cmd(priv, HostCmd_CMD_802_11_SNMP_MIB,
+	ret = wlan_prepare_cmd(priv, link_idx, HostCmd_CMD_802_11_SNMP_MIB,
 			       HostCmd_ACT_GEN_SET, Dot11H_i,
 			       (t_void *)pioctl_buf, &enable);
 	if (ret)
@@ -1774,35 +1800,36 @@ static mlan_status wlan_11h_disable_dfs(mlan_private *priv, t_void *pioctl_buf)
 /**
  *  @brief check if we need enable dfs_master
  *
- *  @param priv  Pointer to mlan_private structure
- *				 priv should be UAP priv
+ *  @param priv      Pointer to mlan_private structure
+ *                   priv should be UAP priv
+ *  @param link_idx  Link index
  *
- *  @return      N/A
+ *  @return          N/A
  *
  */
-void wlan_11h_update_dfs_master_state_by_uap(mlan_private *pmpriv)
+void wlan_11h_update_dfs_master_state_by_uap(mlan_private *pmpriv,
+					     t_u8 link_idx)
 {
 	mlan_adapter *pmadapter = pmpriv->adapter;
 	mlan_status ret = MLAN_STATUS_SUCCESS;
-
 	if (pmadapter->dfs_mode && wlan_11h_check_dfs_channel(pmadapter)) {
 		PRINTM(MCMND,
 		       "11h: disable DFS master when AP+STA on same DFS channel\n");
-		ret = wlan_11h_disable_dfs(pmpriv, MNULL);
+		ret = wlan_11h_disable_dfs(pmpriv, link_idx, MNULL);
 		return;
 	}
 	if (!wlan_11h_is_active(pmpriv)) {
 		/* active 11h extention in Fw */
 		PRINTM(MCMND,
 		       "11h: Enable DFS master after AP up or chan_switch\n");
-		ret = wlan_11h_activate(pmpriv, MNULL, MTRUE);
+		ret = wlan_11h_activate(pmpriv, link_idx, MNULL, MTRUE);
 		ret = wlan_11h_config_master_radar_det(pmpriv, MTRUE);
-		ret = wlan_11h_check_update_radar_det_state(pmpriv);
+		ret = wlan_11h_check_update_radar_det_state(pmpriv, link_idx);
 	}
 	if (pmpriv->uap_host_based && !pmpriv->adapter->init_para.dfs_offload)
 		pmpriv->intf_state_11h.is_11h_host = MTRUE;
-	wlan_11h_set_dfs_check_chan(pmpriv, pmpriv->uap_channel,
-				    pmpriv->uap_bandwidth);
+	wlan_11h_set_dfs_check_chan(pmpriv, pmpriv->links[link_idx].uap_channel,
+				    pmpriv->links[link_idx].uap_bandwidth);
 	return;
 }
 
@@ -1810,17 +1837,21 @@ void wlan_11h_update_dfs_master_state_by_uap(mlan_private *pmpriv)
  *  @brief check if dfs_master and dfs_slave are in same channel
  *
  *  @param pmadapter Pointer to mlan_adapter structure
+ *  @param link_idx  Link index
  *
- *  @return        MTRUE-dfs_master and dfs_slave interface on same DFS channel
+ *  @return          MTRUE-dfs_master and dfs_slave interface on same DFS
+ * channel
  *
  */
-void wlan_11h_update_dfs_master_state_by_sta(mlan_private *pmpriv)
+void wlan_11h_update_dfs_master_state_by_sta(mlan_private *pmpriv,
+					     t_u8 link_idx)
 {
 	mlan_private *priv_master = MNULL;
 	mlan_private *priv_slave = MNULL;
 	mlan_private *priv_list[MLAN_MAX_BSS_NUM] = {MNULL};
 	mlan_adapter *pmadapter = pmpriv->adapter;
 	mlan_status ret = MLAN_STATUS_SUCCESS;
+	t_u8 i = 0;
 
 	if (wlan_get_privs_by_two_cond(
 		    pmadapter, wlan_11h_is_master_active_on_dfs_chan,
@@ -1838,11 +1869,20 @@ void wlan_11h_update_dfs_master_state_by_sta(mlan_private *pmpriv)
 	}
 	if (!priv_slave || !priv_master)
 		return;
-	if (priv_master->uap_state_chan_cb.channel ==
-	    priv_slave->curr_bss_params.bss_descriptor.channel) {
-		PRINTM(MCMND,
-		       "11h: disable DFS master when AP+STA on same DFS channel\n");
-		ret = wlan_11h_disable_dfs(priv_master, MNULL);
+
+	for (i = 0; i < MLAN_MAX_LINK_NUM; i++) {
+		if (priv_slave->links[i].media_connected &&
+		    priv_master->uap_state_chan_cb.channel ==
+			    priv_slave->links[i]
+				    .curr_bss_params.bss_descriptor.channel) {
+			PRINTM(MCMND,
+			       "11h: disable DFS master when AP+STA on same DFS "
+			       "channel (master link index %d, slave link idex %d)\n",
+			       link_idx, i);
+			ret = wlan_11h_disable_dfs(priv_master, link_idx,
+						   MNULL);
+			break;
+		}
 	}
 	return;
 }
@@ -1850,13 +1890,15 @@ void wlan_11h_update_dfs_master_state_by_sta(mlan_private *pmpriv)
 /**
  *  @brief update the dfs master state on station disconnect
  *
- *  @param priv  Pointer to mlan_private structure
- *				 priv should be UAP priv
+ *  @param priv      Pointer to mlan_private structure
+ *                   priv should be UAP priv
+ *  @param link_idx  link index
  *
- *  @return      N/A
+ *  @return          N/A
  *
  */
-void wlan_11h_update_dfs_master_state_on_disconect(mlan_private *priv)
+void wlan_11h_update_dfs_master_state_on_disconect(mlan_private *priv,
+						   t_u8 link_idx)
 {
 	mlan_private *priv_master = MNULL;
 	mlan_private *priv_list[MLAN_MAX_BSS_NUM] = {MNULL};
@@ -1871,20 +1913,22 @@ void wlan_11h_update_dfs_master_state_on_disconect(mlan_private *priv)
 		       priv_master);
 	}
 	if (!priv_master) {
-		wlan_11h_check_update_radar_det_state(priv);
+		wlan_11h_check_update_radar_det_state(priv, link_idx);
 		return;
 	}
 	if (!wlan_11h_is_active(priv_master)) {
 		PRINTM(MCMND, "11h: Enable DFS master after STA disconnect\n");
 		/* active 11h extention in Fw */
-		ret = wlan_11h_activate(priv_master, MNULL, MTRUE);
+		ret = wlan_11h_activate(priv_master, link_idx, MNULL, MTRUE);
 		ret = wlan_11h_config_master_radar_det(priv_master, MTRUE);
-		ret = wlan_11h_check_update_radar_det_state(priv_master);
+		ret = wlan_11h_check_update_radar_det_state(priv_master,
+							    link_idx);
 	}
 	if (priv_master->uap_host_based && !pmadapter->init_para.dfs_offload)
 		priv_master->intf_state_11h.is_11h_host = MTRUE;
-	wlan_11h_set_dfs_check_chan(priv_master, priv_master->uap_channel,
-				    priv_master->uap_bandwidth);
+	wlan_11h_set_dfs_check_chan(priv_master,
+				    priv_master->links[link_idx].uap_channel,
+				    priv_master->links[link_idx].uap_bandwidth);
 	return;
 }
 #endif
@@ -1894,14 +1938,16 @@ void wlan_11h_update_dfs_master_state_on_disconect(mlan_private *priv)
  *         have/should be changed.  If so, sends SNMP_MIB 11H command to FW.
  *         Call this function on any interface enable/disable/channel change.
  *
- *  @param pmpriv  Pointer to mlan_private structure
+ *  @param pmpriv    Pointer to mlan_private structure
+ *  @param link_idx  Link index
  *
- *  @return        MLAN_STATUS_SUCCESS (update or not)
- *              or MLAN_STATUS_FAILURE (cmd failure)
+ *  @return          MLAN_STATUS_SUCCESS (update or not)
+ *                or MLAN_STATUS_FAILURE (cmd failure)
  *
  *  @sa    wlan_11h_check_radar_det_state
  */
-mlan_status wlan_11h_check_update_radar_det_state(mlan_private *pmpriv)
+mlan_status wlan_11h_check_update_radar_det_state(mlan_private *pmpriv,
+						  t_u8 link_idx)
 {
 	t_u32 new_radar_det_state = 0;
 	t_u32 mib_11h = 0;
@@ -1920,7 +1966,8 @@ mlan_status wlan_11h_check_update_radar_det_state(mlan_private *pmpriv)
 			mib_11h |= ENABLE_11H_MASK;
 
 		/* Send cmd to FW to enable/disable 11h function in firmware */
-		ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_802_11_SNMP_MIB,
+		ret = wlan_prepare_cmd(pmpriv, link_idx,
+				       HostCmd_CMD_802_11_SNMP_MIB,
 				       HostCmd_ACT_GEN_SET, Dot11H_i, MNULL,
 				       &mib_11h);
 		if (ret)
@@ -1958,16 +2005,18 @@ t_bool wlan_11h_is_active(mlan_private *priv)
 /**
  *  @brief Enable the transmit interface and record the state.
  *
- *  @param priv  Private driver information structure
+ *  @param priv      Private driver information structure
+ *  @param link_idx  Link index
  *
- *  @return      N/A
+ *  @return          N/A
  */
-t_void wlan_11h_tx_enable(mlan_private *priv)
+t_void wlan_11h_tx_enable(mlan_private *priv, t_u8 link_idx)
 {
 	ENTER();
 	if (priv->intf_state_11h.tx_disabled) {
-		if (priv->media_connected == MTRUE) {
-			wlan_recv_event(priv, MLAN_EVENT_ID_FW_START_TX, MNULL);
+		if (priv->links[link_idx].media_connected == MTRUE) {
+			wlan_recv_event(priv, link_idx,
+					MLAN_EVENT_ID_FW_START_TX, MNULL);
 			priv->intf_state_11h.tx_disabled = MFALSE;
 		}
 	}
@@ -1977,17 +2026,19 @@ t_void wlan_11h_tx_enable(mlan_private *priv)
 /**
  *  @brief Disable the transmit interface and record the state.
  *
- *  @param priv  Private driver information structure
+ *  @param priv      Private driver information structure
+ *  @param link_idx  Link index
  *
- *  @return      N/A
+ *  @return          N/A
  */
-t_void wlan_11h_tx_disable(mlan_private *priv)
+t_void wlan_11h_tx_disable(mlan_private *priv, t_u8 link_idx)
 {
 	ENTER();
 	if (!priv->intf_state_11h.tx_disabled) {
-		if (priv->media_connected == MTRUE) {
+		if (priv->links[link_idx].media_connected == MTRUE) {
 			priv->intf_state_11h.tx_disabled = MTRUE;
-			wlan_recv_event(priv, MLAN_EVENT_ID_FW_STOP_TX, MNULL);
+			wlan_recv_event(priv, link_idx,
+					MLAN_EVENT_ID_FW_STOP_TX, MNULL);
 		}
 	}
 	LEAVE();
@@ -1997,13 +2048,14 @@ t_void wlan_11h_tx_disable(mlan_private *priv)
  *  @brief Enable or Disable the 11h extensions in the firmware
  *
  *  @param priv         Private driver information structure
+ *  @param link_idx     Link index
  *  @param pioctl_buf   A pointer to MLAN IOCTL Request buffer
  *  @param flag         Enable 11h if MTRUE, disable otherwise
  *
  *  @return      MLAN_STATUS_SUCCESS or MLAN_STATUS_FAILURE
  */
-mlan_status wlan_11h_activate(mlan_private *priv, t_void *pioctl_buf,
-			      t_bool flag)
+mlan_status wlan_11h_activate(mlan_private *priv, t_u8 link_idx,
+			      t_void *pioctl_buf, t_bool flag)
 {
 	t_u32 enable = flag & ENABLE_11H_MASK;
 	mlan_status ret = MLAN_STATUS_SUCCESS;
@@ -2022,7 +2074,7 @@ mlan_status wlan_11h_activate(mlan_private *priv, t_void *pioctl_buf,
 	/*
 	 * Send cmd to FW to enable/disable 11h function in firmware
 	 */
-	ret = wlan_prepare_cmd(priv, HostCmd_CMD_802_11_SNMP_MIB,
+	ret = wlan_prepare_cmd(priv, link_idx, HostCmd_CMD_802_11_SNMP_MIB,
 			       HostCmd_ACT_GEN_SET, Dot11H_i,
 			       (t_void *)pioctl_buf, &enable);
 	if (ret)
@@ -2221,6 +2273,7 @@ t_u8 wlan_11h_get_csa_closed_channel(mlan_private *priv)
 t_bool wlan_11h_radar_detect_required(mlan_private *priv, t_u8 channel)
 {
 	t_bool required = MFALSE;
+	t_u8 i = 0;
 
 	ENTER();
 
@@ -2243,25 +2296,42 @@ t_bool wlan_11h_radar_detect_required(mlan_private *priv, t_u8 channel)
 		       priv->adapter->region_code, (required ? "" : "not "),
 		       channel);
 
-	if (required == MTRUE && priv->media_connected == MTRUE &&
-	    priv->curr_bss_params.bss_descriptor.channel == channel) {
-		required = MFALSE;
+	if (required == MTRUE) {
+		for (i = 0; i < MLAN_MAX_LINK_NUM; i++) {
+			if (priv->links[i].media_connected == MTRUE &&
+			    priv->links[i].curr_bss_params.bss_descriptor
+					    .channel == channel) {
+				required = MFALSE;
 
-		PRINTM(MINFO,
-		       "11h: Radar detection not required. Already operating on the channel\n");
+				PRINTM(MINFO,
+				       "11h: Radar detection not required. Already operating on the channel\n");
+				PRINTM(MINFO,
+				       "11h: Radar detection not required. "
+				       "Already operating on the channel %d link index %d\n",
+				       channel, i);
+			}
+		}
 	}
 
 	LEAVE();
 	return required;
 }
 
-t_s32 wlan_11h_cancel_radar_detect(mlan_private *priv)
+/**
+ *  @brief cancel radar detect
+ *
+ *  @param priv      Private driver information structure
+ *  @param link_idx  Link index
+ *
+ *  @return          MLAN_STATUS_SUCCESS or MLAN_STATUS_FAILURE
+ *
+ */
+t_s32 wlan_11h_cancel_radar_detect(mlan_private *priv, t_u8 link_idx)
 {
 	t_s32 ret;
 	HostCmd_DS_CHAN_RPT_REQ chan_rpt_req;
-
 	memset(priv->adapter, &chan_rpt_req, 0x00, sizeof(chan_rpt_req));
-	ret = wlan_prepare_cmd(priv, HostCmd_CMD_CHAN_REPORT_REQUEST,
+	ret = wlan_prepare_cmd(priv, link_idx, HostCmd_CMD_CHAN_REPORT_REQUEST,
 			       HostCmd_ACT_GEN_SET, 0, (t_void *)MNULL,
 			       (t_void *)&chan_rpt_req);
 	return ret;
@@ -2278,6 +2348,7 @@ t_s32 wlan_11h_cancel_radar_detect(mlan_private *priv)
  *  Used when starting an adhoc or AP network.
  *
  *  @param priv         Private driver information structure
+ *  @param link_idx     Link index
  *  @param pioctl_req   Pointer to IOCTL request buffer
  *  @param channel      Channel on which to perform radar measurement
  *  @param bandcfg      Channel Band config structure
@@ -2289,7 +2360,7 @@ t_s32 wlan_11h_cancel_radar_detect(mlan_private *priv)
  *
  *  @sa wlan_11h_radar_detect_required
  */
-t_s32 wlan_11h_issue_radar_detect(mlan_private *priv,
+t_s32 wlan_11h_issue_radar_detect(mlan_private *priv, t_u8 link_idx,
 				  pmlan_ioctl_req pioctl_req, t_u8 channel,
 				  Band_Config_t bandcfg)
 {
@@ -2299,6 +2370,7 @@ t_s32 wlan_11h_issue_radar_detect(mlan_private *priv,
 	mlan_ds_11h_cfg *ds_11hcfg = MNULL;
 	t_u8 chanWidth =
 		BANDCFG_GET_CHANWIDTH(bandcfg.chanWidthExt, bandcfg.chanWidth);
+
 	ENTER();
 
 	ret = wlan_11h_radar_detect_required(priv, channel);
@@ -2376,7 +2448,8 @@ t_s32 wlan_11h_issue_radar_detect(mlan_private *priv,
 		       "11h: issuing DFS Radar check for channel=%d.  Please wait for response...\n",
 		       channel);
 
-		ret = wlan_prepare_cmd(priv, HostCmd_CMD_CHAN_REPORT_REQUEST,
+		ret = wlan_prepare_cmd(priv, link_idx,
+				       HostCmd_CMD_CHAN_REPORT_REQUEST,
 				       HostCmd_ACT_GEN_SET, 0,
 				       (t_void *)pioctl_req,
 				       (t_void *)&chan_rpt_req);
@@ -2463,6 +2536,7 @@ mlan_status wlan_11h_check_chan_report(mlan_private *priv, t_u8 chan)
  *    joining.
  *
  *  @param priv          Private driver information structure
+ *  @param link_idx      Link index
  *  @param ppbuffer      Output parameter: Pointer to the TLV output buffer,
  *                       modified on return to point after the appended 11h TLVs
  *  @param pcap_info     Pointer to the capability info for the BSS to join
@@ -2474,7 +2548,7 @@ mlan_status wlan_11h_check_chan_report(mlan_private *priv, t_u8 chan)
  *  @return              Integer number of bytes appended to the TLV output
  *                       buffer (ppbuffer)
  */
-t_s32 wlan_11h_process_join(mlan_private *priv, t_u8 **ppbuffer,
+t_s32 wlan_11h_process_join(mlan_private *priv, t_u8 link_idx, t_u8 **ppbuffer,
 			    IEEEtypes_CapInfo_t *pcap_info, t_u16 band,
 			    t_u32 channel, wlan_11h_bss_info_t *p11h_bss_info)
 {
@@ -2482,7 +2556,7 @@ t_s32 wlan_11h_process_join(mlan_private *priv, t_u8 **ppbuffer,
 
 	ENTER();
 
-	if (priv->media_connected == MTRUE) {
+	if (wlan_is_link_media_connected(priv) == MTRUE) {
 		if (wlan_11h_is_active(priv) == p11h_bss_info->sensed_11h) {
 			/*
 			 * Assume DFS parameters are the same for roaming as
@@ -2511,14 +2585,15 @@ t_s32 wlan_11h_process_join(mlan_private *priv, t_u8 **ppbuffer,
 			}
 #ifdef STA_SUPPORT
 			wlan_11d_parse_dnld_countryinfo(
-				priv, priv->pattempted_bss_desc);
+				priv,
+				priv->links[link_idx].pattempted_bss_desc);
 #endif
 		}
 		/*
 		 * Activate 11h functions in firmware,
 		 * turns on capability bit
 		 */
-		wlan_11h_activate(priv, MNULL, MTRUE);
+		wlan_11h_activate(priv, link_idx, MNULL, MTRUE);
 		pcap_info->spectrum_mgmt = MTRUE;
 
 		/* If using a DFS channel, enable radar detection. */
@@ -2527,7 +2602,7 @@ t_s32 wlan_11h_process_join(mlan_private *priv, t_u8 **ppbuffer,
 			if (!wlan_11h_is_slave_radar_det_active(priv))
 				wlan_11h_config_slave_radar_det(priv, MTRUE);
 		}
-		wlan_11h_check_update_radar_det_state(priv);
+		wlan_11h_check_update_radar_det_state(priv, link_idx);
 
 		{
 			PRINTM(MINFO, "11h: Infra join: Sensed\n");
@@ -2556,6 +2631,7 @@ t_s32 wlan_11h_process_join(mlan_private *priv, t_u8 **ppbuffer,
  */
 /**
  *  @param priv      Private driver information structure
+ *  @param link_idx  Link index
  *  @param pcmd_ptr  Output parameter: Pointer to the command being prepared
  *                   for the firmware
  *  @param pinfo_buf Void buffer pass through with data necessary for a
@@ -2570,7 +2646,7 @@ t_s32 wlan_11h_process_join(mlan_private *priv, t_u8 **ppbuffer,
  */
 /** @sa wlan_11h_cmd_chan_report_req
  */
-mlan_status wlan_11h_cmd_process(mlan_private *priv,
+mlan_status wlan_11h_cmd_process(mlan_private *priv, t_u8 link_idx,
 				 HostCmd_DS_COMMAND *pcmd_ptr,
 				 t_void *pinfo_buf)
 {
@@ -2614,13 +2690,14 @@ mlan_status wlan_11h_cmd_process(mlan_private *priv,
 /**       - HostCmd_CMD_CHAN_REPORT_REQUEST
  */
 /**
- *  @param priv  Private driver information structure
- *  @param resp  HostCmd_DS_COMMAND struct returned from the firmware
- *               command
+ *  @param priv      Private driver information structure
+ *  @param link_idx  Link index
+ *  @param resp      HostCmd_DS_COMMAND struct returned from the firmware
+ *                   command
  *
- *  @return      MLAN_STATUS_SUCCESS or MLAN_STATUS_FAILURE
+ *  @return          MLAN_STATUS_SUCCESS or MLAN_STATUS_FAILURE
  */
-mlan_status wlan_11h_cmdresp_process(mlan_private *priv,
+mlan_status wlan_11h_cmdresp_process(mlan_private *priv, t_u8 link_idx,
 				     const HostCmd_DS_COMMAND *resp)
 {
 	mlan_status ret = MLAN_STATUS_SUCCESS;
@@ -2767,11 +2844,12 @@ mlan_status wlan_11h_process_bss_elem(mlan_adapter *pmadapter,
 /**
  *  @brief Driver handling for CHANNEL_SWITCH_ANN event
  *
- *  @param priv Pointer to mlan_private
+ *  @param priv      Pointer to mlan_private
+ *  @param link_idx  Link index
  *
  *  @return MLAN_STATUS_SUCCESS, MLAN_STATUS_FAILURE or MLAN_STATUS_PENDING
  */
-mlan_status wlan_11h_handle_event_chanswann(mlan_private *priv)
+mlan_status wlan_11h_handle_event_chanswann(mlan_private *priv, t_u8 link_idx)
 {
 	mlan_status ret = MLAN_STATUS_SUCCESS;
 #ifdef STA_SUPPORT
@@ -2797,12 +2875,15 @@ mlan_status wlan_11h_handle_event_chanswann(mlan_private *priv)
 			if (pmadapter->priv[i] &&
 			    (pmadapter->priv[i]->bss_role ==
 			     MLAN_BSS_ROLE_UAP) &&
-			    pmadapter->priv[i]->uap_bss_started &&
-			    (priv->curr_bss_params.bss_descriptor.channel ==
-			     pmadapter->priv[i]->uap_channel)) {
+			    pmadapter->priv[i]->links[link_idx].uap_bss_started &&
+			    (priv->links[link_idx]
+				     .curr_bss_params.bss_descriptor.channel ==
+			     pmadapter->priv[i]->links[link_idx].uap_channel)) {
 				PRINTM(MCMND,
 				       "Receive channel switch Ann event on uap_channel=%d\n",
-				       pmadapter->priv[i]->uap_channel);
+				       pmadapter->priv[i]
+					       ->links[link_idx]
+					       .uap_channel);
 				radar_detected = MTRUE;
 				pmpriv = pmadapter->priv[i];
 				break;
@@ -2814,10 +2895,10 @@ mlan_status wlan_11h_handle_event_chanswann(mlan_private *priv)
 					pmadapter->state_rdh.stage =
 						RDH_CHK_INTFS;
 					wlan_11h_radar_detected_handling(
-						pmadapter, pmpriv);
+						pmadapter, pmpriv, link_idx);
 					if (pmpriv->uap_host_based)
 						wlan_recv_event(
-							pmpriv,
+							pmpriv, link_idx,
 							MLAN_EVENT_ID_FW_RADAR_DETECTED,
 							MNULL);
 				} else {
@@ -2836,7 +2917,8 @@ mlan_status wlan_11h_handle_event_chanswann(mlan_private *priv)
 						pmadapter->state_rdh.stage =
 							RDH_CHK_INTFS;
 						wlan_11h_radar_detected_handling(
-							pmadapter, pmpriv);
+							pmadapter, pmpriv,
+							link_idx);
 					} else
 						PRINTM(MEVENT,
 						       "Ignore Event Radar Detected - handling already in progress.\n");
@@ -2844,7 +2926,7 @@ mlan_status wlan_11h_handle_event_chanswann(mlan_private *priv)
 					pmpriv->intf_state_11h.tx_disabled =
 						MTRUE;
 					wlan_recv_event(
-						pmpriv,
+						pmpriv, link_idx,
 						MLAN_EVENT_ID_FW_RADAR_DETECTED,
 						MNULL);
 				}
@@ -2871,7 +2953,7 @@ mlan_status wlan_11h_handle_event_chanswann(mlan_private *priv)
 
 	/* record channel and time of occurence */
 	priv->intf_state_11h.dfs_slave_csa_chan =
-		priv->curr_bss_params.bss_descriptor.channel;
+		priv->links[link_idx].curr_bss_params.bss_descriptor.channel;
 	priv->adapter->callbacks.moal_get_system_time(
 		priv->adapter->pmoal_handle, &sec, &usec);
 	priv->intf_state_11h.dfs_slave_csa_expire_at_sec =
@@ -2879,22 +2961,26 @@ mlan_status wlan_11h_handle_event_chanswann(mlan_private *priv)
 
 #ifdef STA_SUPPORT
 	/* do directed deauth.  recvd_chanswann_event flag will cause different
-	 * reason code
-	 */
-	PRINTM(MINFO, "11h: handle_event_chanswann() - sending deauth\n");
+	 * reason code */
+	PRINTM(MINFO, "11h[%d]: handle_event_chanswann() - sending deauth\n",
+	       link_idx);
 	memcpy_ext(priv->adapter, deauth_param.mac_addr,
-		   &priv->curr_bss_params.bss_descriptor.mac_address,
+		   &priv->links[link_idx]
+			    .curr_bss_params.bss_descriptor.mac_address,
 		   MLAN_MAC_ADDR_LENGTH, MLAN_MAC_ADDR_LENGTH);
 	deauth_param.reason_code = DEF_DEAUTH_REASON_CODE;
 	ret = wlan_disconnect(priv, MNULL, &deauth_param);
 
 	/* clear region table so next scan will be all passive */
-	PRINTM(MINFO, "11h: handle_event_chanswann() - clear region table\n");
+	PRINTM(MINFO,
+	       "11h[%d]: handle_event_chanswann() - clear region table\n",
+	       link_idx);
 	wlan_11d_clear_parsedtable(priv);
 
 	/* add channel to blacklist table */
 	PRINTM(MINFO,
-	       "11h: handle_event_chanswann() - scan blacklist csa channel\n");
+	       "11h[%d]: handle_event_chanswann() - scan blacklist csa channel\n",
+	       link_idx);
 	wlan_set_chan_blacklist(priv, BAND_A,
 				priv->intf_state_11h.dfs_slave_csa_chan, MTRUE);
 #endif /* STA_SUPPORT */
@@ -2959,6 +3045,7 @@ mlan_status wlan_11h_ioctl_dfs_testing(pmlan_adapter pmadapter,
  *
  *  @return MLAN_STATUS_SUCCESS or MLAN_STATUS_FAILURE
  */
+// coverity[HIS_COMF:SUPPRESS]
 mlan_status wlan_11h_ioctl_nop_channel_list(pmlan_adapter pmadapter,
 					    pmlan_ioctl_req pioctl_req)
 {
@@ -2988,6 +3075,10 @@ mlan_status wlan_11h_ioctl_nop_channel_list(pmlan_adapter pmadapter,
 		if (pcfp[j].passive_scan_or_radar_detect) {
 			if (wlan_11h_is_channel_under_nop(pmadapter,
 							  pcfp[j].channel)) {
+				if (num_chan >=
+				    sizeof(ds_11hcfg->param.nop_chan_list
+						   .chan_list))
+					break;
 				ds_11hcfg->param.nop_chan_list
 					.chan_list[num_chan] = pcfp[j].channel;
 				num_chan++;
@@ -3184,7 +3275,8 @@ mlan_status wlan_11h_ioctl_dfs_chan_report(mlan_private *priv,
 	chan_rpt_req =
 		(HostCmd_DS_CHAN_RPT_REQ *)&ds_11hcfg->param.chan_rpt_req;
 
-	ret = wlan_prepare_cmd(priv, HostCmd_CMD_CHAN_REPORT_REQUEST,
+	ret = wlan_prepare_cmd(priv, pioctl_req->link_idx,
+			       HostCmd_CMD_CHAN_REPORT_REQUEST,
 			       HostCmd_ACT_GEN_SET, 0, (t_void *)pioctl_req,
 			       (t_void *)chan_rpt_req);
 
@@ -3436,7 +3528,8 @@ mlan_status wlan_11h_radar_detected_callback(t_void *priv)
 
 	ENTER();
 	ret = wlan_11h_radar_detected_handling(
-		((mlan_private *)(priv))->adapter, (mlan_private *)priv);
+		((mlan_private *)(priv))->adapter, (mlan_private *)priv,
+		DEFAULT_LINK_IDX);
 	LEAVE();
 	return ret;
 }
@@ -3446,10 +3539,11 @@ mlan_status wlan_11h_radar_detected_callback(t_void *priv)
  *  @brief Function for handling sta disconnect event in dfs_repeater mode
  *
  *  @param pmadapter	pointer to mlan_adapter
+ *  @param link_idx     link index
  *
  *  @return NONE
  */
-void wlan_dfs_rep_disconnect(mlan_adapter *pmadapter)
+void wlan_dfs_rep_disconnect(mlan_adapter *pmadapter, t_u8 link_idx)
 {
 	mlan_private *priv_list[MLAN_MAX_BSS_NUM];
 	mlan_private *pmpriv = MNULL;
@@ -3469,8 +3563,7 @@ void wlan_dfs_rep_disconnect(mlan_adapter *pmadapter)
 		if (wlan_11h_radar_detect_required(pmpriv,
 						   pmadapter->dfsr_channel)) {
 			mlan_status ret = MLAN_STATUS_SUCCESS;
-
-			ret = wlan_prepare_cmd(pmpriv,
+			ret = wlan_prepare_cmd(pmpriv, link_idx,
 					       HostCmd_CMD_APCMD_BSS_STOP,
 					       HostCmd_ACT_GEN_SET, 0, MNULL,
 					       MNULL);
@@ -3484,10 +3577,11 @@ void wlan_dfs_rep_disconnect(mlan_adapter *pmadapter)
  *  @brief Function for handling sta BW change event in dfs_repeater mode
  *
  *  @param pmadapter	pointer to mlan_adapter
+ *  @param link_idx     link index
  *
  *  @return NONE
  */
-void wlan_dfs_rep_bw_change(mlan_adapter *pmadapter)
+void wlan_dfs_rep_bw_change(mlan_adapter *pmadapter, t_u8 link_idx)
 {
 	mlan_private *priv_list[MLAN_MAX_BSS_NUM];
 	mlan_private *pmpriv = MNULL;
@@ -3519,7 +3613,7 @@ void wlan_dfs_rep_bw_change(mlan_adapter *pmadapter)
 				    pmpriv, pmadapter->dfsr_channel))
 				return;
 
-			ret = wlan_prepare_cmd(pmpriv,
+			ret = wlan_prepare_cmd(pmpriv, link_idx,
 					       HostCmd_CMD_APCMD_BSS_STOP,
 					       HostCmd_ACT_GEN_SET, 0, MNULL,
 					       MNULL);
@@ -3533,7 +3627,7 @@ void wlan_dfs_rep_bw_change(mlan_adapter *pmadapter)
 		pmpriv = priv_list[i];
 
 		if (GET_BSS_ROLE(pmpriv) == MLAN_BSS_ROLE_UAP) {
-			ret = wlan_prepare_cmd(pmpriv,
+			ret = wlan_prepare_cmd(pmpriv, link_idx,
 					       HostCmd_CMD_APCMD_BSS_START,
 					       HostCmd_ACT_GEN_SET, 0, MNULL,
 					       MNULL);
@@ -3611,11 +3705,12 @@ wlan_11h_get_priv_curr_idx(mlan_private *pmpriv,
  *
  *  @param pmadapter    Pointer to mlan_adapter
  *  @param pmpriv       Pointer to mlan_private
+ *  @param link_idx     Link index
  *
  *  @return MLAN_STATUS_SUCCESS or MLAN_STATUS_FAILURE or MLAN_STATUS_PENDING
  */
 mlan_status wlan_11h_remove_custom_ie(mlan_adapter *pmadapter,
-				      mlan_private *pmpriv)
+				      mlan_private *pmpriv, t_u8 link_idx)
 {
 	mlan_status ret = MLAN_STATUS_SUCCESS;
 	wlan_radar_det_hndlg_state_t *pstate_rdh = &pmadapter->state_rdh;
@@ -3632,7 +3727,7 @@ mlan_status wlan_11h_remove_custom_ie(mlan_adapter *pmadapter,
 			if (!wlan_11h_is_dfs_master(pmpriv))
 				continue;
 			ret = wlan_11h_prepare_custom_ie_chansw(
-				pmadapter, &pioctl_req, MFALSE);
+				pmadapter, link_idx, &pioctl_req, MFALSE);
 			if ((ret != MLAN_STATUS_SUCCESS) || !pioctl_req) {
 				PRINTM(MERROR,
 				       "%s(): Error in preparing CHAN_SW IE.\n",
@@ -3667,11 +3762,13 @@ done:
  *
  *  @param pmadapter    Pointer to mlan_adapter
  *  @param pmpriv       Pointer to mlan_private
+ *  @param link_idx     Link index
  *
  *  @return MLAN_STATUS_SUCCESS or MLAN_STATUS_FAILURE or MLAN_STATUS_PENDING
  */
 mlan_status wlan_11h_radar_detected_handling(mlan_adapter *pmadapter,
-					     mlan_private *pmpriv)
+					     mlan_private *pmpriv,
+					     t_u8 link_idx)
 {
 #ifdef DEBUG_LEVEL1
 	const char *rdh_stage_str[] = {"RDH_OFF",
@@ -3743,7 +3840,7 @@ mlan_status wlan_11h_radar_detected_handling(mlan_adapter *pmadapter,
 		PRINTM(MMSG,
 		       "11h: Radar Detected - stopping host tx traffic.\n");
 		for (i = 0; i < pstate_rdh->priv_list_count; i++)
-			wlan_11h_tx_disable(pstate_rdh->priv_list[i]);
+			wlan_11h_tx_disable(pstate_rdh->priv_list[i], link_idx);
 
 		pstate_rdh->priv_curr_idx = RDH_STAGE_FIRST_ENTRY_PRIV_IDX;
 		pstate_rdh->stage = RDH_GET_INFO_CHANNEL;
@@ -3772,7 +3869,7 @@ mlan_status wlan_11h_radar_detected_handling(mlan_adapter *pmadapter,
 					MNULL;
 				pmpriv->uap_state_chan_cb.get_chan_callback =
 					wlan_11h_radar_detected_callback;
-				ret = wlan_uap_get_channel(pmpriv);
+				ret = wlan_uap_get_channel(pmpriv, link_idx);
 				break; /* EXIT CASE */
 			} else
 #endif
@@ -3790,7 +3887,8 @@ mlan_status wlan_11h_radar_detected_handling(mlan_adapter *pmadapter,
 				}
 				/* STA info kept in driver, just copy */
 				pstate_rdh->curr_channel =
-					pmpriv->curr_bss_params.bss_descriptor
+					pmpriv->links[link_idx]
+						.curr_bss_params.bss_descriptor
 						.channel;
 			}
 		}
@@ -3833,7 +3931,8 @@ mlan_status wlan_11h_radar_detected_handling(mlan_adapter *pmadapter,
 #ifdef UAP_SUPPORT
 			if (GET_BSS_ROLE(pmpriv) == MLAN_BSS_ROLE_UAP) {
 				ret = wlan_prepare_cmd(
-					pmpriv, HostCmd_CMD_APCMD_BSS_STOP,
+					pmpriv, link_idx,
+					HostCmd_CMD_APCMD_BSS_STOP,
 					HostCmd_ACT_GEN_SET, 0, MNULL, MNULL);
 				PRINTM(MERROR,
 				       "STOP UAP and exit radar handling...\n");
@@ -3910,7 +4009,8 @@ mlan_status wlan_11h_radar_detected_handling(mlan_adapter *pmadapter,
 
 				/* adhoc creator */
 				{
-					bcn_pd_msec = pmpriv->curr_bss_params
+					bcn_pd_msec = pmpriv->links[link_idx]
+							      .curr_bss_params
 							      .bss_descriptor
 							      .beacon_period;
 					/* if (priv->bss_mode !=
@@ -3956,7 +4056,8 @@ mlan_status wlan_11h_radar_detected_handling(mlan_adapter *pmadapter,
 				if (!wlan_11h_is_dfs_master(pmpriv))
 					continue;
 				ret = wlan_11h_prepare_custom_ie_chansw(
-					pmadapter, &pioctl_req, MTRUE);
+					pmadapter, link_idx, &pioctl_req,
+					MTRUE);
 				if ((ret != MLAN_STATUS_SUCCESS) ||
 				    !pioctl_req) {
 					PRINTM(MERROR,
@@ -4022,7 +4123,8 @@ mlan_status wlan_11h_radar_detected_handling(mlan_adapter *pmadapter,
 				if (!wlan_11h_is_dfs_master(pmpriv))
 					continue;
 				ret = wlan_11h_prepare_custom_ie_chansw(
-					pmadapter, &pioctl_req, MFALSE);
+					pmadapter, link_idx, &pioctl_req,
+					MFALSE);
 				if ((ret != MLAN_STATUS_SUCCESS) ||
 				    !pioctl_req) {
 					PRINTM(MERROR,
@@ -4069,14 +4171,16 @@ mlan_status wlan_11h_radar_detected_handling(mlan_adapter *pmadapter,
 #ifdef UAP_SUPPORT
 			if (GET_BSS_ROLE(pmpriv) == MLAN_BSS_ROLE_UAP) {
 				ret = wlan_prepare_cmd(
-					pmpriv, HostCmd_CMD_APCMD_BSS_STOP,
+					pmpriv, link_idx,
+					HostCmd_CMD_APCMD_BSS_STOP,
 					HostCmd_ACT_GEN_SET, 0, MNULL, MNULL);
 				break; /* leads to exit case */
 			}
 #endif
 #ifdef STA_SUPPORT
 			if (GET_BSS_ROLE(pmpriv) == MLAN_BSS_ROLE_STA) {
-				if (pmpriv->media_connected == MTRUE) {
+				if (wlan_is_link_media_connected(pmpriv) ==
+				    MTRUE) {
 					wlan_disconnect(pmpriv, MNULL, MNULL);
 					break; /* leads to exit case */
 				}
@@ -4129,7 +4233,8 @@ mlan_status wlan_11h_radar_detected_handling(mlan_adapter *pmadapter,
 				       pstate_rdh->new_channel);
 
 				ret = wlan_uap_set_channel(
-					pmpriv, pstate_rdh->uap_band_cfg,
+					pmpriv, link_idx,
+					pstate_rdh->uap_band_cfg,
 					pstate_rdh->new_channel);
 				break; /* leads to exit case */
 			}
@@ -4160,18 +4265,18 @@ mlan_status wlan_11h_radar_detected_handling(mlan_adapter *pmadapter,
 				if (wlan_11h_radar_detect_required(
 					    pmpriv, pstate_rdh->new_channel)) {
 					/* Radar detection is required for this
-					 * channel, make sure 11h is activated
-					 * in the firmware
-					 */
-					ret = wlan_11h_activate(pmpriv, MNULL,
-								MTRUE);
+					   channel, make sure 11h is activated
+					   in the firmware */
+					ret = wlan_11h_activate(
+						pmpriv, link_idx, MNULL, MTRUE);
 					ret = wlan_11h_config_master_radar_det(
 						pmpriv, MTRUE);
 					ret = wlan_11h_check_update_radar_det_state(
-						pmpriv);
+						pmpriv, link_idx);
 				}
 				ret = wlan_prepare_cmd(
-					pmpriv, HostCmd_CMD_APCMD_BSS_START,
+					pmpriv, link_idx,
+					HostCmd_CMD_APCMD_BSS_START,
 					HostCmd_ACT_GEN_SET, 0, MNULL, MNULL);
 				break; /* leads to exit case */
 			}
@@ -4204,7 +4309,8 @@ mlan_status wlan_11h_radar_detected_handling(mlan_adapter *pmadapter,
 				if (!wlan_11h_is_dfs_master(pmpriv))
 					continue;
 				ret = wlan_11h_prepare_custom_ie_chansw(
-					pmadapter, &pioctl_req, MFALSE);
+					pmadapter, link_idx, &pioctl_req,
+					MFALSE);
 				if ((ret != MLAN_STATUS_SUCCESS) ||
 				    !pioctl_req) {
 					PRINTM(MERROR,
@@ -4237,7 +4343,7 @@ mlan_status wlan_11h_radar_detected_handling(mlan_adapter *pmadapter,
 		PRINTM(MMSG,
 		       "11h: Radar Detected - restarting host tx traffic.\n");
 		for (i = 0; i < pstate_rdh->priv_list_count; i++)
-			wlan_11h_tx_enable(pstate_rdh->priv_list[i]);
+			wlan_11h_tx_enable(pstate_rdh->priv_list[i], link_idx);
 
 		pstate_rdh->stage = RDH_OFF; /* DONE! */
 		PRINTM(MCMD_D, "%s(): finished - stage(%d)=%s\n", __func__,

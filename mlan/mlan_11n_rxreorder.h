@@ -85,14 +85,15 @@ mlan_status mlan_11n_rxreorder_pkt(void *priv, t_u16 seqNum, t_u16 tid,
 void mlan_11n_delete_bastream_tbl(mlan_private *priv, int tid,
 				  t_u8 *PeerMACAddr, t_u8 type, int initiator,
 				  t_u16 reason_code);
-mlan_status wlan_11n_add_bastream(mlan_private *priv, t_u8 *addba);
-void wlan_11n_ba_stream_timeout(mlan_private *priv,
+mlan_status wlan_11n_add_bastream(mlan_private *priv, t_u8 link_idx,
+				  t_u8 *addba);
+void wlan_11n_ba_stream_timeout(mlan_private *priv, t_u8 link_idx,
 				HostCmd_DS_11N_BATIMEOUT *event);
 mlan_status wlan_ret_11n_addba_resp(mlan_private *priv,
 				    HostCmd_DS_COMMAND *resp);
 mlan_status wlan_cmd_11n_delba(mlan_private *priv, HostCmd_DS_COMMAND *cmd,
 			       void *pdata_buf);
-mlan_status wlan_cmd_11n_addba_rspgen(mlan_private *priv,
+mlan_status wlan_cmd_11n_addba_rspgen(mlan_private *priv, t_u8 link_idx,
 				      HostCmd_DS_COMMAND *cmd, void *pdata_buf);
 mlan_status wlan_cmd_11n_addba_req(mlan_private *priv, HostCmd_DS_COMMAND *cmd,
 				   void *pdata_buf);

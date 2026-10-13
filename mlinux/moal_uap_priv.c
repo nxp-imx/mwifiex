@@ -65,6 +65,8 @@ int woal_uap_do_priv_ioctl(struct net_device *dev, struct ifreq *req, int cmd)
 	moal_private *priv = (moal_private *)netdev_priv(dev);
 	struct iwreq *wrq = (struct iwreq *)req;
 	int ret = 0;
+	char ap_cfg_buf[MAX_BUF_LEN];
+	int copy_len = 0;
 
 	ENTER();
 
@@ -74,16 +76,16 @@ int woal_uap_do_priv_ioctl(struct net_device *dev, struct ifreq *req, int cmd)
 		case WOAL_UAP_START:
 			break;
 		case WOAL_UAP_STOP:
-			ret = woal_uap_bss_ctrl(priv, MOAL_IOCTL_WAIT,
-						UAP_BSS_STOP);
+			ret = woal_uap_bss_ctrl(priv, DEFAULT_LINK_IDX,
+						MOAL_IOCTL_WAIT, UAP_BSS_STOP);
 			break;
 		case WOAL_AP_BSS_START:
-			ret = woal_uap_bss_ctrl(priv, MOAL_IOCTL_WAIT,
-						UAP_BSS_START);
+			ret = woal_uap_bss_ctrl(priv, DEFAULT_LINK_IDX,
+						MOAL_IOCTL_WAIT, UAP_BSS_START);
 			break;
 		case WOAL_AP_BSS_STOP:
-			ret = woal_uap_bss_ctrl(priv, MOAL_IOCTL_WAIT,
-						UAP_BSS_STOP);
+			ret = woal_uap_bss_ctrl(priv, DEFAULT_LINK_IDX,
+						MOAL_IOCTL_WAIT, UAP_BSS_STOP);
 			break;
 		default:
 			ret = -EINVAL;
@@ -108,9 +110,17 @@ int woal_uap_do_priv_ioctl(struct net_device *dev, struct ifreq *req, int cmd)
 		case WOAL_WL_FW_RELOAD:
 			break;
 		case WOAL_AP_SET_CFG:
-			ret = woal_uap_set_ap_cfg(
-				priv, (t_u8 __force *)wrq->u.data.pointer,
-				wrq->u.data.length);
+			copy_len = MIN(wrq->u.data.length,
+				       (int)sizeof(ap_cfg_buf) - 1);
+			if (copy_from_user(ap_cfg_buf, wrq->u.data.pointer,
+					   copy_len)) {
+				ret = -EFAULT;
+				break;
+			}
+			ap_cfg_buf[copy_len] = '\0';
+			ret = woal_uap_set_ap_cfg(priv, DEFAULT_LINK_IDX,
+						  (t_u8 *)ap_cfg_buf,
+						  copy_len + 1);
 			break;
 		default:
 			ret = -EINVAL;
@@ -147,20 +157,28 @@ int woal_uap_do_priv_ioctl(struct net_device *dev, struct ifreq *req, int cmd)
 	case WOAL_UAP_FROYO_START:
 		break;
 	case WOAL_UAP_FROYO_STOP:
-		ret = woal_uap_bss_ctrl(priv, MOAL_IOCTL_WAIT, UAP_BSS_STOP);
+		ret = woal_uap_bss_ctrl(priv, DEFAULT_LINK_IDX, MOAL_IOCTL_WAIT,
+					UAP_BSS_STOP);
 		break;
 	case WOAL_UAP_FROYO_AP_BSS_START:
-		ret = woal_uap_bss_ctrl(priv, MOAL_IOCTL_WAIT, UAP_BSS_START);
+		ret = woal_uap_bss_ctrl(priv, DEFAULT_LINK_IDX, MOAL_IOCTL_WAIT,
+					UAP_BSS_START);
 		break;
 	case WOAL_UAP_FROYO_AP_BSS_STOP:
-		ret = woal_uap_bss_ctrl(priv, MOAL_IOCTL_WAIT, UAP_BSS_STOP);
+		ret = woal_uap_bss_ctrl(priv, DEFAULT_LINK_IDX, MOAL_IOCTL_WAIT,
+					UAP_BSS_STOP);
 		break;
 	case WOAL_UAP_FROYO_WL_FW_RELOAD:
 		break;
 	case WOAL_UAP_FROYO_AP_SET_CFG:
-		ret = woal_uap_set_ap_cfg(priv,
-					  (t_u8 __force *)wrq->u.data.pointer,
-					  wrq->u.data.length);
+		copy_len = MIN(wrq->u.data.length, (int)sizeof(ap_cfg_buf) - 1);
+		if (copy_from_user(ap_cfg_buf, wrq->u.data.pointer, copy_len)) {
+			ret = -EFAULT;
+			break;
+		}
+		ap_cfg_buf[copy_len] = '\0';
+		ret = woal_uap_set_ap_cfg(priv, DEFAULT_LINK_IDX,
+					  (t_u8 *)ap_cfg_buf, copy_len + 1);
 		break;
 	default:
 		ret = -EINVAL;

@@ -230,15 +230,18 @@ t_u8 wlan_fill_he_cap_ie(mlan_private *pmpriv, IEEEtypes_HECap_t *hecap_ie,
  *  @brief This function fills the HE cap tlv out put format is LE, not CPU
  *
  *  @param priv         A pointer to mlan_private structure
+ *  @param link_idx     Link index
  *  @param phe_cap      A pointer to IEEEtypes_HECap_t structure
  *  @param band         BAND_A (5G), otherwise, 2.4G
  *
  *  @return bytes added to the phe_cap
  */
-t_u8 wlan_fill_he_op_ie(mlan_private *pmpriv, IEEEtypes_HeOp_t *heop_ie)
+t_u8 wlan_fill_he_op_ie(mlan_private *pmpriv, t_u8 link_idx,
+			IEEEtypes_HeOp_t *heop_ie)
 {
 	pmlan_adapter pmadapter = pmpriv->adapter;
-	BSSDescriptor_t *pbss_desc = &pmpriv->curr_bss_params.bss_descriptor;
+	BSSDescriptor_t *pbss_desc =
+		&pmpriv->links[link_idx].curr_bss_params.bss_descriptor;
 	IEEEtypes_HeOp_t *bss_heop_ie = MNULL;
 
 	memset(pmadapter, (void *)heop_ie, 0, sizeof(IEEEtypes_HeOp_t));
@@ -475,9 +478,6 @@ int wlan_cmd_append_11ax_tlv(mlan_private *pmpriv, BSSDescriptor_t *pbss_desc,
 			tx_nss = GET_TXMCSSUPP(pmpriv->adapter->user_htstream) &
 				 0x0f;
 		}
-		/** force 1x1 when enable 80P80 */
-		if (bw_160or8080)
-			rx_nss = tx_nss = 1;
 	}
 #endif
 	for (nss = 1; nss <= 8; nss++) {
@@ -496,6 +496,17 @@ int wlan_cmd_append_11ax_tlv(mlan_private *pmpriv, BSSDescriptor_t *pbss_desc,
 		else
 			SET_HE_NSSMCS(phecap->rx_mcs_80, nss,
 				      MIN(cfg_value, hw_value));
+		if (bw_160or8080) {
+			cfg_value = GET_HE_NSSMCS(phecap->rx_mcs_160, nss);
+			hw_value = GET_HE_NSSMCS(phw_hecap->rx_mcs_160, nss);
+			if ((hw_value == NO_NSS_SUPPORT) ||
+			    (cfg_value == NO_NSS_SUPPORT))
+				SET_HE_NSSMCS(phecap->rx_mcs_160, nss,
+					      NO_NSS_SUPPORT);
+			else
+				SET_HE_NSSMCS(phecap->rx_mcs_160, nss,
+					      MIN(cfg_value, hw_value));
+		}
 	}
 	for (nss = 1; nss <= 8; nss++) {
 		cfg_value = GET_HE_NSSMCS(phecap->tx_mcs_80, nss);
@@ -513,14 +524,27 @@ int wlan_cmd_append_11ax_tlv(mlan_private *pmpriv, BSSDescriptor_t *pbss_desc,
 		else
 			SET_HE_NSSMCS(phecap->tx_mcs_80, nss,
 				      MIN(cfg_value, hw_value));
+		if (bw_160or8080) {
+			cfg_value = GET_HE_NSSMCS(phecap->tx_mcs_160, nss);
+			hw_value = GET_HE_NSSMCS(phw_hecap->tx_mcs_160, nss);
+			if ((hw_value == NO_NSS_SUPPORT) ||
+			    (cfg_value == NO_NSS_SUPPORT))
+				SET_HE_NSSMCS(phecap->tx_mcs_160, nss,
+					      NO_NSS_SUPPORT);
+			else
+				SET_HE_NSSMCS(phecap->tx_mcs_160, nss,
+					      MIN(cfg_value, hw_value));
+		}
 	}
-	PRINTM(MCMND, "Set: HE rx mcs set 0x%08x tx mcs set 0x%08x\n",
-	       phecap->rx_mcs_80, phecap->tx_mcs_80);
-	if (!bw_160or8080) {
-		/** reset BIT3 and BIT4 channel width ,not support 80 + 80*/
-		/** not support 160Mhz now, if support,not reset bit3 */
-		phecap->he_phy_cap[0] &= ~(MBIT(3) | MBIT(4));
-	}
+	if (bw_160or8080)
+		PRINTM(MCMND,
+		       "Set: HE bw160 rx_mcs_80 set 0x%08x tx mcs_80 set 0x%08x rx_mcs_160 set 0x%08x tx mcs_160 set 0x%08x\n",
+		       phecap->rx_mcs_80, phecap->tx_mcs_80, phecap->rx_mcs_160,
+		       phecap->tx_mcs_160);
+	else
+		PRINTM(MCMND, "Set: HE rx mcs set 0x%08x tx mcs set 0x%08x\n",
+		       phecap->rx_mcs_80, phecap->tx_mcs_80);
+
 	DBG_HEXDUMP(MCMD_D, "append_11ax_tlv", (t_u8 *)phecap, len);
 
 	LEAVE();
@@ -691,15 +715,9 @@ t_u8 wlan_get_6g_ap_bandconfig(pmlan_adapter pmadapter,
 	case BW_160MHZ:
 		band_width = CHAN_BW_80MHZ;
 		pbss_desc->curr_bandwidth = BW_80MHZ;
-		if (phe_6g_op_info->channel_center_freq0 &&
-		    phe_6g_op_info->channel_center_freq1 &&
-		    (phe_6g_op_info->channel_center_freq0 !=
-		     phe_6g_op_info->channel_center_freq1)) {
-			if (!IS_FW_SUPPORT_NO_80MHz_PLUS_80MHz(pmadapter)) {
-				band_width = CHAN_BW_8080MHZ;
-				pbss_desc->curr_bandwidth = BW_8080MHZ;
-			}
-		} else {
+		if (phe_6g_op_info->channel_center_freq1 &&
+		    (ABS(phe_6g_op_info->channel_center_freq0,
+			 phe_6g_op_info->channel_center_freq1) == 8)) {
 			if (IS_FW_SUPPORT_BW160MHZ(pmadapter)) {
 				band_width = CHAN_BW_160MHZ;
 				pbss_desc->curr_bandwidth = BW_160MHZ;
@@ -741,6 +759,8 @@ void wlan_update_11ax_6g_cap(mlan_adapter *pmadapter,
 
 	phe_6g_cap = (MrvlIEtypes_He_6g_cap_t *)hw_he_6g_cap;
 	pmadapter->hw_he_6g_cap = wlan_le16_to_cpu(phe_6g_cap->capa);
+	if (GET_6G_BAND_CAP_MAXMPDULEN(pmadapter->hw_he_6g_cap) >= 1)
+		pmadapter->rx_buf_size = MLAN_RX_DATA_BUF_SIZE_8K;
 	for (i = 0; i < pmadapter->priv_num; i++) {
 		if (pmadapter->priv[i]) {
 			pmadapter->priv[i]->config_bands =
@@ -943,7 +963,8 @@ static mlan_status wlan_11ax_ioctl_hecfg(pmlan_adapter pmadapter,
 		cmd_action = HostCmd_ACT_GEN_GET;
 
 	/* Send request to firmware */
-	ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_11AX_CFG, cmd_action, 0,
+	ret = wlan_prepare_cmd(pmpriv, pioctl_req->link_idx,
+			       HostCmd_CMD_11AX_CFG, cmd_action, 0,
 			       (t_void *)pioctl_req,
 			       (t_void *)&cfg->param.he_cfg);
 	if (ret == MLAN_STATUS_SUCCESS)
@@ -1099,6 +1120,8 @@ mlan_status wlan_ret_11ax_cfg(pmlan_private pmpriv, HostCmd_DS_COMMAND *resp,
 	hecap = (mlan_ds_11ax_he_capa *)&cfg->param.he_cfg.he_cap;
 
 	/* TLV parse */
+	if (resp->size < sizeof(HostCmd_DS_11AX_CFG) + S_DS_GEN)
+		goto done;
 	left_len = resp->size - sizeof(HostCmd_DS_11AX_CFG) - S_DS_GEN;
 	tlv = (MrvlIEtypes_Extension_t *)axcfg->val;
 
@@ -1283,7 +1306,8 @@ mlan_status wlan_11ax_ioctl_cmd(pmlan_adapter pmadapter,
 			0, sizeof(mlan_ds_11ax_llde_pkt_filter_cmd));
 	}
 	/* Send request to firmware */
-	status = wlan_prepare_cmd(pmpriv, HostCmd_CMD_11AX_CMD, cmd_action, 0,
+	status = wlan_prepare_cmd(pmpriv, pioctl_req->link_idx,
+				  HostCmd_CMD_11AX_CMD, cmd_action, 0,
 				  (t_void *)pioctl_req, (t_void *)cfg);
 	if (status == MLAN_STATUS_SUCCESS)
 		status = MLAN_STATUS_PENDING;
@@ -1417,6 +1441,7 @@ mlan_status wlan_cmd_11ax_cmd(pmlan_private pmpriv, HostCmd_DS_COMMAND *cmd,
  *
  *  @return        MLAN_STATUS_SUCCESS
  */
+// coverity[HIS_LEVEL:SUPPRESS]
 mlan_status wlan_ret_11ax_cmd(pmlan_private pmpriv, HostCmd_DS_COMMAND *resp,
 			      mlan_ioctl_req *pioctl_buf)
 {
@@ -1444,10 +1469,19 @@ mlan_status wlan_ret_11ax_cmd(pmlan_private pmpriv, HostCmd_DS_COMMAND *resp,
 		tlv = (MrvlIEtypes_Data_t *)axcmd->val;
 		while (left_len > (t_s16)sizeof(MrvlIEtypesHeader_t)) {
 			tlv_len = wlan_le16_to_cpu(tlv->header.len);
+			if ((sizeof(MrvlIEtypesHeader_t) + tlv_len) >
+			    (t_u16)left_len) {
+				PRINTM(MERROR,
+				       "SR: TLV len %d exceeds left %d\n",
+				       tlv_len, left_len);
+				break;
+			}
 			memcpy_ext(
 				pmadapter,
 				cfg->param.sr_cfg.param.obss_pd_offset.offset,
-				tlv->data, tlv_len, tlv_len);
+				tlv->data, tlv_len,
+				sizeof(cfg->param.sr_cfg.param.obss_pd_offset
+					       .offset));
 			left_len -= (sizeof(MrvlIEtypesHeader_t) + tlv_len);
 			tlv = (MrvlIEtypes_Data_t
 				       *)((t_u8 *)tlv + tlv_len +
@@ -1717,7 +1751,8 @@ mlan_status wlan_11ax_ioctl_twtcfg(pmlan_adapter pmadapter,
 		cmd_action = HostCmd_ACT_GEN_GET;
 
 	/* Send request to firmware */
-	ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_TWT_CFG, cmd_action, 0,
+	ret = wlan_prepare_cmd(pmpriv, pioctl_req->link_idx,
+			       HostCmd_CMD_TWT_CFG, cmd_action, 0,
 			       (t_void *)pioctl_req, (t_void *)cfg);
 	if (ret == MLAN_STATUS_SUCCESS)
 		ret = MLAN_STATUS_PENDING;

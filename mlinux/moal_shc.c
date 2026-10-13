@@ -3,7 +3,7 @@
  * @brief This file contains callback functions for secure host interface.
  *
  *
- * Copyright 2025 NXP
+ * Copyright 2025-2026 NXP
  *
  * This software file (the File) is distributed by NXP
  * under the terms of the GNU General Public License Version 2, June 1991
@@ -160,7 +160,7 @@ mlan_status moal_secure_host_do_hello(t_void *pmoal, t_void **msg)
 	}
 
 	*msg = kzalloc(sizeof(struct nanotls_host_hello), GFP_KERNEL);
-	if (!secure->host_hello) {
+	if (!*msg) {
 		PRINTM(MERROR, "Failed to alloc memory for host hello msg\n");
 		return MLAN_STATUS_FAILURE;
 	}
