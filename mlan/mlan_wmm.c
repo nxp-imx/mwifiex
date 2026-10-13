@@ -43,6 +43,7 @@
 #ifdef PCIE
 #include "mlan_pcie.h"
 #endif /* PCIE */
+#include <linux/limits.h>
 
 /********************************************************
  * Local Variables
@@ -558,7 +559,7 @@ static raListTbl *wlan_wmm_get_queue_raptr(pmlan_private priv, t_u8 tid,
 	if ((GET_BSS_ROLE(priv) == MLAN_BSS_ROLE_UAP) &&
 	    (0 !=
 	     memcmp(priv->adapter, ra_addr, bcast_addr, sizeof(bcast_addr)))) {
-		if (wlan_get_station_entry(priv, ra_addr) == MNULL) {
+		if (MNULL == wlan_get_station_entry(priv, ra_addr)) {
 			PRINTM_NETINTF(MERROR, priv);
 			PRINTM(MERROR,
 			       "Drop packets to unknow station " MACSTR "\n",
@@ -580,6 +581,7 @@ static raListTbl *wlan_wmm_get_queue_raptr(pmlan_private priv, t_u8 tid,
  *  @brief Sends wmmac host event
  *
  *  @param priv      Pointer to the mlan_private driver data struct
+ *  @param link_idx  Link index
  *  @param type_str  Type of host event
  *  @param src_addr  Pointer to the source Address
  *  @param tid       TID
@@ -588,9 +590,9 @@ static raListTbl *wlan_wmm_get_queue_raptr(pmlan_private priv, t_u8 tid,
  *
  *  @return     N/A
  */
-static void wlan_send_wmmac_host_event(pmlan_private priv, char *type_str,
-				       t_u8 *src_addr, t_u8 tid, t_u8 up,
-				       t_u8 status)
+static void wlan_send_wmmac_host_event(pmlan_private priv, t_u8 link_idx,
+				       char *type_str, t_u8 *src_addr, t_u8 tid,
+				       t_u8 up, t_u8 status)
 {
 	t_u8 event_buf[100];
 	mlan_event *pevent;
@@ -641,7 +643,8 @@ static void wlan_send_wmmac_host_event(pmlan_private priv, char *type_str,
 	pevent->event_id = MLAN_EVENT_ID_DRV_REPORT_STRING;
 	pevent->event_len = wlan_strlen((const char *)(pevent->event_buf));
 
-	wlan_recv_event(priv, MLAN_EVENT_ID_DRV_REPORT_STRING, pevent);
+	wlan_recv_event(priv, link_idx, MLAN_EVENT_ID_DRV_REPORT_STRING,
+			pevent);
 	LEAVE();
 }
 #endif /* STA_SUPPORT */
@@ -689,7 +692,7 @@ static raListTbl *wlan_wmm_get_highest_priolist_ptr(pmlan_adapter pmadapter,
 		do {
 			priv_tmp = bssprio_node->priv;
 			if ((priv_tmp->port_ctrl_mode == MTRUE) &&
-			    (priv_tmp->port_open == MFALSE)) {
+			    (wlan_is_link_port_open(priv_tmp) == MFALSE)) {
 				PRINTM(MINFO,
 				       "get_highest_prio_ptr(): PORT_CLOSED Ignore pkts from BSS%d\n",
 				       priv_tmp->bss_index);
@@ -862,8 +865,8 @@ static t_u32 wlan_wmm_get_byte_budget(pmlan_adapter pmadapter,
 	t_u64 byte_budget = pmadapter->callbacks.moal_do_div(
 		(t_u64)phy_rate_kbps * time_budget_us, 8 * 1000u);
 
-	if (byte_budget > INT_MAX)
-		return INT_MAX;
+	if (byte_budget > UINT_MAX)
+		return UINT_MAX;
 
 	if (byte_budget < min_budget)
 		return min_budget;
@@ -874,10 +877,10 @@ static t_u32 wlan_wmm_get_byte_budget(pmlan_adapter pmadapter,
 /**
  *  @brief Allocate sta_table address
  *
- *  @param pmadapter       Pointer to the mlan_adapter structure
- *  @param ra              Pointer to the route address
+ *  @param pmadapter   Pointer to the mlan_adapter structure
+ *  @param ra          Pointer to the route address
  *
- *  @return         sta_table
+ *  @return            sta_table
  */
 static struct wmm_sta_table *
 wlan_wmm_allocate_sta_table(pmlan_adapter pmadapter, t_u8 *ra)
@@ -1103,7 +1106,7 @@ static int wlan_wmm_contention_get_winner(pmlan_adapter pmadapter,
 {
 	int queue;
 	t_u32 active_queues = 0;
-	t_u32 remaining_time = INT_MAX;
+	t_u32 remaining_time = UINT_MAX;
 	t_bool has_winner = MFALSE;
 	int winner_queue = -1;
 
@@ -1195,7 +1198,8 @@ static int wlan_wmm_get_next_ac(pmlan_adapter pmadapter, mlan_private *mlan)
 static t_bool wlan_wmm_is_bss_ready_for_tx(pmlan_adapter pmadapter,
 					   mlan_private *mlan)
 {
-	if ((mlan->port_ctrl_mode == MTRUE) && (mlan->port_open == MFALSE)) {
+	if ((mlan->port_ctrl_mode == MTRUE) &&
+	    (wlan_is_link_port_open(mlan) == MFALSE)) {
 		PRINTM(MINFO, "PORT_CLOSED Ignore pkts from BSS%d\n",
 		       mlan->bss_index);
 		return MFALSE;
@@ -1617,6 +1621,7 @@ static INLINE void wlan_send_single_packet(pmlan_private priv, raListTbl *ptr,
 	pmlan_buffer pmbuf;
 	pmlan_buffer pmbuf_next;
 	mlan_tx_param tx_param;
+	raListTbl ra_list_copy;
 	pmlan_adapter pmadapter = priv->adapter;
 	mlan_status status = MLAN_STATUS_SUCCESS;
 
@@ -1639,6 +1644,8 @@ static INLINE void wlan_send_single_packet(pmlan_private priv, raListTbl *ptr,
 		ptr->total_pkts--;
 		pmbuf_next = (pmlan_buffer)util_peek_list(
 			pmadapter->pmoal_handle, &ptr->buf_head, MNULL, MNULL);
+		/* Copy ra_list under lock to avoid UAF after unlock */
+		ra_list_copy = *ptr;
 		pmadapter->callbacks.moal_spin_unlock(
 			pmadapter->pmoal_handle, priv->wmm.ra_list_spinlock);
 
@@ -1646,7 +1653,7 @@ static INLINE void wlan_send_single_packet(pmlan_private priv, raListTbl *ptr,
 			((pmbuf_next) ? pmbuf_next->data_len +
 						Tx_PD_SIZEOF(pmadapter) :
 					0);
-		status = wlan_process_tx(priv, pmbuf, &tx_param, ptr);
+		status = wlan_process_tx(priv, pmbuf, &tx_param, &ra_list_copy);
 
 		if (status == MLAN_STATUS_RESOURCE) {
 			/** Queue the packet back at the head */
@@ -1969,6 +1976,7 @@ static int wlan_dequeue_tx_packet(pmlan_adapter pmadapter)
 				}
 			}
 		}
+
 		if (wlan_is_amsdu_allowed(priv, ptr, tid) &&
 		    (wlan_num_pkts_in_txq(priv, ptr, pmadapter->tx_buf_size) >=
 		     MIN_NUM_AMSDU)) {
@@ -2616,10 +2624,10 @@ static int wlan_is_wmm_enabled(mlan_private *priv, t_u8 *ra)
 /**
  *  @brief  Allocate and add a RA list for all TIDs with the given RA
  *
- *  @param priv  Pointer to the mlan_private driver data struct
- *  @param ra	 Address of the receiver STA (AP in case of infra)
+ *  @param priv      Pointer to the mlan_private driver data struct
+ *  @param ra	     Address of the receiver STA (AP in case of infra)
  *
- *  @return      N/A
+ *  @return          N/A
  */
 void wlan_ralist_add(mlan_private *priv, t_u8 *ra)
 {
@@ -2696,17 +2704,20 @@ void wlan_ralist_add(mlan_private *priv, t_u8 *ra)
 									   ra);
 				ra_list->is_tdls_link = MTRUE;
 			} else {
-				ra_list->is_wmm_enabled = IS_11N_ENABLED(priv);
+				ra_list->is_wmm_enabled =
+					wlan_is_peer_11n_enabled(priv);
 				ra_list->is_wmm_enabled |=
-					IS_116E_ENABLED(priv);
+					wlan_is_peer_116e_enabled(priv);
 				if (ra_list->is_wmm_enabled)
 					ra_list->max_amsdu = priv->max_amsdu;
 			}
 		}
 
 		PRINTM_NETINTF(MDATA, priv);
-		PRINTM(MDATA, "ralist %p: is_wmm_enabled=%d max_amsdu=%d\n",
-		       ra_list, ra_list->is_wmm_enabled, ra_list->max_amsdu);
+		PRINTM(MDATA,
+		       "ralist %p: " MACSTR " is_wmm_enabled=%d max_amsdu=%d\n",
+		       ra_list, MAC2STR(ra_list->ra), ra_list->is_wmm_enabled,
+		       ra_list->max_amsdu);
 
 		if (ra_list->is_wmm_enabled) {
 			ra_list->packet_count = 0;
@@ -2909,8 +2920,8 @@ mlan_status wlan_cmd_wmm_status_change(pmlan_private priv)
 
 	ENTER();
 
-	ret = wlan_prepare_cmd(priv, HostCmd_CMD_WMM_GET_STATUS, 0, 0, MNULL,
-			       MNULL);
+	ret = wlan_prepare_cmd(priv, DEFAULT_LINK_IDX,
+			       HostCmd_CMD_WMM_GET_STATUS, 0, 0, MNULL, MNULL);
 	LEAVE();
 	return ret;
 }
@@ -2934,7 +2945,7 @@ int wlan_wmm_lists_empty(pmlan_adapter pmadapter)
 		priv = pmadapter->priv[j];
 		if (priv) {
 			if ((priv->port_ctrl_mode == MTRUE) &&
-			    (priv->port_open == MFALSE)) {
+			    (wlan_is_link_port_open(priv) == MFALSE)) {
 				PRINTM(MINFO,
 				       "wmm_lists_empty: PORT_CLOSED Ignore pkts from BSS%d\n",
 				       j);
@@ -3072,11 +3083,11 @@ int wlan_is_ralist_valid(mlan_private *priv, raListTbl *ra_list, int ptrindex)
 /**
  *  @brief  Update an existing raList with a new RA and 11n capability
  *
- *  @param priv     Pointer to the mlan_private driver data struct
- *  @param old_ra   Old receiver address
- *  @param new_ra   New receiver address
+ *  @param priv      Pointer to the mlan_private driver data struct
+ *  @param old_ra    Old receiver address
+ *  @param new_ra    New receiver address
  *
- *  @return         integer count of updated nodes
+ *  @return          integer count of updated nodes
  */
 int wlan_ralist_update(mlan_private *priv, t_u8 *old_ra, t_u8 *new_ra)
 {
@@ -3102,9 +3113,10 @@ int wlan_ralist_update(mlan_private *priv, t_u8 *old_ra, t_u8 *new_ra)
 						get_station_max_amsdu_size(
 							priv, new_ra);
 			} else {
-				ra_list->is_wmm_enabled = IS_11N_ENABLED(priv);
+				ra_list->is_wmm_enabled =
+					wlan_is_peer_11n_enabled(priv);
 				ra_list->is_wmm_enabled |=
-					IS_116E_ENABLED(priv);
+					wlan_is_peer_116e_enabled(priv);
 				if (ra_list->is_wmm_enabled)
 					ra_list->max_amsdu = priv->max_amsdu;
 			}
@@ -3134,11 +3146,12 @@ int wlan_ralist_update(mlan_private *priv, t_u8 *old_ra, t_u8 *new_ra)
  *  @brief  Update TX PHY rate for STAs in sta_list
  *
  *  @param pmpriv     Pointer to the mlan_private driver data struct
+ *  @param link_idx   Link index
  *  @param sta_list   NULL terminated list of STAs
  *
  *  @return MLAN_STATUS_SUCCESS
  */
-static mlan_status wlan_misc_get_sta_rate(pmlan_private pmpriv,
+static mlan_status wlan_misc_get_sta_rate(pmlan_private pmpriv, t_u8 link_idx,
 					  t_u8 *sta_list[])
 {
 	HostCmd_CMD_802_11_STA_TX_RATE txRateReq = {0};
@@ -3153,7 +3166,8 @@ static mlan_status wlan_misc_get_sta_rate(pmlan_private pmpriv,
 
 	if (i > 0) {
 		txRateReq.num_entries = i;
-		ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_PEER_TX_RATE_QUERY,
+		ret = wlan_prepare_cmd(pmpriv, link_idx,
+				       HostCmd_CMD_PEER_TX_RATE_QUERY,
 				       HostCmd_ACT_GEN_GET, 0, MNULL,
 				       &txRateReq);
 	}
@@ -3164,15 +3178,15 @@ static mlan_status wlan_misc_get_sta_rate(pmlan_private pmpriv,
 /**
  *  @brief Trigger STAs TX rate update
  *
- *  @param pmadapter  Pointer to the pmlan_adapter driver data struct
  *  @param priv       Pointer to the mlan_private driver data struct
+ *  @param link_idx   Link index
  *
- *  @return N/A
+ *  @return           N/A
  */
-static void wlan_wmm_update_sta_txrate_info(pmlan_adapter pmadapter,
-					    pmlan_private priv)
+static void wlan_wmm_update_sta_txrate_info(pmlan_private priv, t_u8 link_idx)
 {
 	t_u8 *sta_list[MAX_STA_IN_TX_RATE_REQ + 1] = {0};
+	pmlan_adapter pmadapter = priv->adapter;
 	t_void *pmoal = pmadapter->pmoal_handle;
 	mlan_callbacks *cbs = &pmadapter->callbacks;
 	int idx = 0;
@@ -3183,16 +3197,18 @@ static void wlan_wmm_update_sta_txrate_info(pmlan_adapter pmadapter,
 
 	cbs->moal_get_host_time_ns(&time_now);
 
-	if (util_is_time_before(time_now, priv->wmm.next_rate_update))
+	if (util_is_time_before(time_now,
+				priv->links[link_idx].wmm.next_rate_update))
 		return;
 
-	if (priv->wmm.is_rate_update_pending)
+	if (priv->links[link_idx].wmm.is_rate_update_pending)
 		return;
 
-	priv->wmm.next_rate_update = time_now + update_interval;
+	priv->links[link_idx].wmm.next_rate_update = time_now + update_interval;
 
 	while (idx < idx_limit) {
-		list_entry = util_peek_list_nl(pmoal, &priv->wmm.pending_stas);
+		list_entry = util_peek_list_nl(
+			pmoal, &priv->links[link_idx].wmm.pending_stas);
 		if (list_entry == MNULL) {
 			break;
 		} else {
@@ -3210,8 +3226,8 @@ static void wlan_wmm_update_sta_txrate_info(pmlan_adapter pmadapter,
 	}
 
 	if (idx > 0) {
-		priv->wmm.is_rate_update_pending = MTRUE;
-		wlan_misc_get_sta_rate(priv, sta_list);
+		priv->links[link_idx].wmm.is_rate_update_pending = MTRUE;
+		wlan_misc_get_sta_rate(priv, link_idx, sta_list);
 	}
 }
 
@@ -3331,17 +3347,28 @@ t_void wlan_wmm_add_buf_txqueue(pmlan_adapter pmadapter, pmlan_buffer pmbuf)
 #ifdef UAP_SUPPORT
 	psta_node sta_ptr = MNULL;
 #endif
+	t_u8 sta_link_idx = DEFAULT_LINK_IDX;
+	t_bool is_media_connected = MFALSE;
 
 	ENTER();
 
 	pmbuf->buf_type = MLAN_BUF_TYPE_DATA;
-	if (!priv->media_connected) {
-		PRINTM_NETINTF(MWARN, priv);
-		PRINTM(MWARN, "Drop packet %p in disconnect state\n", pmbuf);
+
+	/*
+	 * For MLO: Drop packet,
+	 * 1. if buffer has link flag and link media is not connected OR
+	 * 2. if no link has media connected.
+	 */
+	if (((pmbuf->flags & MLAN_BUF_FLAG_LINK_IDX) &&
+	     !priv->links[pmbuf->link_idx].media_connected) ||
+	    !wlan_is_link_media_connected(priv)) {
+		PRINTM(MDATA, "link[%d] Drop packet %p in disconnect state\n",
+		       pmbuf->link_idx, pmbuf);
 		wlan_write_data_complete(pmadapter, pmbuf, MLAN_STATUS_FAILURE);
 		LEAVE();
 		return;
 	}
+
 	tid = pmbuf->priority;
 	pmadapter->callbacks.moal_spin_lock(pmadapter->pmoal_handle,
 					    priv->wmm.ra_list_spinlock);
@@ -3399,10 +3426,11 @@ t_void wlan_wmm_add_buf_txqueue(pmlan_adapter pmadapter, pmlan_buffer pmbuf)
 	}
 
 	if (!ra_list) {
-		PRINTM_NETINTF(MWARN, priv);
-		PRINTM(MWARN,
+		is_media_connected = wlan_is_link_media_connected(priv);
+		PRINTM_NETINTF(MERROR, priv);
+		PRINTM(MERROR,
 		       "Drop packet %p, ra_list=%p, media_connected=%d\n",
-		       pmbuf, ra_list, priv->media_connected);
+		       pmbuf, ra_list, is_media_connected);
 		pmadapter->callbacks.moal_spin_unlock(
 			pmadapter->pmoal_handle, priv->wmm.ra_list_spinlock);
 		wlan_write_data_complete(pmadapter, pmbuf, MLAN_STATUS_FAILURE);
@@ -3451,15 +3479,17 @@ t_void wlan_wmm_add_buf_txqueue(pmlan_adapter pmadapter, pmlan_buffer pmbuf)
 	}
 
 	if (sta_table) {
+		sta_link_idx =
+			wlan_get_link_idx_by_mac_addr(priv, sta_table->ra);
 		if (!ra_list->tx_pause &&
 		    !util_is_node_in_list(&sta_table->pending_stas_entry)) {
 			util_enqueue_list_tail_nl(
 				pmadapter->pmoal_handle,
-				&priv->wmm.pending_stas,
+				&priv->links[sta_link_idx].wmm.pending_stas,
 				&sta_table->pending_stas_entry);
 		}
 
-		wlan_wmm_update_sta_txrate_info(pmadapter, priv);
+		wlan_wmm_update_sta_txrate_info(priv, sta_link_idx);
 
 		/* enqueue node-tid to pending AC */
 		if (!ra_list->tx_pause &&
@@ -3498,13 +3528,14 @@ t_void wlan_wmm_add_buf_txqueue(pmlan_adapter pmadapter, pmlan_buffer pmbuf)
  *   to process any changes in the queue prioritize or state.
  *
  *  @param priv      Pointer to the mlan_private driver data struct
+ *  @param link_idx  Link index
  *  @param ptlv      Pointer to the tlv block returned in the response.
  *  @param resp_len  Length of TLV block
  *
  *  @return MLAN_STATUS_SUCCESS
  */
-mlan_status wlan_ret_wmm_get_status(pmlan_private priv, t_u8 *ptlv,
-				    int resp_len)
+mlan_status wlan_ret_wmm_get_status(pmlan_private priv, t_u8 link_idx,
+				    t_u8 *ptlv, int resp_len)
 {
 	t_u8 *pcurrent = ptlv;
 	t_u32 tlv_len;
@@ -3590,12 +3621,13 @@ mlan_status wlan_ret_wmm_get_status(pmlan_private priv, t_u8 *ptlv,
 			       "CMD_RESP: WMM_GET_STATUS: WMM Parameter Set: %d\n",
 			       pwmm_param_ie->qos_info.para_set_count);
 
-			memcpy_ext(priv->adapter,
-				   (t_u8 *)&priv->curr_bss_params.bss_descriptor
-					   .wmm_ie,
-				   pwmm_param_ie,
-				   (pwmm_param_ie->vend_hdr.len + 2),
-				   sizeof(IEEEtypes_WmmParameter_t));
+			memcpy_ext(
+				priv->adapter,
+				(t_u8 *)&priv->links[link_idx]
+					.curr_bss_params.bss_descriptor.wmm_ie,
+				pwmm_param_ie,
+				(pwmm_param_ie->vend_hdr.len + 2),
+				sizeof(IEEEtypes_WmmParameter_t));
 			send_wmm_event = MTRUE;
 			break;
 
@@ -3618,7 +3650,7 @@ mlan_status wlan_ret_wmm_get_status(pmlan_private priv, t_u8 *ptlv,
 					padd_ts_rsp = &ptlv_action->actionFrame
 							       .wmmAc.addTsRsp;
 					wlan_send_wmmac_host_event(
-						priv, "ADDTS_RSP",
+						priv, link_idx, "ADDTS_RSP",
 						ptlv_action->srcAddr,
 						padd_ts_rsp->tspecIE.TspecBody
 							.TSInfo.TID,
@@ -3631,7 +3663,7 @@ mlan_status wlan_ret_wmm_get_status(pmlan_private priv, t_u8 *ptlv,
 					pdel_ts = &ptlv_action->actionFrame
 							   .wmmAc.delTs;
 					wlan_send_wmmac_host_event(
-						priv, "DELTS_RX",
+						priv, link_idx, "DELTS_RX",
 						ptlv_action->srcAddr,
 						pdel_ts->tspecIE.TspecBody
 							.TSInfo.TID,
@@ -3661,8 +3693,8 @@ mlan_status wlan_ret_wmm_get_status(pmlan_private priv, t_u8 *ptlv,
 		wlan_wmm_contention_init(priv, pwmm_param_ie->ac_params);
 
 	if (send_wmm_event) {
-		wlan_recv_event(priv, MLAN_EVENT_ID_FW_WMM_CONFIG_CHANGE,
-				MNULL);
+		wlan_recv_event(priv, link_idx,
+				MLAN_EVENT_ID_FW_WMM_CONFIG_CHANGE, MNULL);
 	}
 
 	LEAVE();
@@ -4131,7 +4163,8 @@ t_void wlan_restore_tdls_packets(pmlan_private priv, t_u8 *mac,
 			PRINTM_NETINTF(MWARN, priv);
 			PRINTM(MWARN,
 			       "Drop packet %p, ra_list=%p media_connected=%d\n",
-			       pmbuf, ra_list, priv->media_connected);
+			       pmbuf, ra_list,
+			       priv->links[pmbuf->link_idx].media_connected);
 			wlan_write_data_complete(pmadapter, pmbuf,
 						 MLAN_STATUS_FAILURE);
 			continue;
@@ -4354,12 +4387,13 @@ mlan_status wlan_cmd_wmm_delts_req(pmlan_private pmpriv,
  *  @brief This function handles the command response of DELTS
  *
  *  @param pmpriv       A pointer to mlan_private structure
+ *  @param link_idx     Link index
  *  @param resp         A pointer to HostCmd_DS_COMMAND
  *  @param pioctl_buf   A pointer to mlan_ioctl_req structure
  *
  *  @return             MLAN_STATUS_SUCCESS
  */
-mlan_status wlan_ret_wmm_delts_req(pmlan_private pmpriv,
+mlan_status wlan_ret_wmm_delts_req(pmlan_private pmpriv, t_u8 link_idx,
 				   const HostCmd_DS_COMMAND *resp,
 				   mlan_ioctl_req *pioctl_buf)
 {
@@ -4381,7 +4415,7 @@ mlan_status wlan_ret_wmm_delts_req(pmlan_private pmpriv,
 			ptspec_ie = (const IEEEtypes_WMM_TSPEC_t *)
 					    presp_delts->tspec_data;
 			wlan_send_wmmac_host_event(
-				pmpriv, "DELTS_TX", MNULL,
+				pmpriv, link_idx, "DELTS_TX", MNULL,
 				ptspec_ie->TspecBody.TSInfo.TID,
 				ptspec_ie->TspecBody.TSInfo.UserPri,
 				presp_delts->ieee_reason_code);
@@ -4617,7 +4651,8 @@ static mlan_status wlan_wmm_ioctl_addts_req(pmlan_adapter pmadapter,
 	cfg = (mlan_ds_wmm_cfg *)pioctl_req->pbuf;
 
 	/* Send request to firmware */
-	ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_WMM_ADDTS_REQ, 0, 0,
+	ret = wlan_prepare_cmd(pmpriv, pioctl_req->link_idx,
+			       HostCmd_CMD_WMM_ADDTS_REQ, 0, 0,
 			       (t_void *)pioctl_req,
 			       (t_void *)&cfg->param.addts);
 
@@ -4647,7 +4682,8 @@ static mlan_status wlan_wmm_ioctl_delts_req(pmlan_adapter pmadapter,
 	cfg = (mlan_ds_wmm_cfg *)pioctl_req->pbuf;
 
 	/* Send request to firmware */
-	ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_WMM_DELTS_REQ, 0, 0,
+	ret = wlan_prepare_cmd(pmpriv, pioctl_req->link_idx,
+			       HostCmd_CMD_WMM_DELTS_REQ, 0, 0,
 			       (t_void *)pioctl_req,
 			       (t_void *)&cfg->param.delts);
 
@@ -4678,7 +4714,8 @@ static mlan_status wlan_wmm_ioctl_host_addts_req(pmlan_adapter pmadapter,
 	cfg = (mlan_ds_wmm_cfg *)pioctl_req->pbuf;
 
 	/* Send request to firmware */
-	ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_WMM_HOST_ADDTS_REQ, 0, 0,
+	ret = wlan_prepare_cmd(pmpriv, pioctl_req->link_idx,
+			       HostCmd_CMD_WMM_HOST_ADDTS_REQ, 0, 0,
 			       (t_void *)pioctl_req,
 			       (t_void *)&cfg->param.host_addts);
 
@@ -4708,7 +4745,8 @@ static mlan_status wlan_wmm_ioctl_host_delts_req(pmlan_adapter pmadapter,
 	cfg = (mlan_ds_wmm_cfg *)pioctl_req->pbuf;
 
 	/* Send request to firmware */
-	ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_WMM_HOST_DELTS_REQ, 0, 0,
+	ret = wlan_prepare_cmd(pmpriv, pioctl_req->link_idx,
+			       HostCmd_CMD_WMM_HOST_DELTS_REQ, 0, 0,
 			       (t_void *)pioctl_req,
 			       (t_void *)&cfg->param.host_delts);
 
@@ -4738,7 +4776,8 @@ static mlan_status wlan_wmm_ioctl_queue_stats(pmlan_adapter pmadapter,
 	cfg = (mlan_ds_wmm_cfg *)pioctl_req->pbuf;
 
 	/* Send request to firmware */
-	ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_WMM_QUEUE_STATS, 0, 0,
+	ret = wlan_prepare_cmd(pmpriv, pioctl_req->link_idx,
+			       HostCmd_CMD_WMM_QUEUE_STATS, 0, 0,
 			       (t_void *)pioctl_req,
 			       (t_void *)&cfg->param.q_stats);
 
@@ -4810,7 +4849,8 @@ static mlan_status wlan_wmm_ioctl_ts_status(pmlan_adapter pmadapter,
 	cfg = (mlan_ds_wmm_cfg *)pioctl_req->pbuf;
 
 	/* Send request to firmware */
-	ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_WMM_TS_STATUS, 0, 0,
+	ret = wlan_prepare_cmd(pmpriv, pioctl_req->link_idx,
+			       HostCmd_CMD_WMM_TS_STATUS, 0, 0,
 			       (t_void *)pioctl_req,
 			       (t_void *)&cfg->param.ts_status);
 
@@ -4979,7 +5019,8 @@ static mlan_status wlan_wmm_ioctl_queue_config(pmlan_adapter pmadapter,
 	cfg = (mlan_ds_wmm_cfg *)pioctl_req->pbuf;
 
 	/* Send request to firmware */
-	ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_WMM_QUEUE_CONFIG, 0, 0,
+	ret = wlan_prepare_cmd(pmpriv, pioctl_req->link_idx,
+			       HostCmd_CMD_WMM_QUEUE_CONFIG, 0, 0,
 			       (t_void *)pioctl_req,
 			       (t_void *)&cfg->param.q_cfg);
 
@@ -5473,15 +5514,17 @@ static void wlan_wmm_adjust_sta_tx_budget(pmlan_private priv,
  *  @param mac     STA`s MAC
  *  @param rate    STA`s TX rate
  *
- *  @return N/A
+ *  @return        N/A
  */
 void wlan_wmm_update_sta_tx_rate(pmlan_private priv, t_u8 *mac,
 				 HostCmd_TX_RATE_QUERY *rate)
 {
 	struct wmm_sta_table *sta = wlan_wmm_get_sta(priv, mac);
+	t_u8 sta_link_idx = DEFAULT_LINK_IDX;
 
 	if (sta) {
-		priv->wmm.is_rate_update_pending = MFALSE;
+		sta_link_idx = wlan_get_link_idx_by_mac_addr(priv, sta->ra);
+		priv->links[sta_link_idx].wmm.is_rate_update_pending = MFALSE;
 		wlan_wmm_adjust_sta_tx_budget(priv, sta, rate);
 	}
 }

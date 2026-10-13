@@ -526,16 +526,6 @@ static INLINE t_void util_scalar_decrement(
 		moal_spin_unlock(pmoal_handle, pscalar->plock);
 }
 
-#ifdef CONFIG_KASAN
-#ifndef INT_MAX
-#define INT_MAX ((int)(~0U >> 1))
-#endif
-#else
-#ifndef INT_MAX
-#define INT_MAX 2147483647
-#endif
-#endif
-
 /**
  *  @brief This function adds an offset to the value in scalar,
  *         and returns the new value

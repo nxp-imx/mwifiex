@@ -53,15 +53,17 @@
  *  @brief This function handles link lost, deauth and
  *          disassoc events.
  *
- *  @param pmpriv   A pointer to mlan_private structure
- *  @return         N/A
+ *  @param pmpriv    A pointer to mlan_private structure
+ *  @param link_idx  Link index
+ *
+ *  @return          N/A
  */
-static t_void wlan_handle_disconnect_event(pmlan_private pmpriv)
+static t_void wlan_handle_disconnect_event(pmlan_private pmpriv, t_u8 link_idx)
 {
 	ENTER();
 
-	if (pmpriv->media_connected == MTRUE)
-		wlan_reset_connect_state(pmpriv, MTRUE);
+	if (pmpriv->links[link_idx].media_connected == MTRUE)
+		wlan_reset_connect_state(pmpriv, link_idx, MTRUE);
 
 	LEAVE();
 }
@@ -70,11 +72,13 @@ static t_void wlan_handle_disconnect_event(pmlan_private pmpriv)
  *  @brief This function will parse the TDLS event for further wlan action
  *
  *  @param priv     A pointer to mlan_private
+ *  @param link_idx     Link index
  *  @param pevent   A pointer to event buf
  *
  *  @return         N/A
  */
-static void wlan_parse_tdls_event(pmlan_private priv, pmlan_buffer pevent)
+static void wlan_parse_tdls_event(pmlan_private priv, t_u8 link_idx,
+				  pmlan_buffer pevent)
 {
 	Event_tdls_generic *tdls_event =
 		(Event_tdls_generic *)(pevent->pbuf + pevent->data_offset +
@@ -185,10 +189,10 @@ static void wlan_parse_tdls_event(pmlan_private priv, pmlan_buffer pevent)
 					   MLAN_MAC_ADDR_LENGTH,
 					   MLAN_MAC_ADDR_LENGTH);
 				/* Send command to firmware to delete tdls
-				 * link
-				 */
+				 * link*/
 				ret = wlan_prepare_cmd(
-					priv, HostCmd_CMD_TDLS_OPERATION,
+					priv, link_idx,
+					HostCmd_CMD_TDLS_OPERATION,
 					HostCmd_ACT_GEN_SET, 0, (t_void *)MNULL,
 					&tdls_oper);
 				if (ret)
@@ -207,12 +211,13 @@ static void wlan_parse_tdls_event(pmlan_private priv, pmlan_buffer pevent)
 				tdls_evt->reason_code = wlan_le16_to_cpu(
 					tdls_event->u.reason_code);
 				wlan_recv_event(
-					priv,
+					priv, link_idx,
 					MLAN_EVENT_ID_DRV_TDLS_TEARDOWN_REQ,
 					ptdls_event);
 				/* Signal MOAL to trigger mlan_main_process */
 				wlan_recv_event(
-					priv, MLAN_EVENT_ID_DRV_DEFER_HANDLING,
+					priv, link_idx,
+					MLAN_EVENT_ID_DRV_DEFER_HANDLING,
 					MNULL);
 				LEAVE();
 				return;
@@ -296,11 +301,12 @@ static void wlan_parse_tdls_event(pmlan_private priv, pmlan_buffer pevent)
 /**
  *  @brief This function send the tdls teardown request event.
  *
- *  @param priv    A pointer to mlan_private
+ *  @param priv      A pointer to mlan_private
+ *  @param link_idx  Link index
  *
- *  @return        N/A
+ *  @return          N/A
  */
-static void wlan_send_tdls_tear_down_request(pmlan_private priv)
+static void wlan_send_tdls_tear_down_request(pmlan_private priv, t_u8 link_idx)
 {
 	t_u8 event_buf[100];
 	mlan_event *ptdls_event = (mlan_event *)event_buf;
@@ -330,7 +336,7 @@ static void wlan_send_tdls_tear_down_request(pmlan_private priv)
 				   MLAN_MAC_ADDR_LENGTH);
 			tdls_evt->reason_code =
 				MLAN_REASON_TDLS_TEARDOWN_UNSPECIFIED;
-			wlan_recv_event(priv,
+			wlan_recv_event(priv, link_idx,
 					MLAN_EVENT_ID_DRV_TDLS_TEARDOWN_REQ,
 					ptdls_event);
 		}
@@ -345,12 +351,14 @@ static void wlan_send_tdls_tear_down_request(pmlan_private priv)
  * action based on the Event subtypes
  *
  *  @param pmpriv     A pointer to mlan_private
+ *  @param link_idx   Link index
  *  @param evt_buf    A pointer to mlan_event
- *  @param pmbuf    A pointer to mlan buffer
+ *  @param pmbuf      A pointer to mlan buffer
  *
- *  @return         N/A
+ *  @return           N/A
  */
-static void wlan_process_nan_event(pmlan_private pmpriv, pmlan_buffer pmbuf)
+static void wlan_process_nan_event(pmlan_private pmpriv, t_u8 link_idx,
+				   pmlan_buffer pmbuf)
 {
 	t_u8 *evt_buf = MNULL;
 	mlan_event *pevent;
@@ -382,7 +390,7 @@ static void wlan_process_nan_event(pmlan_private pmpriv, pmlan_buffer pmbuf)
 		memcpy_ext(pmadapter, (t_u8 *)pevent->event_buf,
 			   pmbuf->pbuf + pmbuf->data_offset, pevent->event_len,
 			   pevent->event_len);
-		wlan_recv_event(pmpriv, pevent->event_id, pevent);
+		wlan_recv_event(pmpriv, link_idx, pevent->event_id, pevent);
 		pcb->moal_mfree(pmadapter->pmoal_handle, evt_buf);
 	} else {
 		t_u8 test_mac[MLAN_MAC_ADDR_LENGTH] = {0x00, 0x11, 0x22,
@@ -391,15 +399,18 @@ static void wlan_process_nan_event(pmlan_private pmpriv, pmlan_buffer pmbuf)
 		pevent->event_len = MLAN_MAC_ADDR_LENGTH;
 		memcpy_ext(pmpriv->adapter, (t_u8 *)pevent->event_buf, test_mac,
 			   MLAN_MAC_ADDR_LENGTH, pevent->event_len);
+		/* TODO(MLO): Suppose test_mac as link address and MLD addr  */
 		wlan_ralist_add(pmpriv, test_mac);
 		memcpy_ext(pmpriv->adapter,
-			   pmpriv->curr_bss_params.bss_descriptor.mac_address,
+			   pmpriv->links[link_idx]
+				   .curr_bss_params.bss_descriptor.mac_address,
 			   test_mac, MLAN_MAC_ADDR_LENGTH,
 			   MLAN_MAC_ADDR_LENGTH);
-		wlan_recv_event(pmpriv, MLAN_EVENT_ID_DRV_CONNECTED, pevent);
+		wlan_recv_event(pmpriv, link_idx, MLAN_EVENT_ID_DRV_CONNECTED,
+				pevent);
 		if (pmpriv->port_ctrl_mode == MTRUE)
-			pmpriv->port_open = MTRUE;
-		pmpriv->media_connected = MTRUE;
+			pmpriv->links[link_idx].port_open = MTRUE;
+		pmpriv->links[link_idx].media_connected = MTRUE;
 		PRINTM_NETINTF(MEVENT, pmpriv);
 		PRINTM(MEVENT, "nan interface - opened\n");
 		pcb->moal_mfree(pmadapter->pmoal_handle, evt_buf);
@@ -419,12 +430,14 @@ static void wlan_process_nan_event(pmlan_private pmpriv, pmlan_buffer pmbuf)
  *          resets link state etc.
  *
  *  @param priv             A pointer to mlan_private structure
+ *  @param link_idx         Link index
  *  @param drv_disconnect   Flag indicating the driver should disconnect
  *                          and flush pending packets.
  *
  *  @return                 N/A
  */
-t_void wlan_reset_connect_state(pmlan_private priv, t_u8 drv_disconnect)
+t_void wlan_reset_connect_state(pmlan_private priv, t_u8 link_idx,
+				t_u8 drv_disconnect)
 {
 	mlan_adapter *pmadapter = priv->adapter;
 	mlan_status ret = MLAN_STATUS_SUCCESS;
@@ -441,24 +454,25 @@ t_void wlan_reset_connect_state(pmlan_private priv, t_u8 drv_disconnect)
 	 * then make sure that all uAPs are stopped.
 	 */
 	if (pmadapter->dfs_repeater)
-		wlan_dfs_rep_disconnect(pmadapter);
+		wlan_dfs_rep_disconnect(pmadapter, link_idx);
 #endif
 
 	if (drv_disconnect) {
-		priv->media_connected = MFALSE;
+		priv->links[link_idx].media_connected = MFALSE;
 		pmadapter->state_rdh.tx_block = MFALSE;
 #ifdef UAP_SUPPORT
 		if (pmadapter->dfs_mode)
-			wlan_11h_update_dfs_master_state_on_disconect(priv);
+			wlan_11h_update_dfs_master_state_on_disconect(priv,
+								      link_idx);
 		else
 #endif
-			wlan_11h_check_update_radar_det_state(priv);
+			wlan_11h_check_update_radar_det_state(priv, link_idx);
 	}
 
 	if (priv->port_ctrl_mode == MTRUE) {
 		/* Close the port on Disconnect */
 		PRINTM(MINFO, "DISC: port_status = CLOSED\n");
-		priv->port_open = MFALSE;
+		priv->links[link_idx].port_open = MFALSE;
 	}
 	memset(pmadapter, &priv->gtk_rekey, 0,
 	       sizeof(mlan_ds_misc_gtk_rekey_data));
@@ -505,12 +519,11 @@ t_void wlan_reset_connect_state(pmlan_private priv, t_u8 drv_disconnect)
 	if (drv_disconnect) {
 		/* Free Tx and Rx packets, report disconnect to upper layer */
 		wlan_clean_txrx(priv);
-
 		/* Need to erase the current SSID and BSSID info */
-		memset(pmadapter, &priv->curr_bss_params, 0x00,
-		       sizeof(priv->curr_bss_params));
+		memset(pmadapter, &priv->links[link_idx].curr_bss_params, 0x00,
+		       sizeof(priv->links[link_idx].curr_bss_params));
 	}
-	wlan_send_tdls_tear_down_request(priv);
+	wlan_send_tdls_tear_down_request(priv, link_idx);
 	wlan_delete_station_list(priv);
 	pmadapter->tdls_status = TDLS_NOT_SETUP;
 	priv->wmm_qosinfo = priv->saved_wmm_qosinfo;
@@ -525,7 +538,8 @@ t_void wlan_reset_connect_state(pmlan_private priv, t_u8 drv_disconnect)
 		enable = DISABLE_11D;
 
 		/* Send cmd to FW to enable/disable 11D function */
-		ret = wlan_prepare_cmd(priv, HostCmd_CMD_802_11_SNMP_MIB,
+		ret = wlan_prepare_cmd(priv, DEFAULT_LINK_IDX,
+				       HostCmd_CMD_802_11_SNMP_MIB,
 				       HostCmd_ACT_GEN_SET, Dot11D_i, MNULL,
 				       &enable);
 		if (ret)
@@ -543,9 +557,11 @@ t_void wlan_reset_connect_state(pmlan_private priv, t_u8 drv_disconnect)
 	memcpy_ext(priv->adapter, pevent->event_buf,
 		   &priv->disconnect_reason_code, pevent->event_len,
 		   pevent->event_len);
-	wlan_recv_event(priv, MLAN_EVENT_ID_FW_DISCONNECTED, pevent);
+	wlan_recv_event(priv, link_idx, MLAN_EVENT_ID_FW_DISCONNECTED, pevent);
 	priv->disconnect_reason_code = 0;
 	priv->delay_link_lost = MFALSE;
+	/* reset link_info */
+	wlan_reset_link_info(priv, link_idx);
 	LEAVE();
 }
 
@@ -553,10 +569,11 @@ t_void wlan_reset_connect_state(pmlan_private priv, t_u8 drv_disconnect)
  *  @brief This function sends the OBSS scan parameters to the application
  *
  *  @param pmpriv     A pointer to mlan_private structure
+ *  @param link_idx   Link index
  *
  *  @return           N/A
  */
-t_void wlan_2040_coex_event(pmlan_private pmpriv)
+t_void wlan_2040_coex_event(pmlan_private pmpriv, t_u8 link_idx)
 {
 	t_u8 event_buf[100];
 	mlan_event *pevent = (mlan_event *)event_buf;
@@ -564,10 +581,14 @@ t_void wlan_2040_coex_event(pmlan_private pmpriv)
 
 	ENTER();
 
-	if (pmpriv->curr_bss_params.bss_descriptor.poverlap_bss_scan_param &&
-	    pmpriv->curr_bss_params.bss_descriptor.poverlap_bss_scan_param
-			    ->ieee_hdr.element_id == OVERLAPBSSSCANPARAM) {
-		ele_len = pmpriv->curr_bss_params.bss_descriptor
+	if (pmpriv->links[link_idx]
+		    .curr_bss_params.bss_descriptor.poverlap_bss_scan_param &&
+	    pmpriv->links[link_idx]
+			    .curr_bss_params.bss_descriptor
+			    .poverlap_bss_scan_param->ieee_hdr.element_id ==
+		    OVERLAPBSSSCANPARAM) {
+		ele_len = pmpriv->links[link_idx]
+				  .curr_bss_params.bss_descriptor
 				  .poverlap_bss_scan_param->ieee_hdr.len;
 		/* Sanity check: ele_len must not exceed the event_buf
 		 * payload capacity (event_buf[100] minus mlan_event header)
@@ -592,12 +613,13 @@ t_void wlan_2040_coex_event(pmlan_private pmpriv)
 		 * the length check above is somehow bypassed.
 		 */
 		memcpy_ext(pmpriv->adapter, (t_u8 *)pevent->event_buf,
-			   (t_u8 *)&pmpriv->curr_bss_params.bss_descriptor
+			   (t_u8 *)&pmpriv->links[link_idx]
+				   .curr_bss_params.bss_descriptor
 				   .poverlap_bss_scan_param->obss_scan_param,
 			   ele_len,
 			   (t_u32)(sizeof(event_buf) - sizeof(mlan_event)));
-		wlan_recv_event(pmpriv, MLAN_EVENT_ID_DRV_OBSS_SCAN_PARAM,
-				pevent);
+		wlan_recv_event(pmpriv, link_idx,
+				MLAN_EVENT_ID_DRV_OBSS_SCAN_PARAM, pevent);
 	}
 
 	LEAVE();
@@ -606,12 +628,13 @@ t_void wlan_2040_coex_event(pmlan_private pmpriv)
 /**
  *  @brief This function will process tx pause event
  *
- *  @param priv    A pointer to mlan_private
- *  @param pevent  A pointer to event buf
+ *  @param priv      A pointer to mlan_private
+ *  @param link_idx  Link index
+ *  @param pevent    A pointer to event buf
  *
- *  @return        N/A
+ *  @return          N/A
  */
-static void wlan_process_sta_tx_pause_event(pmlan_private priv,
+static void wlan_process_sta_tx_pause_event(pmlan_private priv, t_u8 link_idx,
 					    pmlan_buffer pevent)
 {
 	t_u16 tlv_type, tlv_len;
@@ -625,8 +648,9 @@ static void wlan_process_sta_tx_pause_event(pmlan_private priv,
 	t_u8 *bssid = MNULL;
 
 	ENTER();
-	if (priv->media_connected)
-		bssid = priv->curr_bss_params.bss_descriptor.mac_address;
+	if (priv->links[link_idx].media_connected)
+		bssid = priv->links[link_idx]
+				.curr_bss_params.bss_descriptor.mac_address;
 	while (tlv_buf_left >= (int)sizeof(MrvlIEtypesHeader_t)) {
 		tlv_type = wlan_le16_to_cpu(tlv->type);
 		tlv_len = wlan_le16_to_cpu(tlv->len);
@@ -736,11 +760,12 @@ static void wlan_print_disconnect_reason(t_u16 reason_code)
 /**
  *  @brief This function handles events generated by firmware
  *
- *  @param priv A pointer to mlan_private structure
+ *  @param priv         A pointer to mlan_private structure
+ *  @param link_idx     Link index
  *
- *  @return     MLAN_STATUS_SUCCESS or MLAN_STATUS_FAILURE
+ *  @return             MLAN_STATUS_SUCCESS or MLAN_STATUS_FAILURE
  */
-mlan_status wlan_ops_sta_process_event(t_void *priv)
+mlan_status wlan_ops_sta_process_event(t_void *priv, t_u8 link_idx)
 {
 	pmlan_private pmpriv = (pmlan_private)priv;
 	pmlan_adapter pmadapter = pmpriv->adapter;
@@ -762,6 +787,7 @@ mlan_status wlan_ops_sta_process_event(t_void *priv)
 	Event_Link_Lost *link_lost_evt = MNULL;
 	remain_on_channel_info *roc_info = MNULL;
 	t_u8 tsp_status = 0;
+	t_u8 eapol_m4_tx_done_status = 0;
 
 	ENTER();
 
@@ -821,7 +847,7 @@ mlan_status wlan_ops_sta_process_event(t_void *priv)
 		wlan_print_disconnect_reason(reason_code);
 		pmpriv->disconnect_reason_code = reason_code;
 		pmadapter->dbg.num_event_deauth++;
-		wlan_handle_disconnect_event(pmpriv);
+		wlan_handle_disconnect_event(pmpriv, link_idx);
 
 		break;
 
@@ -839,11 +865,11 @@ mlan_status wlan_ops_sta_process_event(t_void *priv)
 		wlan_print_disconnect_reason(reason_code);
 		pmpriv->disconnect_reason_code = reason_code;
 		pmadapter->dbg.num_event_disassoc++;
-		wlan_handle_disconnect_event(pmpriv);
+		wlan_handle_disconnect_event(pmpriv, link_idx);
 		break;
 
 	case EVENT_LINK_LOST:
-		if (pmpriv->curr_bss_params.host_mlme &&
+		if (pmpriv->links[link_idx].curr_bss_params.host_mlme &&
 		    !pmpriv->assoc_rsp_size) {
 			pmpriv->prior_assoc_rsp_size = 0;
 			pmpriv->prior_assoc_req_size = 0;
@@ -865,7 +891,8 @@ mlan_status wlan_ops_sta_process_event(t_void *priv)
 			pmpriv->disconnect_reason_code =
 				link_lost_evt->reason_code;
 			if (memcmp(pmpriv->adapter, link_lost_evt->bssid,
-				   &pmpriv->curr_bss_params.attemp_bssid,
+				   &pmpriv->links[link_idx]
+					    .curr_bss_params.attemp_bssid,
 				   MLAN_MAC_ADDR_LENGTH)) {
 				pmpriv->prior_assoc_rsp_size = 0;
 				pmpriv->prior_assoc_req_size = 0;
@@ -873,23 +900,29 @@ mlan_status wlan_ops_sta_process_event(t_void *priv)
 				PRINTM(MMSG, "wlan: skip link lost event\n");
 				PRINTM(MMSG, "pattempted_bssid: " MACSTR "\n",
 				       MAC2STR((
-					       t_u8 *)(&pmpriv->curr_bss_params
+					       t_u8 *)(&pmpriv->links[link_idx]
+								.curr_bss_params
 								.attemp_bssid)));
 				break;
 			}
 		} else {
 			if (memcmp(pmpriv->adapter,
-				   pmpriv->curr_bss_params.bss_descriptor
+				   pmpriv->links[link_idx]
+					   .curr_bss_params.bss_descriptor
 					   .mac_address,
-				   &pmpriv->curr_bss_params.attemp_bssid,
+				   &pmpriv->links[link_idx]
+					    .curr_bss_params.attemp_bssid,
 				   MLAN_MAC_ADDR_LENGTH)) {
 				PRINTM(MMSG, "wlan: skip link lost event\n");
 				PRINTM(MMSG,
 				       "pattempted_bssid: " MACSTR
 				       " curr_bssid:" MACSTR "\n",
-				       MAC2STR((t_u8 *)(&pmpriv->curr_bss_params
-								 .attemp_bssid)),
-				       MAC2STR(pmpriv->curr_bss_params
+				       MAC2STR((
+					       t_u8 *)(&pmpriv->links[link_idx]
+								.curr_bss_params
+								.attemp_bssid)),
+				       MAC2STR(pmpriv->links[link_idx]
+						       .curr_bss_params
 						       .bss_descriptor
 						       .mac_address));
 				break;
@@ -902,7 +935,7 @@ mlan_status wlan_ops_sta_process_event(t_void *priv)
 			pmpriv->disconnect_reason_code = reason_code;
 		}
 		pmadapter->dbg.num_event_link_lost++;
-		wlan_handle_disconnect_event(pmpriv);
+		wlan_handle_disconnect_event(pmpriv, link_idx);
 		break;
 
 	case EVENT_PS_SLEEP:
@@ -917,7 +950,7 @@ mlan_status wlan_ops_sta_process_event(t_void *priv)
 			break;
 		pmadapter->ps_state = PS_STATE_PRE_SLEEP;
 
-		wlan_check_ps_cond(pmadapter);
+		wlan_check_ps_cond(pmadapter, link_idx);
 		break;
 
 	case EVENT_PS_AWAKE:
@@ -926,8 +959,10 @@ mlan_status wlan_ops_sta_process_event(t_void *priv)
 			PRINTM(MEVENT, "||");
 		else
 			PRINTM(MEVENT, "|");
-		if (!pmadapter->pps_uapsd_mode && pmpriv->media_connected &&
-		    (pmpriv->port_open || !pmpriv->port_ctrl_mode) &&
+		if (!pmadapter->pps_uapsd_mode &&
+		    pmpriv->links[link_idx].media_connected &&
+		    (pmpriv->links[link_idx].port_open ||
+		     !pmpriv->port_ctrl_mode) &&
 		    pmadapter->sleep_period.period) {
 			pmadapter->pps_uapsd_mode = MTRUE;
 			PRINTM(MEVENT, "PPS/UAPSD mode activated\n");
@@ -963,29 +998,37 @@ mlan_status wlan_ops_sta_process_event(t_void *priv)
 
 	case EVENT_HS_ACT_REQ:
 		PRINTM(MEVENT, "EVENT: HS_ACT_REQ\n");
-		ret = wlan_prepare_cmd(priv, HostCmd_CMD_802_11_HS_CFG_ENH, 0,
-				       0, MNULL, MNULL);
+		ret = wlan_prepare_cmd(priv, link_idx,
+				       HostCmd_CMD_802_11_HS_CFG_ENH, 0, 0,
+				       MNULL, MNULL);
 		break;
 	case EVENT_MIC_ERR_UNICAST:
 		PRINTM(MEVENT, "EVENT: UNICAST MIC ERROR\n");
-		wlan_recv_event(pmpriv, MLAN_EVENT_ID_FW_MIC_ERR_UNI, MNULL);
+		wlan_recv_event(pmpriv, link_idx, MLAN_EVENT_ID_FW_MIC_ERR_UNI,
+				MNULL);
 		break;
 
 	case EVENT_MIC_ERR_MULTICAST:
 		PRINTM(MEVENT, "EVENT: MULTICAST MIC ERROR\n");
-		wlan_recv_event(pmpriv, MLAN_EVENT_ID_FW_MIC_ERR_MUL, MNULL);
+		wlan_recv_event(pmpriv, link_idx, MLAN_EVENT_ID_FW_MIC_ERR_MUL,
+				MNULL);
 		break;
 	case EVENT_MIB_CHANGED:
 	case EVENT_INIT_DONE:
 		break;
 
 	case EVENT_ASSOC_REQ_IE:
-		pmpriv->assoc_req_size = pmbuf->data_len - sizeof(eventcause);
+		if (pmbuf->data_len < sizeof(eventcause)) {
+			PRINTM(MERROR, "ASSOC_REQ_IE event too short\n");
+			break;
+		}
+		pmpriv->assoc_req_size =
+			MIN(pmbuf->data_len - sizeof(eventcause),
+			    ASSOC_RSP_BUF_SIZE);
 		evt_buf =
 			(pmbuf->pbuf + pmbuf->data_offset + sizeof(eventcause));
 		memcpy_ext(pmpriv->adapter, pmpriv->assoc_req_buf, evt_buf,
-			   pmbuf->data_len - sizeof(eventcause),
-			   ASSOC_RSP_BUF_SIZE);
+			   pmpriv->assoc_req_size, ASSOC_RSP_BUF_SIZE);
 		break;
 
 	case EVENT_FW_DEBUG_INFO:
@@ -998,7 +1041,7 @@ mlan_status wlan_ops_sta_process_event(t_void *priv)
 			   pevent->event_len, pevent->event_len);
 		PRINTM(MEVENT, "EVENT: FW Debug Info %s\n",
 		       (t_u8 *)pevent->event_buf);
-		wlan_recv_event(pmpriv, pevent->event_id, pevent);
+		wlan_recv_event(pmpriv, link_idx, pevent->event_id, pevent);
 		break;
 
 	case EVENT_CHAN_SWITCH_TO_6G_BLOCK:
@@ -1011,12 +1054,13 @@ mlan_status wlan_ops_sta_process_event(t_void *priv)
 	case EVENT_BG_SCAN_REPORT:
 		PRINTM(MEVENT, "EVENT: BGS_REPORT\n");
 		pmadapter->bgscan_reported = MTRUE;
-		wlan_recv_event(pmpriv, MLAN_EVENT_ID_FW_BG_SCAN, MNULL);
+		wlan_recv_event(pmpriv, link_idx, MLAN_EVENT_ID_FW_BG_SCAN,
+				MNULL);
 		break;
 	case EVENT_BG_SCAN_STOPPED:
 		PRINTM(MEVENT, "EVENT: BGS_STOPPED\n");
-		wlan_recv_event(pmpriv, MLAN_EVENT_ID_FW_BG_SCAN_STOPPED,
-				MNULL);
+		wlan_recv_event(pmpriv, link_idx,
+				MLAN_EVENT_ID_FW_BG_SCAN_STOPPED, MNULL);
 		break;
 
 	case EVENT_PORT_RELEASE:
@@ -1025,23 +1069,24 @@ mlan_status wlan_ops_sta_process_event(t_void *priv)
 		/* Open the port for e-supp mode */
 		if (pmpriv->port_ctrl_mode == MTRUE) {
 			PRINTM(MINFO, "PORT_REL: port_status = OPEN\n");
-			pmpriv->port_open = MTRUE;
+			pmpriv->links[link_idx].port_open = MTRUE;
 		}
 		pmadapter->scan_block = MFALSE;
-		wlan_recv_event(pmpriv, MLAN_EVENT_ID_FW_PORT_RELEASE, MNULL);
+		wlan_recv_event(pmpriv, link_idx, MLAN_EVENT_ID_FW_PORT_RELEASE,
+				MNULL);
 		/* Send OBSS scan param to the application */
-		wlan_2040_coex_event(pmpriv);
+		wlan_2040_coex_event(pmpriv, link_idx);
 		break;
 
 	case EVENT_STOP_TX:
 		PRINTM(MEVENT, "EVENT: Stop Tx (%#x)\n", eventcause);
-		wlan_11h_tx_disable(pmpriv); /* this fn will send event up to
-						MOAL */
+		wlan_11h_tx_disable(pmpriv, link_idx); /* this fn will send
+						event up to MOAL */
 		break;
 	case EVENT_START_TX:
 		PRINTM(MEVENT, "EVENT: Start Tx (%#x)\n", eventcause);
-		wlan_11h_tx_enable(pmpriv); /* this fn will send event up to
-					       MOAL */
+		wlan_11h_tx_enable(pmpriv, link_idx); /* this fn will send event
+					       up to MOAL */
 		break;
 	case EVENT_CHANNEL_SWITCH:
 		PRINTM(MEVENT, "EVENT: Channel Switch (%#x)\n", eventcause);
@@ -1068,23 +1113,28 @@ mlan_status wlan_ops_sta_process_event(t_void *priv)
 			else
 				cfp = wlan_find_cfp_by_band_and_channel(
 					pmadapter, BAND_A, channel);
-			pmpriv->curr_bss_params.bss_descriptor.channel =
+			pmpriv->links[link_idx]
+				.curr_bss_params.bss_descriptor.channel =
 				channel;
 			if (cfp)
-				pmpriv->curr_bss_params.bss_descriptor.freq =
+				pmpriv->links[link_idx]
+					.curr_bss_params.bss_descriptor.freq =
 					cfp->freq;
 			else
-				pmpriv->curr_bss_params.bss_descriptor.freq = 0;
+				pmpriv->links[link_idx]
+					.curr_bss_params.bss_descriptor.freq =
+					0;
 #ifdef UAP_SUPPORT
 			if (pmpriv->adapter->dfs_mode)
-				wlan_11h_update_dfs_master_state_by_sta(pmpriv);
+				wlan_11h_update_dfs_master_state_by_sta(
+					pmpriv, link_idx);
 #endif
 			if (pmpriv->adapter->state_rdh.stage ==
 			    RDH_SET_CUSTOM_IE) {
 				pmadapter->state_rdh.stage =
 					RDH_RESTART_TRAFFIC;
-				wlan_11h_radar_detected_handling(pmadapter,
-								 pmpriv);
+				wlan_11h_radar_detected_handling(
+					pmadapter, pmpriv, link_idx);
 			}
 			pmadapter->state_rdh.tx_block = MFALSE;
 			/* Setup event buffer */
@@ -1111,7 +1161,7 @@ mlan_status wlan_ops_sta_process_event(t_void *priv)
 					->center_chan = wlan_get_center_freq_idx(
 					priv, pchan_band_info->bandcfg.chanBand,
 					pchan_info->channel, band_width);
-			wlan_recv_event(pmpriv,
+			wlan_recv_event(pmpriv, link_idx,
 					MLAN_EVENT_ID_FW_CHAN_SWITCH_COMPLETE,
 					pevent);
 		}
@@ -1120,9 +1170,9 @@ mlan_status wlan_ops_sta_process_event(t_void *priv)
 		PRINTM_NETINTF(MEVENT, pmpriv);
 		PRINTM(MEVENT, "EVENT: Channel Switch Announcement\n");
 		/* Here, pass up event first, as handling will send deauth */
-		wlan_recv_event(pmpriv, MLAN_EVENT_ID_FW_CHANNEL_SWITCH_ANN,
-				MNULL);
-		wlan_11h_handle_event_chanswann(pmpriv);
+		wlan_recv_event(pmpriv, link_idx,
+				MLAN_EVENT_ID_FW_CHANNEL_SWITCH_ANN, MNULL);
+		wlan_11h_handle_event_chanswann(pmpriv, link_idx);
 		break;
 	case EVENT_RADAR_DETECTED:
 		PRINTM_NETINTF(MEVENT, pmpriv);
@@ -1135,11 +1185,12 @@ mlan_status wlan_ops_sta_process_event(t_void *priv)
 		memcpy_ext(pmadapter, (t_u8 *)pevent->event_buf,
 			   pmbuf->pbuf + pmbuf->data_offset, pevent->event_len,
 			   pevent->event_len);
-		wlan_recv_event(pmpriv, pevent->event_id, pevent);
+		wlan_recv_event(pmpriv, link_idx, pevent->event_id, pevent);
 
 		if (pmadapter->state_rdh.stage == RDH_OFF) {
 			pmadapter->state_rdh.stage = RDH_CHK_INTFS;
-			wlan_11h_radar_detected_handling(pmadapter, pmpriv);
+			wlan_11h_radar_detected_handling(pmadapter, pmpriv,
+							 link_idx);
 		} else {
 			PRINTM(MEVENT,
 			       "Ignore Event Radar Detected - handling already in progress.\n");
@@ -1168,26 +1219,29 @@ mlan_status wlan_ops_sta_process_event(t_void *priv)
 		memcpy_ext(pmadapter, (t_u8 *)pevent->event_buf,
 			   pmbuf->pbuf + pmbuf->data_offset, pevent->event_len,
 			   pevent->event_len);
-		wlan_recv_event(pmpriv, pevent->event_id, pevent);
+		wlan_recv_event(pmpriv, link_idx, pevent->event_id, pevent);
 		/* Send up this Event to unblock MOAL waitqueue */
-		wlan_recv_event(pmpriv, MLAN_EVENT_ID_DRV_MEAS_REPORT, MNULL);
+		wlan_recv_event(pmpriv, link_idx, MLAN_EVENT_ID_DRV_MEAS_REPORT,
+				MNULL);
 		break;
 	case EVENT_EXT_SCAN_REPORT:
 		PRINTM(MEVENT, "EVENT: EXT_SCAN Report (%d)\n",
 		       pmbuf->data_len);
 		if (pmadapter->pscan_ioctl_req && pmadapter->ext_scan)
-			ret = wlan_handle_event_ext_scan_report(priv, pmbuf);
+			ret = wlan_handle_event_ext_scan_report(priv, link_idx,
+								pmbuf);
 		break;
 	case EVENT_EXT_SCAN_STATUS_REPORT:
 		PRINTM(MEVENT, "EVENT: EXT_SCAN status report (%d)\n",
 		       pmbuf->data_len);
 		pmadapter->ext_scan_timeout = MFALSE;
-		ret = wlan_handle_event_ext_scan_status(priv, pmbuf);
+		ret = wlan_handle_event_ext_scan_status(priv, link_idx, pmbuf);
 		break;
 	case EVENT_MEAS_REPORT_RDY:
 		PRINTM(MEVENT, "EVENT: Measurement Report Ready (%#x)\n",
 		       eventcause);
-		ret = wlan_prepare_cmd(priv, HostCmd_CMD_MEASUREMENT_REPORT,
+		ret = wlan_prepare_cmd(priv, link_idx,
+				       HostCmd_CMD_MEASUREMENT_REPORT,
 				       HostCmd_ACT_GEN_SET, 0, MNULL, MNULL);
 		break;
 	case EVENT_WMM_STATUS_CHANGE:
@@ -1200,7 +1254,7 @@ mlan_status wlan_ops_sta_process_event(t_void *priv)
 			evt_buf = (pmbuf->pbuf + pmbuf->data_offset +
 				   sizeof(eventcause));
 
-			wlan_ret_wmm_get_status(pmpriv, evt_buf,
+			wlan_ret_wmm_get_status(pmpriv, link_idx, evt_buf,
 						pmbuf->data_len -
 							sizeof(eventcause));
 		} else {
@@ -1218,15 +1272,17 @@ mlan_status wlan_ops_sta_process_event(t_void *priv)
 		memcpy_ext(pmadapter, (t_u8 *)pevent->event_buf,
 			   (t_u8 *)&pmadapter->event_body, pevent->event_len,
 			   pevent->event_len);
-		wlan_recv_event(pmpriv, pevent->event_id, pevent);
+		wlan_recv_event(pmpriv, link_idx, pevent->event_id, pevent);
 		break;
 	case EVENT_SNR_LOW:
 		PRINTM(MEVENT, "EVENT: Beacon SNR_LOW\n");
-		wlan_recv_event(pmpriv, MLAN_EVENT_ID_FW_BCN_SNR_LOW, MNULL);
+		wlan_recv_event(pmpriv, link_idx, MLAN_EVENT_ID_FW_BCN_SNR_LOW,
+				MNULL);
 		break;
 	case EVENT_MAX_FAIL:
 		PRINTM(MEVENT, "EVENT: MAX_FAIL\n");
-		wlan_recv_event(pmpriv, MLAN_EVENT_ID_FW_MAX_FAIL, MNULL);
+		wlan_recv_event(pmpriv, link_idx, MLAN_EVENT_ID_FW_MAX_FAIL,
+				MNULL);
 		break;
 	case EVENT_RSSI_HIGH:
 		PRINTM(MEVENT, "EVENT: Beacon RSSI_HIGH\n");
@@ -1237,48 +1293,56 @@ mlan_status wlan_ops_sta_process_event(t_void *priv)
 		memcpy_ext(pmadapter, (t_u8 *)pevent->event_buf,
 			   (t_u8 *)&pmadapter->event_body, pevent->event_len,
 			   pevent->event_len);
-		wlan_recv_event(pmpriv, pevent->event_id, pevent);
+		wlan_recv_event(pmpriv, link_idx, pevent->event_id, pevent);
 		break;
 	case EVENT_SNR_HIGH:
 		PRINTM(MEVENT, "EVENT: Beacon SNR_HIGH\n");
-		wlan_recv_event(pmpriv, MLAN_EVENT_ID_FW_BCN_SNR_HIGH, MNULL);
+		wlan_recv_event(pmpriv, link_idx, MLAN_EVENT_ID_FW_BCN_SNR_HIGH,
+				MNULL);
 		break;
 	case EVENT_DATA_RSSI_LOW:
 		PRINTM(MEVENT, "EVENT: Data RSSI_LOW\n");
-		wlan_recv_event(pmpriv, MLAN_EVENT_ID_FW_DATA_RSSI_LOW, MNULL);
+		wlan_recv_event(pmpriv, link_idx,
+				MLAN_EVENT_ID_FW_DATA_RSSI_LOW, MNULL);
 		break;
 	case EVENT_DATA_SNR_LOW:
 		PRINTM(MEVENT, "EVENT: Data SNR_LOW\n");
-		wlan_recv_event(pmpriv, MLAN_EVENT_ID_FW_DATA_SNR_LOW, MNULL);
+		wlan_recv_event(pmpriv, link_idx, MLAN_EVENT_ID_FW_DATA_SNR_LOW,
+				MNULL);
 		break;
 	case EVENT_DATA_RSSI_HIGH:
 		PRINTM(MEVENT, "EVENT: Data RSSI_HIGH\n");
-		wlan_recv_event(pmpriv, MLAN_EVENT_ID_FW_DATA_RSSI_HIGH, MNULL);
+		wlan_recv_event(pmpriv, link_idx,
+				MLAN_EVENT_ID_FW_DATA_RSSI_HIGH, MNULL);
 		break;
 	case EVENT_DATA_SNR_HIGH:
 		PRINTM(MEVENT, "EVENT: Data SNR_HIGH\n");
-		wlan_recv_event(pmpriv, MLAN_EVENT_ID_FW_DATA_SNR_HIGH, MNULL);
+		wlan_recv_event(pmpriv, link_idx,
+				MLAN_EVENT_ID_FW_DATA_SNR_HIGH, MNULL);
 		break;
 	case EVENT_LINK_QUALITY:
 		PRINTM(MEVENT, "EVENT: Link Quality\n");
-		wlan_recv_event(pmpriv, MLAN_EVENT_ID_FW_LINK_QUALITY, MNULL);
+		wlan_recv_event(pmpriv, link_idx, MLAN_EVENT_ID_FW_LINK_QUALITY,
+				MNULL);
 		break;
 	case EVENT_PRE_BEACON_LOST:
 		PRINTM(MEVENT, "EVENT: Pre-Beacon Lost\n");
-		wlan_recv_event(pmpriv, MLAN_EVENT_ID_FW_PRE_BCN_LOST, MNULL);
+		wlan_recv_event(pmpriv, link_idx, MLAN_EVENT_ID_FW_PRE_BCN_LOST,
+				MNULL);
 		break;
 	case EVENT_ADDBA:
 		PRINTM(MEVENT, "EVENT: ADDBA Request\n");
-		if (pmpriv->media_connected == MTRUE &&
+		if (pmpriv->links[link_idx].media_connected == MTRUE &&
 		    !pmpriv->adapter->remain_on_channel)
-			wlan_11n_add_bastream(pmpriv, pmadapter->event_body);
+			wlan_11n_add_bastream(pmpriv, link_idx,
+					      pmadapter->event_body);
 		else
 			PRINTM(MERROR,
 			       "Ignore ADDBA Request event in disconnected state\n");
 		break;
 	case EVENT_DELBA:
 		PRINTM(MEVENT, "EVENT: DELBA Request\n");
-		if (pmpriv->media_connected == MTRUE &&
+		if (pmpriv->links[link_idx].media_connected == MTRUE &&
 		    !pmpriv->adapter->remain_on_channel)
 			wlan_11n_delete_bastream(pmpriv, pmadapter->event_body);
 		else
@@ -1287,11 +1351,12 @@ mlan_status wlan_ops_sta_process_event(t_void *priv)
 		break;
 	case EVENT_BA_STREAM_TIMEOUT:
 		PRINTM(MEVENT, "EVENT:  BA Stream timeout\n");
-		if (pmpriv->media_connected == MTRUE &&
+		if (pmpriv->links[link_idx].media_connected == MTRUE &&
 		    !pmpriv->adapter->remain_on_channel)
 			wlan_11n_ba_stream_timeout(
-				pmpriv, (HostCmd_DS_11N_BATIMEOUT *)
-						pmadapter->event_body);
+				pmpriv, link_idx,
+				(HostCmd_DS_11N_BATIMEOUT *)
+					pmadapter->event_body);
 		else
 			PRINTM(MERROR,
 			       "Ignore BA Stream timeout event in disconnected state\n");
@@ -1330,7 +1395,8 @@ mlan_status wlan_ops_sta_process_event(t_void *priv)
 		memcpy_ext(pmadapter, (t_u8 *)pevent->event_buf,
 			   pmadapter->event_body, pevent->event_len,
 			   pevent->event_len);
-		wlan_recv_event(pmpriv, MLAN_EVENT_ID_FW_WEP_ICV_ERR, pevent);
+		wlan_recv_event(pmpriv, link_idx, MLAN_EVENT_ID_FW_WEP_ICV_ERR,
+				pevent);
 		break;
 
 	case EVENT_BW_CHANGE:
@@ -1344,9 +1410,10 @@ mlan_status wlan_ops_sta_process_event(t_void *priv)
 			   pevent->event_len);
 #ifdef UAP_SUPPORT
 		if (pmadapter->dfs_repeater)
-			wlan_dfs_rep_bw_change(pmadapter);
+			wlan_dfs_rep_bw_change(pmadapter, link_idx);
 #endif
-		wlan_recv_event(pmpriv, MLAN_EVENT_ID_FW_BW_CHANGED, pevent);
+		wlan_recv_event(pmpriv, link_idx, MLAN_EVENT_ID_FW_BW_CHANGED,
+				pevent);
 		break;
 
 #ifdef WIFI_DIRECT_SUPPORT
@@ -1359,7 +1426,7 @@ mlan_status wlan_ops_sta_process_event(t_void *priv)
 		memcpy_ext(pmadapter, (t_u8 *)pevent->event_buf,
 			   pmbuf->pbuf + pmbuf->data_offset, pevent->event_len,
 			   MAX_EVENT_SIZE);
-		wlan_recv_event(pmpriv, pevent->event_id, pevent);
+		wlan_recv_event(pmpriv, link_idx, pevent->event_id, pevent);
 		break;
 	case EVENT_WIFIDIRECT_SERVICE_DISCOVERY:
 		PRINTM(MEVENT, "EVENT: WIFIDIRECT service discovery event %d\n",
@@ -1371,7 +1438,7 @@ mlan_status wlan_ops_sta_process_event(t_void *priv)
 		memcpy_ext(pmadapter, (t_u8 *)pevent->event_buf,
 			   pmbuf->pbuf + pmbuf->data_offset, pevent->event_len,
 			   pevent->event_len);
-		wlan_recv_event(pmpriv, pevent->event_id, pevent);
+		wlan_recv_event(pmpriv, link_idx, pevent->event_id, pevent);
 		break;
 #endif /* WIFI_DIRECT_SUPPORT */
 	case EVENT_REMAIN_ON_CHANNEL_EXPIRED:
@@ -1380,9 +1447,10 @@ mlan_status wlan_ops_sta_process_event(t_void *priv)
 		       read_u16_unaligned(pmpriv->adapter,
 					  pmadapter->event_body));
 		pmpriv->adapter->remain_on_channel = MFALSE;
-		wlan_recv_event(pmpriv, MLAN_EVENT_ID_DRV_FLUSH_RX_WORK, MNULL);
-		wlan_recv_event(pmpriv, MLAN_EVENT_ID_FW_REMAIN_ON_CHAN_EXPIRED,
-				MNULL);
+		wlan_recv_event(pmpriv, link_idx,
+				MLAN_EVENT_ID_DRV_FLUSH_RX_WORK, MNULL);
+		wlan_recv_event(pmpriv, link_idx,
+				MLAN_EVENT_ID_FW_REMAIN_ON_CHAN_EXPIRED, MNULL);
 
 		pevent->event_id = MLAN_EVENT_ID_FW_REMAIN_ON_CHAN_EXPIRED;
 		pevent->bss_index = pmpriv->bss_index;
@@ -1390,17 +1458,19 @@ mlan_status wlan_ops_sta_process_event(t_void *priv)
 		roc_info = (remain_on_channel_info *)pevent->event_buf;
 
 		roc_info->delay_link_lost = pmpriv->delay_link_lost;
-		if (pmpriv->delay_link_lost && pmpriv->media_connected) {
+		if (pmpriv->delay_link_lost &&
+		    pmpriv->links[link_idx].media_connected) {
 			pmpriv->delay_link_lost = MFALSE;
-			wlan_handle_disconnect_event(pmpriv);
+			wlan_handle_disconnect_event(pmpriv, link_idx);
 		}
-		wlan_recv_event(pmpriv, MLAN_EVENT_ID_FW_REMAIN_ON_CHAN_EXPIRED,
+		wlan_recv_event(pmpriv, link_idx,
+				MLAN_EVENT_ID_FW_REMAIN_ON_CHAN_EXPIRED,
 				pevent);
 
 		break;
 	case EVENT_TDLS_GENERIC_EVENT:
 		PRINTM(MEVENT, "EVENT: TDLS event %d\n", eventcause);
-		wlan_parse_tdls_event(pmpriv, pmbuf);
+		wlan_parse_tdls_event(pmpriv, link_idx, pmbuf);
 		pevent->bss_index = pmpriv->bss_index;
 		pevent->event_id = MLAN_EVENT_ID_DRV_PASSTHRU;
 		// Ensure event_len does not exceed buffer size
@@ -1408,12 +1478,12 @@ mlan_status wlan_ops_sta_process_event(t_void *priv)
 		memcpy_ext(pmadapter, (t_u8 *)pevent->event_buf,
 			   pmbuf->pbuf + pmbuf->data_offset, pevent->event_len,
 			   pevent->event_len);
-		wlan_recv_event(pmpriv, pevent->event_id, pevent);
+		wlan_recv_event(pmpriv, link_idx, pevent->event_id, pevent);
 		break;
 
 	case EVENT_TX_DATA_PAUSE:
 		PRINTM(MEVENT, "EVENT: TX_DATA_PAUSE\n");
-		wlan_process_sta_tx_pause_event(priv, pmbuf);
+		wlan_process_sta_tx_pause_event(priv, link_idx, pmbuf);
 		break;
 
 	case EVENT_SAD_REPORT: {
@@ -1428,7 +1498,7 @@ mlan_status wlan_ops_sta_process_event(t_void *priv)
 	} break;
 	case EVENT_MULTI_CHAN_INFO:
 		PRINTM(MEVENT, "EVENT: MULTI_CHAN_INFO\n");
-		wlan_handle_event_multi_chan_info(pmpriv, pmbuf);
+		wlan_handle_event_multi_chan_info(pmpriv, link_idx, pmbuf);
 		break;
 
 	case EVENT_FW_DUMP_INFO:
@@ -1446,7 +1516,7 @@ mlan_status wlan_ops_sta_process_event(t_void *priv)
 		memcpy_ext(pmadapter, (t_u8 *)pevent->event_buf,
 			   pmbuf->pbuf + pmbuf->data_offset, pevent->event_len,
 			   pevent->event_len);
-		wlan_recv_event(pmpriv, pevent->event_id, pevent);
+		wlan_recv_event(pmpriv, link_idx, pevent->event_id, pevent);
 		break;
 	case EVENT_TX_STATUS_REPORT:
 		PRINTM(MINFO, "EVENT: TX_STATUS\n");
@@ -1458,15 +1528,15 @@ mlan_status wlan_ops_sta_process_event(t_void *priv)
 			   pmbuf->pbuf + pmbuf->data_offset, pevent->event_len,
 			   pevent->event_len);
 
-		wlan_recv_event(pmpriv, pevent->event_id, pevent);
+		wlan_recv_event(pmpriv, link_idx, pevent->event_id, pevent);
 		break;
 	case EVENT_BT_COEX_WLAN_PARA_CHANGE:
 		PRINTM(MEVENT, "EVENT: BT coex wlan param update\n");
-		wlan_bt_coex_wlan_param_update_event(pmpriv, pmbuf);
+		wlan_bt_coex_wlan_param_update_event(pmpriv, link_idx, pmbuf);
 		break;
 	case EVENT_NAN_GENERIC:
 		PRINTM(MEVENT, "EVENT: NAN_GENERIC_EVENT\n");
-		wlan_process_nan_event(pmpriv, pmbuf);
+		wlan_process_nan_event(pmpriv, link_idx, pmbuf);
 		break;
 
 #if defined(PCIE)
@@ -1474,7 +1544,6 @@ mlan_status wlan_ops_sta_process_event(t_void *priv)
 		PRINTM(MEVENT, "EVENT: EVENT_SSU_DUMP_DMA\n");
 		if (!pmadapter->ssu_buf || !pmadapter->ssu_buf->pbuf)
 			break;
-
 		pcb->moal_unmap_memory(pmadapter->pmoal_handle,
 				       pmadapter->ssu_buf->pbuf +
 					       pmadapter->ssu_buf->data_offset,
@@ -1503,17 +1572,17 @@ mlan_status wlan_ops_sta_process_event(t_void *priv)
 		pevent->event_len = MLAN_SSU_BUF_SIZE;
 		*(t_ptr *)pevent->event_buf = (t_ptr)pmadapter->ssu_buf->pbuf +
 					      pmadapter->ssu_buf->data_offset;
-		wlan_recv_event(pmpriv, pevent->event_id, pevent);
+		wlan_recv_event(pmpriv, link_idx, pevent->event_id, pevent);
 		wlan_free_ssu_pcie_buf(pmadapter);
 		break;
 #endif
 	case EVENT_CSI:
 		PRINTM(MEVENT, "EVENT: EVENT_CSI on STA\n");
-		wlan_process_csi_event(pmpriv);
+		wlan_process_csi_event(pmpriv, link_idx);
 		break;
 	case EVENT_CSI_STATUS:
 		PRINTM(MEVENT, "EVENT: EVENT_CSI_STATUS on STA\n");
-		wlan_process_csi_status(pmpriv);
+		wlan_process_csi_status(pmpriv, link_idx);
 		break;
 	case EVENT_MEF_HOST_WAKEUP:
 		PRINTM(MEVENT, "EVENT: EVENT_MEF_HOST_WAKEUP len=%d\n",
@@ -1541,7 +1610,9 @@ mlan_status wlan_ops_sta_process_event(t_void *priv)
 			wlan_convert_to_wifi_rtt_result_v3(pmpriv, event_ftm,
 							   pmbuf->data_len,
 							   pevent, is_failure);
-			wlan_recv_event(pmpriv, pevent->event_id, pevent);
+			wlan_recv_event(pmpriv, link_idx, pevent->event_id,
+					pevent);
+			break;
 		}
 		pevent->event_id = MLAN_EVENT_ID_DRV_PASSTHRU;
 		// Ensure event_len does not exceed buffer size
@@ -1549,7 +1620,7 @@ mlan_status wlan_ops_sta_process_event(t_void *priv)
 		memcpy_ext(pmadapter, (t_u8 *)pevent->event_buf,
 			   pmbuf->pbuf + pmbuf->data_offset, pevent->event_len,
 			   pevent->event_len);
-		wlan_recv_event(pmpriv, pevent->event_id, pevent);
+		wlan_recv_event(pmpriv, link_idx, pevent->event_id, pevent);
 		break;
 	case EVENT_VDLL_IND:
 		wlan_process_vdll_event(pmpriv, pmbuf);
@@ -1566,7 +1637,8 @@ mlan_status wlan_ops_sta_process_event(t_void *priv)
 			       pmadapter, pmbuf->pbuf + pmbuf->data_offset +
 						  sizeof(eventcause))));
 		pmadapter->fw_hang_report = MTRUE;
-		wlan_recv_event(pmpriv, MLAN_EVENT_ID_DRV_DBG_DUMP, MNULL);
+		wlan_recv_event(pmpriv, link_idx, MLAN_EVENT_ID_DRV_DBG_DUMP,
+				MNULL);
 		break;
 	case EVENT_IMD3_CAL_START:
 		PRINTM(MEVENT, "EVENT: EVENT_IMD3_CAL_START\n");
@@ -1612,7 +1684,7 @@ mlan_status wlan_ops_sta_process_event(t_void *priv)
 		memcpy_ext(pmadapter, (t_u8 *)pevent->event_buf,
 			   pmbuf->pbuf + pmbuf->data_offset, pevent->event_len,
 			   pevent->event_len);
-		wlan_recv_event(pmpriv, pevent->event_id, pevent);
+		wlan_recv_event(pmpriv, link_idx, pevent->event_id, pevent);
 		break;
 	case EVENT_DPD_CAL:
 		wlan_process_dpd_cal_event(pmpriv, pmbuf);
@@ -1622,6 +1694,9 @@ mlan_status wlan_ops_sta_process_event(t_void *priv)
 		t_u8 *ptr = MNULL;
 		HostCmd_DS_GET_CH_LOAD *cfg_cmd = MNULL;
 
+		if (pmbuf->data_len <
+		    sizeof(eventcause) + sizeof(HostCmd_DS_GET_CH_LOAD))
+			break;
 		ptr = (t_u8 *)(pmbuf->pbuf + pmbuf->data_offset);
 		ptr += 4; /* data start */
 		cfg_cmd = (HostCmd_DS_GET_CH_LOAD *)ptr;
@@ -1634,7 +1709,8 @@ mlan_status wlan_ops_sta_process_event(t_void *priv)
 	case EVENT_FW_IN_BAND_RESET:
 		DBG_HEXDUMP(MCMD_D, "EVENT_FW_IN_BAND_RESET",
 			    pmbuf->pbuf + pmbuf->data_offset, pmbuf->data_len);
-		wlan_recv_event(pmpriv, MLAN_EVENT_ID_DRV_DBG_DUMP, MNULL);
+		wlan_recv_event(pmpriv, link_idx, MLAN_EVENT_ID_DRV_DBG_DUMP,
+				MNULL);
 		break;
 #endif
 	case EVENT_CHANNEL_SWITCH_REGINFO:
@@ -1656,7 +1732,7 @@ mlan_status wlan_ops_sta_process_event(t_void *priv)
 				   sizeof(psta_reg_info->bandcfg));
 			psta_reg_info->channel = psta_info->channel;
 			psta_reg_info->regInfo = psta_info->regInfo;
-			wlan_recv_event(pmpriv,
+			wlan_recv_event(pmpriv, link_idx,
 					MLAN_EVENT_ID_FW_CHAN_SWITCH_REGINFO,
 					pevent);
 		} else
@@ -1682,11 +1758,20 @@ mlan_status wlan_ops_sta_process_event(t_void *priv)
 			   pevent->event_len);
 		DBG_HEXDUMP(MCMD_D, "WiFi channel avoid list",
 			    (t_u8 *)pevent->event_buf, pevent->event_len);
-		wlan_recv_event(pmpriv, pevent->event_id, pevent);
+		wlan_recv_event(pmpriv, link_idx, pevent->event_id, pevent);
+		break;
+	case EVENT_EAPOL_M4_TX_COMPLETE:
+		eapol_m4_tx_done_status = pmadapter->event_body[0];
+		PRINTM(MEVENT, "EVENT: EAPOL_M4_TX_COMPLETE with status=%d\n",
+		       eapol_m4_tx_done_status);
+		if (0 == eapol_m4_tx_done_status)
+			wlan_recv_event(pmpriv, link_idx,
+					MLAN_EVENT_ID_FW_EAPOL_M4_COMP, MNULL);
 		break;
 	default:
 		PRINTM(MEVENT, "EVENT: unknown event id: %#x\n", eventcause);
-		wlan_recv_event(pmpriv, MLAN_EVENT_ID_FW_UNKNOWN, MNULL);
+		wlan_recv_event(pmpriv, link_idx, MLAN_EVENT_ID_FW_UNKNOWN,
+				MNULL);
 		break;
 	}
 done:

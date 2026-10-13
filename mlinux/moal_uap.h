@@ -590,13 +590,14 @@ int woal_uap_do_ioctl(struct net_device *dev, struct ifreq *req,
 int woal_uap_do_ioctl(struct net_device *dev, struct ifreq *req, int cmd);
 #endif
 
-int woal_uap_bss_ctrl(moal_private *priv, t_u8 wait_option, int data);
+int woal_uap_bss_ctrl(moal_private *priv, t_u8 link_idx, t_u8 wait_option,
+		      int data);
 
 int woal_uap_get_channel_nop_info(moal_private *priv, t_u8 wait_option,
 				  pmlan_ds_11h_chan_nop_info ch_info);
 
-mlan_status woal_set_get_ap_channel(moal_private *priv, t_u16 action,
-				    t_u8 wait_option,
+mlan_status woal_set_get_ap_channel(moal_private *priv, t_u8 link_idx,
+				    t_u16 action, t_u8 wait_option,
 				    chan_band_info *uap_channel);
 #ifdef CONFIG_PROC_FS
 void woal_uap_get_version(moal_private *priv, char *version, int max_len);
@@ -612,13 +613,16 @@ int woal_uap_do_priv_ioctl(struct net_device *dev, struct ifreq *req, int cmd);
 /** Set invalid data for each member of mlan_uap_bss_param */
 void woal_set_sys_config_invalid_data(pmlan_uap_bss_param config);
 /** Set/Get system configuration parameters */
-mlan_status woal_set_get_sys_config(moal_private *priv, t_u16 action,
-				    t_u8 wait_option,
+mlan_status woal_set_get_sys_config(moal_private *priv, t_u8 link_idx,
+				    t_u16 action, t_u8 wait_option,
 				    mlan_uap_bss_param *sys_cfg);
 /** Set get AP wmm parameter */
-mlan_status woal_set_get_ap_wmm_para(moal_private *priv, t_u16 action,
+mlan_status woal_set_get_ap_wmm_para(moal_private *priv, t_u8 link_idx,
+				     t_u16 action,
 				     wmm_parameter_t *ap_wmm_para);
-int woal_uap_set_ap_cfg(moal_private *priv, t_u8 *data, int len);
+mlan_status woal_uap_get_link_station(moal_private *priv, t_u8 link_idx,
+				      mlan_ds_sta_list *sta_list);
+int woal_uap_set_ap_cfg(moal_private *priv, t_u8 link_idx, t_u8 *data, int len);
 
 #if defined(UAP_CFG80211)
 #if defined(STA_WEXT) || defined(UAP_WEXT)
@@ -629,8 +633,8 @@ int woal_uap_set_get_multi_ap_mode(moal_private *priv, struct iwreq *wrq);
 int woal_uap_set_11ac_status(moal_private *priv, t_u8 action, t_u8 band,
 			     t_u8 vht20_40,
 			     const IEEEtypes_VHTCap_t *vhtcap_ie);
-int woal_11ax_cfg(moal_private *priv, t_u8 action, mlan_ds_11ax_he_cfg *he_cfg,
-		  t_u8 wait_option);
+int woal_11ax_cfg(moal_private *priv, t_u8 link_idx, t_u8 action,
+		  mlan_ds_11ax_he_cfg *he_cfg, t_u8 wait_option);
 int woal_uap_set_11ax_status(moal_private *priv, t_u8 action, t_u8 band,
 			     const IEEEtypes_HECap_t *hecap_ie);
 int woal_set_uap_ht_tx_cfg(moal_private *priv, Band_Config_t bandcfg,

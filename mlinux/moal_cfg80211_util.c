@@ -4,7 +4,7 @@
  * @brief This file contains the functions for CFG80211 vendor.
  *
  *
- * Copyright 2015-2022, 2025-2026 NXP
+ * Copyright 2015-2022, 2024-2026 NXP
  *
  * This software file (the File) is distributed by NXP
  * under the terms of the GNU General Public License Version 2, June 1991
@@ -26,24 +26,20 @@
 #include "moal_eth_ioctl.h"
 
 /********************************************************
- * *				Local Variables
- ********************************************************
- */
+ *				Local Variables
+ ********************************************************/
 
 /********************************************************
- * *				Global Variables
- ********************************************************
- */
+ *				Global Variables
+ ********************************************************/
 
 /********************************************************
- * *				Local Functions
- ********************************************************
- */
+ *				Local Functions
+ ********************************************************/
 
 /********************************************************
- * *				Global Functions
- ********************************************************
- */
+ *				Global Functions
+ ********************************************************/
 
 #if KERNEL_VERSION(3, 14, 0) <= CFG80211_VERSION_CODE
 /**nxp vendor command and event*/
@@ -212,6 +208,13 @@ static const struct nla_policy
 		[MKEEP_ALIVE_ATTRIBUTE_RETRY_INTERVAL] = {.type = NLA_U32},
 		[MKEEP_ALIVE_ATTRIBUTE_RETRY_CNT] = {.type = NLA_U8},
 };
+
+static const struct nla_policy
+	woal_interface_version_policy[ATTR_INTERFACE_VERSION_MAX + 1] = {
+		[ATTR_VHAL_INTERFACE_VERSION] = {.type = NLA_U8},
+		[ATTR_DRIVER_INTERFACE_VERSION] = {.type = NLA_U8},
+};
+
 #endif
 
 static const struct nla_policy
@@ -1004,7 +1007,8 @@ static int woal_cfg80211_subcmd_set_country_code(struct wiphy *wiphy,
 		switch (type) {
 		case ATTR_COUNTRY_CODE:
 			moal_strncpy(country, nla_data(iter),
-				MIN((int)sizeof(country) - 1, nla_len(iter)));
+				     MIN((int)sizeof(country) - 1,
+					 nla_len(iter)));
 			break;
 		default:
 			PRINTM(MERROR, "Unknown type: %d\n", type);
@@ -1304,7 +1308,7 @@ static int woal_cfg80211_subcmd_start_logging(struct wiphy *wiphy,
 		switch (type) {
 		case ATTR_WIFI_LOGGER_RING_ID:
 			moal_strncpy(ring_name, nla_data(iter),
-				MIN(sizeof(ring_name) - 1, nla_len(iter)));
+				     MIN(sizeof(ring_name) - 1, nla_len(iter)));
 			break;
 		case ATTR_WIFI_LOGGER_VERBOSE_LEVEL:
 			log_level = nla_get_u32(iter);
@@ -1399,7 +1403,7 @@ static int woal_cfg80211_subcmd_get_ring_data(struct wiphy *wiphy,
 		switch (type) {
 		case ATTR_WIFI_LOGGER_RING_ID:
 			moal_strncpy(ring_name, nla_data(iter),
-				MIN(sizeof(ring_name) - 1, nla_len(iter)));
+				     MIN(sizeof(ring_name) - 1, nla_len(iter)));
 			break;
 		default:
 			PRINTM(MERROR, "Unknown type: %d\n", type);
@@ -4805,7 +4809,12 @@ done:
  */
 int woal_init_wifi_hal(moal_private *priv)
 {
+	moal_handle *handle = priv->phandle;
+
 	ENTER();
+
+	handle->vhal_interface_version = 0;
+	handle->driver_interface_version = DRIVER_INTERFACE_VERSION;
 	woal_init_ring_buffer(priv);
 	priv->pkt_fate_monitor_enable = MFALSE;
 	woal_init_packet_filter(priv);
@@ -4823,7 +4832,12 @@ int woal_init_wifi_hal(moal_private *priv)
  */
 int woal_deinit_wifi_hal(moal_private *priv)
 {
+	moal_handle *handle = priv->phandle;
+
 	ENTER();
+
+	handle->vhal_interface_version = 0;
+	handle->driver_interface_version = 0;
 	woal_deinit_ring_buffer(priv);
 	priv->pkt_fate_monitor_enable = MFALSE;
 	woal_deinit_packet_filter(priv);
@@ -5890,7 +5904,7 @@ static int woal_cfg80211_subcmd_rssi_monitor(struct wiphy *wiphy,
 
 	ENTER();
 
-	if (!priv->media_connected) {
+	if (!moal_is_link_media_connected(priv)) {
 		ret = -EINVAL;
 		goto done;
 	}
@@ -6756,7 +6770,7 @@ static void woal_dump_rtt_params(wifi_rtt_config_params_t *rtt_params)
 {
 	int i = 0;
 
-	PRINTM(MCMD_D, "===== Start DUMP RTT Params =====\n");
+	PRINTM(MCMD_D, "===== RTT Params =====\n");
 	PRINTM(MCMD_D, "rtt_config_num=%d\n\n", rtt_params->rtt_config_num);
 
 	for (i = 0; i < rtt_params->rtt_config_num; i++) {
@@ -6805,7 +6819,7 @@ static void woal_dump_rtt_params_v3(wifi_rtt_config_params_v3_t *rtt_params)
 {
 	int i = 0;
 
-	PRINTM(MCMD_D, "===== Start DUMP RTT Params V3 =====\n");
+	PRINTM(MCMD_D, "===== RTT Params V3 =====\n");
 	PRINTM(MCMD_D, "rtt_config_num=%d\n\n", rtt_params->rtt_config_num);
 
 	for (i = 0; i < rtt_params->rtt_config_num; i++) {
@@ -7023,6 +7037,7 @@ static int woal_ftm_session_cfg_ntb_ranging(moal_private *priv,
 	mlan_status status = MLAN_STATUS_SUCCESS;
 	int ret = 0;
 	wifi_rtt_config *rtt_cfg_v1 = &rtt_cfg_v3->rtt_config;
+	t_u8 burst_duration_ms;
 
 	ENTER();
 
@@ -7068,12 +7083,13 @@ static int woal_ftm_session_cfg_ntb_ranging(moal_private *priv,
 
 	// rtt_cfg_v3->ntb_max_measurement_time is in units of 10 milliseconds
 	if (rtt_cfg_v3->ntb_max_measurement_time == 0 ||
-	    (rtt_cfg_v3->ntb_max_measurement_time * 10) > HZ_TO_MSEC_FACTOR) {
+	    ((t_u32)rtt_cfg_v3->ntb_max_measurement_time * 10) >
+		    HZ_TO_MSEC_FACTOR) {
 		cfg->az_measurement_freq = AZ_MEASUREMENT_FREQ_DEFAULT;
 	} else {
 		cfg->az_measurement_freq =
 			HZ_TO_MSEC_FACTOR /
-			(t_u32)(rtt_cfg_v3->ntb_max_measurement_time * 10);
+			((t_u32)rtt_cfg_v3->ntb_max_measurement_time * 10);
 	}
 	cfg->az_number_of_measurements = rtt_cfg_v1->num_burst;
 	cfg->i2r_lmr_feedback = 0;
@@ -7088,7 +7104,13 @@ static int woal_ftm_session_cfg_ntb_ranging(moal_private *priv,
 			rtt_cfg_v1->num_frames_per_burst;
 	}
 	cfg->az_burst_spacing_ms = AZ_BURST_SPACING_MS_DEFAULT;
-	cfg->az_burst_duration_ms = AZ_BURST_DURATION_MS_DEFAULT;
+	burst_duration_ms =
+		(cfg->az_burst_spacing_ms * cfg->az_measurements_per_burst) +
+		10;
+	cfg->az_burst_duration_ms =
+		burst_duration_ms > AZ_BURST_DURATION_MS_DEFAULT ?
+			burst_duration_ms :
+			AZ_BURST_DURATION_MS_DEFAULT;
 
 	PRINTM(MCMND,
 	       "NTB ranging cfg: format_bw=%d max_i2r_sts_upto80=%d max_r2i_sts_upto80=%d"
@@ -8346,6 +8368,7 @@ int woal_ftm_az_session_cfg_pmsr(moal_private *priv,
 	mlan_ftm_session_cfg_ntb_ranging *az_cfg;
 	mlan_status status = MLAN_STATUS_SUCCESS;
 	int ret = 0;
+	t_u8 burst_duration_ms = 0;
 
 	ENTER();
 	req = woal_alloc_mlan_ioctl_req(sizeof(mlan_ds_misc_cfg));
@@ -8370,13 +8393,19 @@ int woal_ftm_az_session_cfg_pmsr(moal_private *priv,
 	az_cfg->max_i2r_sts_upto80 = 0; /* MAX_I2R_STS_UPTO80=0 */
 	az_cfg->max_r2i_sts_upto80 = 1; /* MAX_R2I_STS_UPTO80=1 */
 	az_cfg->az_measurement_freq = 2; /* AZ_MEASUREMENT_FREQ=2 */
-	az_cfg->az_number_of_measurements = 6; /* AZ_NUMBER_OF_MEASUREMENTS=6 */
+	az_cfg->az_number_of_measurements = 2; /* AZ_NUMBER_OF_MEASUREMENTS=2 */
 	az_cfg->i2r_lmr_feedback = 0; /* I2R_LMR_FEEDBACK=0 */
 	az_cfg->lci_request = peer->ftm.request_lci ? 1 : 0;
 	az_cfg->civic_request = peer->ftm.request_civicloc ? 1 : 0;
-	az_cfg->az_measurements_per_burst = DOT11AZ_PER_BURST;
-	az_cfg->az_burst_spacing_ms = AZ_BURST_SPACING_MS_DEFAULT;
-	az_cfg->az_burst_duration_ms = AZ_BURST_DURATION_MS_DEFAULT;
+	az_cfg->az_measurements_per_burst = DOT11AZ_MAX_PER_BURST; /* 4 */
+	az_cfg->az_burst_spacing_ms = AZ_BURST_SPACING_MS_DEFAULT; /* 20ms */
+	burst_duration_ms = (az_cfg->az_burst_spacing_ms *
+			     az_cfg->az_measurements_per_burst) +
+			    10;
+	az_cfg->az_burst_duration_ms =
+		(burst_duration_ms > AZ_BURST_DURATION_MS_DEFAULT) ?
+			burst_duration_ms :
+			AZ_BURST_DURATION_MS_DEFAULT;
 
 	PRINTM(MCMND, "FTM 11az session cfg: format_bw=%d protocol=%s lmr=%d\n",
 	       (int)az_cfg->format_bw,
@@ -8444,6 +8473,92 @@ done:
 		kfree(req);
 	LEAVE();
 	return ret;
+}
+
+/**
+ * @brief Get driver interface version.
+ *
+ * @param wiphy       A pointer to wiphy struct
+ * @param wdev     A pointer to wireless_dev struct
+ *
+ * @param data     a pointer to data
+ * @param  data_len     data length
+ *
+ * @return      0: success  other: fail
+ */
+static int
+woal_cfg80211_subcmd_get_driver_interface_version(struct wiphy *wiphy,
+						  struct wireless_dev *wdev,
+						  const void *data, int len)
+{
+	struct net_device *dev = wdev->netdev;
+	moal_private *priv = (moal_private *)woal_get_netdev_priv(dev);
+	moal_handle *handle = priv->phandle;
+	struct nlattr *tb[ATTR_INTERFACE_VERSION_MAX + 1];
+	struct sk_buff *skb = NULL;
+	t_u32 reply_len = 0;
+	int err = 0;
+
+	ENTER();
+
+	err = nla_parse(tb, ATTR_INTERFACE_VERSION_MAX, data, len, NULL
+#if KERNEL_VERSION(4, 12, 0) <= CFG80211_VERSION_CODE
+			,
+			NULL
+#endif
+	);
+	if (err) {
+		PRINTM(MERROR, "%s: nla_parse fail\n", __func__);
+		err = -EFAULT;
+		goto done;
+	}
+
+	if (!tb[ATTR_VHAL_INTERFACE_VERSION]) {
+		PRINTM(MERROR,
+		       "%s: null attr: tb[ATTR_VHAL_INTERFACE_VERSION]=%p\n",
+		       __func__, tb[ATTR_VHAL_INTERFACE_VERSION]);
+		err = -EINVAL;
+		goto done;
+	}
+	handle->vhal_interface_version =
+		nla_get_u8(tb[ATTR_VHAL_INTERFACE_VERSION]);
+	PRINTM(MCMND, "vhal interface version: %d, driver interface version %d",
+	       handle->vhal_interface_version,
+	       handle->driver_interface_version);
+	if (handle->vhal_interface_version !=
+	    handle->driver_interface_version) {
+		PRINTM(MMSG,
+		       "wifi_hal interface version %d differs from driver interface version %d",
+		       handle->vhal_interface_version,
+		       handle->driver_interface_version);
+	}
+
+	reply_len = sizeof(handle->driver_interface_version);
+	/* Alloc the SKB for cmd reply */
+	skb = cfg80211_vendor_cmd_alloc_reply_skb(wiphy, reply_len);
+	if (unlikely(!skb)) {
+		PRINTM(MERROR, "skb alloc failed");
+		err = -ENOMEM;
+		goto done;
+	}
+
+	if (nla_put_u8(skb, ATTR_DRIVER_INTERFACE_VERSION,
+		       handle->driver_interface_version)) {
+		PRINTM(MERROR,
+		       "nla_put ATTR_DRIVER_INTERFACE_VERSION failed!\n");
+		kfree_skb(skb);
+		err = -ENOMEM;
+		goto done;
+	}
+	err = cfg80211_vendor_cmd_reply(skb);
+	if (err) {
+		PRINTM(MERROR, "Vendor Command reply failed ret:%d\n", err);
+		goto done;
+	}
+
+done:
+	LEAVE();
+	return err;
 }
 
 /**
@@ -8739,6 +8854,10 @@ static int woal_cfg80211_subcmd_rtt_enable_responder(struct wiphy *wiphy,
 		       "%s: null attr: tb[ATTR_RTT_TARGET_NUM]=%p tb[ATTR_RTT_TARGET_CONFIG]=%p\n",
 		       __func__, tb[ATTR_RTT_CHANNEL_INFO],
 		       tb[ATTR_RTT_MAX_DUR_SEC]);
+		err = -EINVAL;
+		goto done;
+	}
+	if (nla_len(tb[ATTR_RTT_CHANNEL_INFO]) < sizeof(wifi_channel_info)) {
 		err = -EINVAL;
 		goto done;
 	}
@@ -11684,6 +11803,19 @@ static const struct wiphy_vendor_command vendor_commands[] = {
 #if KERNEL_VERSION(5, 3, 0) <= CFG80211_VERSION_CODE
 		.policy = woal_usable_channel_policy,
 		.maxattr = ATTR_USABLE_CHANNEL_MAX,
+#endif
+	},
+	{
+		.info = {
+				.vendor_id = MRVL_VENDOR_ID,
+				.subcmd = subcmd_get_driver_interface_version,
+			},
+		.flags = WIPHY_VENDOR_CMD_NEED_WDEV |
+			 WIPHY_VENDOR_CMD_NEED_NETDEV,
+		.doit = woal_cfg80211_subcmd_get_driver_interface_version,
+#if KERNEL_VERSION(5, 3, 0) <= CFG80211_VERSION_CODE
+		.policy = woal_interface_version_policy,
+		.maxattr = ATTR_INTERFACE_VERSION_MAX,
 #endif
 	},
 };

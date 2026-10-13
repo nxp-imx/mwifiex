@@ -5,7 +5,7 @@
  *  module.
  *
  *
- *  Copyright 2008-2022, 2024-2026 NXP
+ *  Copyright 2008-2022, 2024, 2026 NXP
  *
  *  This software file (the File) is distributed by NXP
  *  under the terms of the GNU General Public License Version 2, June 1991
@@ -210,6 +210,8 @@ void wlan_process_tdls_action_frame(pmlan_private priv, t_u8 *pbuf, t_u32 len)
 			sta_ptr->rate_len += rate_len;
 			break;
 		case HT_CAPABILITY:
+			if (pos[1] + 2 < sizeof(IEEEtypes_HTCap_t))
+				break;
 			memcpy_ext(priv->adapter, (t_u8 *)&sta_ptr->HTcap, pos,
 				   sizeof(IEEEtypes_HTCap_t),
 				   sizeof(IEEEtypes_HTCap_t));
@@ -220,6 +222,8 @@ void wlan_process_tdls_action_frame(pmlan_private priv, t_u8 *pbuf, t_u32 len)
 					MAX_DATA_DUMP_LEN));
 			break;
 		case HT_OPERATION:
+			if (pos[1] + 2 < sizeof(IEEEtypes_HTInfo_t))
+				break;
 			memcpy_ext(priv->adapter, &sta_ptr->HTInfo, pos,
 				   sizeof(IEEEtypes_HTInfo_t),
 				   sizeof(IEEEtypes_HTInfo_t));
@@ -229,6 +233,8 @@ void wlan_process_tdls_action_frame(pmlan_private priv, t_u8 *pbuf, t_u32 len)
 					MAX_DATA_DUMP_LEN));
 			break;
 		case BSSCO_2040:
+			if (pos[1] + 2 < sizeof(IEEEtypes_2040BSSCo_t))
+				break;
 			memcpy_ext(priv->adapter, (t_u8 *)&sta_ptr->BSSCO_20_40,
 				   pos, sizeof(IEEEtypes_2040BSSCo_t),
 				   sizeof(IEEEtypes_2040BSSCo_t));
@@ -258,14 +264,20 @@ void wlan_process_tdls_action_frame(pmlan_private priv, t_u8 *pbuf, t_u32 len)
 					    sizeof(IEEEtypes_Header_t));
 			break;
 		case QOS_INFO:
+			if (pos[1] < 1)
+				break;
 			sta_ptr->qos_info = pos[2];
 			sta_ptr->is_wmm_enabled = MTRUE;
 			PRINTM(MDAT_D, "TDLS qos info %x\n", sta_ptr->qos_info);
 			break;
 		case VENDOR_SPECIFIC_221:
+			if (pos[1] < sizeof(wmm_oui))
+				break;
 			pvendor_ie = (IEEEtypes_VendorHeader_t *)pos;
 			if (!memcmp(priv->adapter, pvendor_ie->oui, wmm_oui,
 				    sizeof(wmm_oui))) {
+				if (pos[1] < 7)
+					break;
 				sta_ptr->is_wmm_enabled = MTRUE;
 				sta_ptr->qos_info = pos[8]; /** qos info in wmm
 							      parameters in
@@ -276,12 +288,16 @@ void wlan_process_tdls_action_frame(pmlan_private priv, t_u8 *pbuf, t_u32 len)
 			}
 			break;
 		case LINK_ID:
+			if (pos[1] + 2 < sizeof(IEEEtypes_LinkIDElement_t))
+				break;
 			memcpy_ext(priv->adapter, (t_u8 *)&sta_ptr->link_ie,
 				   pos, sizeof(IEEEtypes_LinkIDElement_t),
 				   sizeof(IEEEtypes_LinkIDElement_t));
 			break;
 
 		case VHT_CAPABILITY:
+			if (pos[1] + 2 < sizeof(IEEEtypes_VHTCap_t))
+				break;
 			memcpy_ext(priv->adapter, (t_u8 *)&sta_ptr->vht_cap,
 				   pos, sizeof(IEEEtypes_VHTCap_t),
 				   sizeof(IEEEtypes_VHTCap_t));
@@ -292,6 +308,8 @@ void wlan_process_tdls_action_frame(pmlan_private priv, t_u8 *pbuf, t_u32 len)
 					MAX_DATA_DUMP_LEN));
 			break;
 		case VHT_OPERATION:
+			if (pos[1] + 2 < sizeof(IEEEtypes_VHTOprat_t))
+				break;
 			memcpy_ext(priv->adapter, (t_u8 *)&sta_ptr->vht_oprat,
 				   pos, sizeof(IEEEtypes_VHTOprat_t),
 				   sizeof(IEEEtypes_VHTOprat_t));
@@ -301,6 +319,8 @@ void wlan_process_tdls_action_frame(pmlan_private priv, t_u8 *pbuf, t_u32 len)
 					MAX_DATA_DUMP_LEN));
 			break;
 		case AID_INFO:
+			if (pos[1] + 2 < sizeof(IEEEtypes_AID_t))
+				break;
 			memcpy_ext(priv->adapter, (t_u8 *)&sta_ptr->aid_info,
 				   pos, sizeof(IEEEtypes_AID_t),
 				   sizeof(IEEEtypes_AID_t));
@@ -516,6 +536,18 @@ mlan_status wlan_process_rx_packet(pmlan_adapter pmadapter, pmlan_buffer pmbuf)
 	HEXDUMP("RX Data: Src", prx_pkt->eth803_hdr.src_addr,
 		sizeof(prx_pkt->eth803_hdr.src_addr));
 
+	if (prx_pd->rx_pkt_offset < Rx_PD_SIZEOF(pmadapter) ||
+	    ((t_u32)prx_pd->rx_pkt_offset + sizeof(RxPacketHdr_t)) >
+		    (t_u32)pmbuf->data_len) {
+		PRINTM(MERROR,
+		       "STA Rx drop: invalid pkt len=%d, rx_pkt_offset=%d, rx_pkt_length=%d\n",
+		       pmbuf->data_len, prx_pd->rx_pkt_offset,
+		       prx_pd->rx_pkt_length);
+		pmbuf->status_code = MLAN_ERROR_PKT_SIZE_INVALID;
+		ret = MLAN_STATUS_FAILURE;
+		goto done;
+	}
+
 	if ((memcmp(pmadapter, &prx_pkt->rfc1042_hdr, snap_oui_802_h,
 		    sizeof(snap_oui_802_h)) == 0) ||
 	    ((memcmp(pmadapter, &prx_pkt->rfc1042_hdr, rfc1042_eth_hdr,
@@ -597,9 +629,24 @@ mlan_status wlan_process_rx_packet(pmlan_adapter pmadapter, pmlan_buffer pmbuf)
 		ret = MLAN_STATUS_FAILURE;
 		goto done;
 	}
-	pmbuf->data_len -= hdr_chop;
-	pmbuf->data_offset += hdr_chop;
+	if (!wlan_secure_sub(&pmbuf->data_len, hdr_chop, &pmbuf->data_len,
+			     TYPE_UINT32)) {
+		PRINTM(MERROR, "STA Error: data_len (%u) < hdr_chop (%u)\n",
+		       pmbuf->data_len, hdr_chop);
+		pmbuf->status_code = MLAN_ERROR_PKT_INVALID;
+		ret = MLAN_STATUS_FAILURE;
+		goto done;
+	}
+
+	if (!wlan_secure_add(&pmbuf->data_offset, hdr_chop, &pmbuf->data_offset,
+			     TYPE_UINT32)) {
+		PRINTM(MERROR, "STA Error: data_offset overflow detected\n");
+		pmbuf->status_code = MLAN_ERROR_PKT_INVALID;
+		ret = MLAN_STATUS_FAILURE;
+		goto done;
+	}
 	pmbuf->pparent = MNULL;
+
 	DBG_HEXDUMP(MDAT_D, "RxPD", (t_u8 *)prx_pd,
 		    MIN(sizeof(RxPD), MAX_DATA_DUMP_LEN));
 	DBG_HEXDUMP(MDAT_D, "Rx Payload",
@@ -643,8 +690,8 @@ mon_process:
 		pmbuf->u.rx_info.antenna = prx_pd->antenna;
 		pmbuf->u.rx_info.rssi = prx_pd->snr - prx_pd->nf;
 	}
-	ret = pmadapter->callbacks.moal_recv_packet(pmadapter->pmoal_handle,
-						    pmbuf);
+	ret = pmadapter->callbacks.moal_recv_packet(
+		pmadapter->pmoal_handle, pmbuf, pmadapter->rx_buf_size);
 	if (ret == MLAN_STATUS_FAILURE) {
 		pmbuf->status_code = MLAN_ERROR_PKT_INVALID;
 		PRINTM(MERROR,
@@ -669,7 +716,7 @@ done:
  *   @brief This function processes the received buffer
  *
  *   @param adapter A pointer to mlan_adapter
- *   @param pmbuf     A pointer to the received buffer
+ *   @param pmbuf   A pointer to the received buffer
  *
  *   @return        MLAN_STATUS_SUCCESS or MLAN_STATUS_FAILURE
  */
@@ -720,10 +767,13 @@ mlan_status wlan_ops_sta_process_rx_packet(t_void *adapter, pmlan_buffer pmbuf)
 	}
 	prx_pkt = (RxPacketHdr_t *)((t_u8 *)prx_pd + prx_pd->rx_pkt_offset);
 
-	if ((prx_pd->rx_pkt_offset + prx_pd->rx_pkt_length) !=
-	    (t_u16)pmbuf->data_len) {
+	if (((t_u32)prx_pd->rx_pkt_offset + (t_u32)prx_pd->rx_pkt_length) !=
+		    (t_u32)pmbuf->data_len ||
+	    prx_pd->rx_pkt_offset < Rx_PD_SIZEOF(pmadapter) ||
+	    ((t_u32)prx_pd->rx_pkt_offset + sizeof(RxPacketHdr_t)) >
+		    (t_u32)pmbuf->data_len) {
 		PRINTM(MERROR,
-		       "Wrong rx packet: len=%d,rx_pkt_offset=%d, rx_pkt_length=%d\n",
+		       "Wrong rx packet: len=%d, rx_pkt_offset=%d, rx_pkt_length=%d\n",
 		       pmbuf->data_len, prx_pd->rx_pkt_offset,
 		       prx_pd->rx_pkt_length);
 		pmbuf->status_code = MLAN_ERROR_PKT_SIZE_INVALID;
@@ -878,7 +928,8 @@ mlan_status wlan_ops_sta_process_rx_packet(t_void *adapter, pmlan_buffer pmbuf)
 	 * If the packet is not an unicast packet then send the packet
 	 * directly to os. Don't pass thru rx reordering
 	 */
-	if ((!IS_11N_ENABLED(priv) && !IS_116E_ENABLED(priv) &&
+	if ((!IS_11N_ENABLED(priv, pmbuf->link_idx) &&
+	     !IS_116E_ENABLED(priv, pmbuf->link_idx) &&
 	     !(prx_pd->flags & RXPD_FLAG_PKT_DIRECT_LINK)) ||
 	    (memcmp(priv->adapter, priv->curr_addr,
 		    prx_pkt->eth803_hdr.dest_addr, MLAN_MAC_ADDR_LENGTH) &&
@@ -927,10 +978,12 @@ mlan_status wlan_ops_sta_process_rx_packet(t_void *adapter, pmlan_buffer pmbuf)
 		    (prx_pd->priority < MAX_NUM_TID))
 			priv->rx_seq[prx_pd->priority] = prx_pd->seq_num;
 		memcpy_ext(pmadapter, ta,
-			   priv->curr_bss_params.bss_descriptor.mac_address,
+			   priv->links[pmbuf->link_idx]
+				   .curr_bss_params.bss_descriptor.mac_address,
 			   MLAN_MAC_ADDR_LENGTH, MLAN_MAC_ADDR_LENGTH);
 	}
-	if ((priv->port_ctrl_mode == MTRUE && priv->port_open == MFALSE) &&
+	if ((priv->port_ctrl_mode == MTRUE &&
+	     priv->links[pmbuf->link_idx].port_open == MFALSE) &&
 	    (rx_pkt_type != PKT_TYPE_BAR)) {
 		if (mlan_11n_rxreorder_pkt(priv, prx_pd->seq_num,
 					   prx_pd->priority, ta,

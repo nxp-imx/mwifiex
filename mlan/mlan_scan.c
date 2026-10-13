@@ -281,19 +281,30 @@ wlan_update_chan_statistics(mlan_private *pmpriv,
  *  @return                0 on failure to find OUI, 1 on success.
  */
 static t_u8 search_oui_in_ie(mlan_adapter *pmadapter, IEBody *ie_body,
-			     t_u8 *oui)
+			     t_u8 ie_len, t_u8 *oui)
 {
-	t_u8 count;
-
-	count = ie_body->PtkCnt[0];
+	t_u16 count;
+	t_u8 *ie_end = (t_u8 *)ie_body + ie_len;
 
 	ENTER();
+	/* Ensure PtkCnt field itself is within the IE before reading it */
+	if ((t_u8 *)ie_body->PtkCnt + sizeof(ie_body->PtkCnt) > ie_end) {
+		LEAVE();
+		return MLAN_OUI_NOT_PRESENT;
+	}
+
+	/* PtkCnt is a little-endian 2-byte field */
+	count = wlan_le16_to_cpu(*(t_u16 *)ie_body->PtkCnt);
+
 	/* There could be multiple OUIs for PTK hence
 	 * 1) Take the length.
 	 * 2) Check all the OUIs for AES.
 	 * 3) If one of them is AES then pass success.
 	 */
 	while (count) {
+		if ((t_u8 *)ie_body->PtkBody + sizeof(ie_body->PtkBody) >
+		    ie_end)
+			break;
 		if (!memcmp(pmadapter, ie_body->PtkBody, oui,
 			    sizeof(ie_body->PtkBody))) {
 			LEAVE();
@@ -336,7 +347,10 @@ static t_u8 is_rsn_oui_present(mlan_adapter *pmadapter,
 		ie_body = (IEBody *)(((t_u8 *)pbss_desc->prsn_ie->data) +
 				     RSN_GTK_OUI_OFFSET);
 		oui = &rsn_oui[cipher_suite][0];
-		ret = search_oui_in_ie(pmadapter, ie_body, oui);
+		ret = search_oui_in_ie(pmadapter, ie_body,
+				       pbss_desc->prsn_ie->ieee_hdr.len -
+					       RSN_GTK_OUI_OFFSET,
+				       oui);
 		if (ret) {
 			LEAVE();
 			return ret;
@@ -371,7 +385,9 @@ static t_u8 is_rsn_oui_present_in_wpa_ie(mlan_private *pmpriv,
 	    (prsn_ie->ieee_hdr.len > RSN_GTK_OUI_OFFSET)) {
 		ie_body = (IEBody *)(prsn_ie->data + RSN_GTK_OUI_OFFSET);
 		oui = &rsn_oui[cipher_suite][0];
-		ret = search_oui_in_ie(pmadapter, ie_body, oui);
+		ret = search_oui_in_ie(
+			pmadapter, ie_body,
+			prsn_ie->ieee_hdr.len - RSN_GTK_OUI_OFFSET, oui);
 		if (ret) {
 			LEAVE();
 			return ret;
@@ -400,10 +416,16 @@ static t_u8 is_wpa_oui_present(mlan_adapter *pmadapter,
 
 	ENTER();
 	if (((pbss_desc->pwpa_ie) &&
-	     ((*(pbss_desc->pwpa_ie)).vend_hdr.element_id == WPA_IE))) {
+	     ((*(pbss_desc->pwpa_ie)).vend_hdr.element_id == WPA_IE)) &&
+	    (pbss_desc->pwpa_ie->vend_hdr.len >=
+	     (sizeof(IEEEtypes_VendorHeader_t) - 2))) {
 		ie_body = (IEBody *)pbss_desc->pwpa_ie->data;
 		oui = &wpa_ouis[cipher_suite][0];
-		ret = search_oui_in_ie(pmadapter, ie_body, oui);
+		ret = search_oui_in_ie(
+			pmadapter, ie_body,
+			pbss_desc->pwpa_ie->vend_hdr.len -
+				(sizeof(IEEEtypes_VendorHeader_t) - 2),
+			oui);
 		if (ret) {
 			LEAVE();
 			return ret;
@@ -498,10 +520,12 @@ static t_s32 wlan_find_best_network_in_list(mlan_private *pmpriv)
  *
  *  @return               MLAN_STATUS_SUCCESS or MLAN_STATUS_FAILURE
  */
+#define MAX_RNR_COLOC_AP 512
 static mlan_status wlan_add_rnr_coloc_ap(mlan_adapter *pmadapter,
 					 wlan_6e_coloc_ap_t *pcoloc_ap_new)
 {
 	t_u8 add = MTRUE;
+	t_u32 count = 0;
 	wlan_6e_coloc_ap_t *pcoloc_ap = MNULL;
 
 	ENTER();
@@ -513,6 +537,7 @@ static mlan_status wlan_add_rnr_coloc_ap(mlan_adapter *pmadapter,
 
 	while (pcoloc_ap &&
 	       pcoloc_ap != (wlan_6e_coloc_ap_t *)&pmadapter->coloc_ap_list) {
+		count++;
 		/* Search the colocated ap list for the same bssid */
 		if (!memcmp(pmadapter, pcoloc_ap_new->ap_info.bssid,
 			    pcoloc_ap->ap_info.bssid, MLAN_MAC_ADDR_LENGTH)) {
@@ -539,6 +564,13 @@ static mlan_status wlan_add_rnr_coloc_ap(mlan_adapter *pmadapter,
 	}
 
 	if (add) {
+		if (count >= MAX_RNR_COLOC_AP) {
+			PRINTM(MWARN,
+			       "RNR coloc_ap_list full (%d), dropping entry\n",
+			       MAX_RNR_COLOC_AP);
+			LEAVE();
+			return MLAN_STATUS_FAILURE;
+		}
 		/* add coloc_ap node to coloc_ap list */
 		util_enqueue_list_tail(pmadapter->pmoal_handle,
 				       &pmadapter->coloc_ap_list,
@@ -915,7 +947,7 @@ static t_u8 wlan_scan_create_channel_list(
 	for (region_idx = 0; region_idx < NELEMENTS(pmadapter->region_channel);
 	     region_idx++) {
 		if (wlan_11d_is_enabled(pmpriv) &&
-		    pmpriv->media_connected != MTRUE) {
+		    wlan_is_link_media_connected(pmpriv) != MTRUE) {
 			/* Scan all the supported chan for the first scan */
 			if (!pmadapter->universal_channel[region_idx].valid)
 				continue;
@@ -1182,6 +1214,7 @@ wlan_scan_channel_list(mlan_private *pmpriv, t_void *pioctl_buf,
 	t_u8 radio_type = 0;
 	t_u8 channel = 0;
 	t_s32 offset = 0;
+	t_u8 link_idx = wlan_get_link_idx_by_ioctl_req(pioctl_req);
 
 	mlan_callbacks *pcb = (mlan_callbacks *)&pmadapter->callbacks;
 
@@ -1617,8 +1650,9 @@ process_start:
 			cmd_no = HostCmd_CMD_802_11_SCAN_EXT;
 		else
 			cmd_no = HostCmd_CMD_802_11_SCAN;
-		ret = wlan_prepare_cmd(pmpriv, cmd_no, HostCmd_ACT_GEN_SET, 0,
-				       MNULL, pscan_cfg_out);
+		ret = wlan_prepare_cmd(pmpriv, link_idx, cmd_no,
+				       HostCmd_ACT_GEN_SET, 0, MNULL,
+				       pscan_cfg_out);
 		if (ret)
 			break;
 	}
@@ -1630,6 +1664,21 @@ process_start:
 		goto process_start;
 	}
 
+	/* Flush scan_pending_q on failure to avoid cmd node leak */
+	if (ret == MLAN_STATUS_FAILURE) {
+		cmd_ctrl_node *pcmd_node_tmp;
+		wlan_request_cmd_lock(pmadapter);
+		while ((pcmd_node_tmp = (cmd_ctrl_node *)util_peek_list(
+				pmadapter->pmoal_handle,
+				&pmadapter->scan_pending_q, MNULL, MNULL))) {
+			util_unlink_list(pmadapter->pmoal_handle,
+					 &pmadapter->scan_pending_q,
+					 (pmlan_linked_list)pcmd_node_tmp,
+					 MNULL, MNULL);
+			wlan_insert_cmd_to_free_q(pmadapter, pcmd_node_tmp);
+		}
+		wlan_release_cmd_lock(pmadapter);
+	}
 	LEAVE();
 
 	if (ptlv_temp)
@@ -1974,8 +2023,7 @@ static mlan_status wlan_scan_setup_scan_config(
 		t_u8 oper_class = 1;
 		t_u8 global_oper_class = 0;
 		t_u32 usr_dot_11n_dev_cap;
-
-		if (pmpriv->media_connected) {
+		if (wlan_is_link_media_connected(pmpriv)) {
 			if (pmpriv->config_bands & BAND_A)
 				usr_dot_11n_dev_cap =
 					pmpriv->usr_dot_11n_dev_cap_a;
@@ -1991,7 +2039,8 @@ static mlan_status wlan_scan_setup_scan_config(
 			}
 			wlan_get_curr_oper_class(
 				pmpriv,
-				pmpriv->curr_bss_params.bss_descriptor.channel,
+				pmpriv->links[pmpriv->assoc_link_idx]
+					.curr_bss_params.bss_descriptor.channel,
 				bandwidth, &oper_class, &global_oper_class);
 		}
 		wlan_add_supported_oper_class_ie(pmpriv, &ptlv_pos, oper_class);
@@ -2204,7 +2253,8 @@ static mlan_status wlan_scan_setup_scan_config(
 		/* Check if we are only scanning the current channel */
 		if ((chan_idx == 1) &&
 		    (puser_scan_in->chan_list[0].chan_number ==
-		     pmpriv->curr_bss_params.bss_descriptor.channel)) {
+		     pmpriv->links[pmpriv->assoc_link_idx]
+			     .curr_bss_params.bss_descriptor.channel)) {
 			*pscan_current_only = MTRUE;
 			PRINTM(MINFO, "Scan: Scanning current channel only\n");
 		}
@@ -2826,6 +2876,8 @@ static mlan_status wlan_interpret_bss_desc_with_ie(pmlan_adapter pmadapter,
 			break;
 
 		case DS_PARAM_SET:
+			if (element_len < 1)
+				break;
 			pds_param_set = (IEEEtypes_DsParamSet_t *)pcurrent_ptr;
 
 			pbss_entry->network_type_use = Wlan802_11DS;
@@ -2878,6 +2930,8 @@ static mlan_status wlan_interpret_bss_desc_with_ie(pmlan_adapter pmadapter,
 			break;
 
 		case ERP_INFO:
+			if (element_len < 1)
+				break;
 			perp_info = (IEEEtypes_ERPInfo_t *)pcurrent_ptr;
 			pbss_entry->erp_flags = perp_info->erp_flags;
 			break;
@@ -2925,6 +2979,8 @@ static mlan_status wlan_interpret_bss_desc_with_ie(pmlan_adapter pmadapter,
 			break;
 
 		case VENDOR_SPECIFIC_221:
+			if (element_len < sizeof(wpa_oui))
+				break;
 			pvendor_ie = (IEEEtypes_VendorSpecific_t *)pcurrent_ptr;
 
 			if (!memcmp(pmadapter, pvendor_ie->vend_hdr.oui,
@@ -2964,12 +3020,21 @@ static mlan_status wlan_interpret_bss_desc_with_ie(pmlan_adapter pmadapter,
 				 * element_id:element_len:oui:MAC Address:SSID
 				 * length:SSID
 				 */
-				t_u8 trans_ssid_len = *(
-					pcurrent_ptr +
-					sizeof(IEEEtypes_Header_t) +
-					sizeof(owe_oui) + MLAN_MAC_ADDR_LENGTH);
+				t_u8 trans_ssid_len;
+				if (element_len < (sizeof(owe_oui) +
+						   MLAN_MAC_ADDR_LENGTH + 1)) {
+					bytes_left_for_current_beacon = 0;
+					continue;
+				}
+				trans_ssid_len = *(pcurrent_ptr +
+						   sizeof(IEEEtypes_Header_t) +
+						   sizeof(owe_oui) +
+						   MLAN_MAC_ADDR_LENGTH);
 
-				if (!trans_ssid_len ||
+				if (element_len < (sizeof(owe_oui) +
+						   MLAN_MAC_ADDR_LENGTH + 1 +
+						   trans_ssid_len) ||
+				    !trans_ssid_len ||
 				    trans_ssid_len > MRVDRV_MAX_SSID_LENGTH) {
 					bytes_left_for_current_beacon = 0;
 					continue;
@@ -3935,12 +4000,14 @@ static t_void wlan_ret_802_11_scan_store_beacon(mlan_private *pmpriv,
  *  @brief update beacon buffer of the current bss descriptor
  *
  *  @param pmpriv       A pointer to mlan_private structure
+ *  @param link_idx     Link index
  *
  *  @return             MLAN_STATUS_SUCCESS, otherwise failure
  */
-static mlan_status wlan_update_curr_bcn(mlan_private *pmpriv)
+static mlan_status wlan_update_curr_bcn(mlan_private *pmpriv, t_u8 link_idx)
 {
-	BSSDescriptor_t *pcurr_bss = &pmpriv->curr_bss_params.bss_descriptor;
+	BSSDescriptor_t *pcurr_bss =
+		&pmpriv->links[link_idx].curr_bss_params.bss_descriptor;
 	mlan_status ret = MLAN_STATUS_SUCCESS;
 
 	ENTER();
@@ -4216,12 +4283,13 @@ static t_void wlan_update_chan_rssi(mlan_adapter *pmadapter)
  *    current network.
  *
  *  Debug dump the current scan table contents if compiled accordingly.
+ *  @param link_idx     Link index
  *
  *  @param pmpriv       A pointer to mlan_private structure
  *
  *  @return             N/A
  */
-static t_void wlan_scan_process_results(mlan_private *pmpriv)
+static t_void wlan_scan_process_results(mlan_private *pmpriv, t_u8 link_idx)
 {
 	mlan_adapter *pmadapter = pmpriv->adapter;
 	t_s32 j;
@@ -4232,103 +4300,163 @@ static t_void wlan_scan_process_results(mlan_private *pmpriv)
 
 	ENTER();
 
-	if (pmpriv->media_connected == MTRUE) {
+	if (pmpriv->links[link_idx].media_connected == MTRUE) {
 		j = wlan_find_bssid_in_list(
 			pmpriv,
-			pmpriv->curr_bss_params.bss_descriptor.mac_address,
+			pmpriv->links[link_idx]
+				.curr_bss_params.bss_descriptor.mac_address,
 			pmpriv->bss_mode);
 
 		if (j >= 0) {
-			memcpy_ext(pmadapter, &pmadapter->pscan_table[j].ssid,
-				   &pmpriv->curr_bss_params.bss_descriptor.ssid,
-				   sizeof(mlan_802_11_ssid),
-				   sizeof(mlan_802_11_ssid));
+			memcpy_ext(
+				pmadapter, &pmadapter->pscan_table[j].ssid,
+				&pmpriv->links[link_idx]
+					 .curr_bss_params.bss_descriptor.ssid,
+				sizeof(mlan_802_11_ssid),
+				sizeof(mlan_802_11_ssid));
 			pmadapter->callbacks.moal_spin_lock(
 				pmadapter->pmoal_handle,
 				pmpriv->curr_bcn_buf_lock);
-			pmpriv->curr_bss_params.bss_descriptor.pwpa_ie = MNULL;
-			pmpriv->curr_bss_params.bss_descriptor.wpa_offset = 0;
-			pmpriv->curr_bss_params.bss_descriptor.prsn_ie = MNULL;
-			pmpriv->curr_bss_params.bss_descriptor.rsn_offset = 0;
-			pmpriv->curr_bss_params.bss_descriptor.pwapi_ie = MNULL;
-			pmpriv->curr_bss_params.bss_descriptor.wapi_offset = 0;
+			pmpriv->links[link_idx]
+				.curr_bss_params.bss_descriptor.pwpa_ie = MNULL;
+			pmpriv->links[link_idx]
+				.curr_bss_params.bss_descriptor.wpa_offset = 0;
+			pmpriv->links[link_idx]
+				.curr_bss_params.bss_descriptor.prsn_ie = MNULL;
+			pmpriv->links[link_idx]
+				.curr_bss_params.bss_descriptor.rsn_offset = 0;
+			pmpriv->links[link_idx]
+				.curr_bss_params.bss_descriptor.pwapi_ie =
+				MNULL;
+			pmpriv->links[link_idx]
+				.curr_bss_params.bss_descriptor.wapi_offset = 0;
 
-			pmpriv->curr_bss_params.bss_descriptor.posen_ie = MNULL;
-			pmpriv->curr_bss_params.bss_descriptor.osen_offset = 0;
-			pmpriv->curr_bss_params.bss_descriptor.pmd_ie = MNULL;
-			pmpriv->curr_bss_params.bss_descriptor.md_offset = 0;
-			pmpriv->curr_bss_params.bss_descriptor.pht_cap = MNULL;
-			pmpriv->curr_bss_params.bss_descriptor.ht_cap_offset =
-				0;
-			pmpriv->curr_bss_params.bss_descriptor.pht_info = MNULL;
-			pmpriv->curr_bss_params.bss_descriptor.ht_info_offset =
-				0;
-			pmpriv->curr_bss_params.bss_descriptor.pbss_co_2040 =
+			pmpriv->links[link_idx]
+				.curr_bss_params.bss_descriptor.posen_ie =
 				MNULL;
-			pmpriv->curr_bss_params.bss_descriptor
+			pmpriv->links[link_idx]
+				.curr_bss_params.bss_descriptor.osen_offset = 0;
+			pmpriv->links[link_idx]
+				.curr_bss_params.bss_descriptor.pmd_ie = MNULL;
+			pmpriv->links[link_idx]
+				.curr_bss_params.bss_descriptor.md_offset = 0;
+			pmpriv->links[link_idx]
+				.curr_bss_params.bss_descriptor.pht_cap = MNULL;
+			pmpriv->links[link_idx]
+				.curr_bss_params.bss_descriptor.ht_cap_offset =
+				0;
+			pmpriv->links[link_idx]
+				.curr_bss_params.bss_descriptor.pht_info =
+				MNULL;
+			pmpriv->links[link_idx]
+				.curr_bss_params.bss_descriptor.ht_info_offset =
+				0;
+			pmpriv->links[link_idx]
+				.curr_bss_params.bss_descriptor.pbss_co_2040 =
+				MNULL;
+			pmpriv->links[link_idx]
+				.curr_bss_params.bss_descriptor
 				.bss_co_2040_offset = 0;
-			pmpriv->curr_bss_params.bss_descriptor.pext_cap = MNULL;
-			pmpriv->curr_bss_params.bss_descriptor.ext_cap_offset =
+			pmpriv->links[link_idx]
+				.curr_bss_params.bss_descriptor.pext_cap =
+				MNULL;
+			pmpriv->links[link_idx]
+				.curr_bss_params.bss_descriptor.ext_cap_offset =
 				0;
-			pmpriv->curr_bss_params.bss_descriptor
+			pmpriv->links[link_idx]
+				.curr_bss_params.bss_descriptor
 				.poverlap_bss_scan_param = MNULL;
-			pmpriv->curr_bss_params.bss_descriptor
+			pmpriv->links[link_idx]
+				.curr_bss_params.bss_descriptor
 				.overlap_bss_offset = 0;
-			pmpriv->curr_bss_params.bss_descriptor.pvht_cap = MNULL;
-			pmpriv->curr_bss_params.bss_descriptor.vht_cap_offset =
-				0;
-			pmpriv->curr_bss_params.bss_descriptor.pvht_oprat =
+			pmpriv->links[link_idx]
+				.curr_bss_params.bss_descriptor.pvht_cap =
 				MNULL;
-			pmpriv->curr_bss_params.bss_descriptor.vht_oprat_offset =
+			pmpriv->links[link_idx]
+				.curr_bss_params.bss_descriptor.vht_cap_offset =
 				0;
-			pmpriv->curr_bss_params.bss_descriptor.pvht_txpower =
+			pmpriv->links[link_idx]
+				.curr_bss_params.bss_descriptor.pvht_oprat =
 				MNULL;
-			pmpriv->curr_bss_params.bss_descriptor
+			pmpriv->links[link_idx]
+				.curr_bss_params.bss_descriptor
+				.vht_oprat_offset = 0;
+			pmpriv->links[link_idx]
+				.curr_bss_params.bss_descriptor.pvht_txpower =
+				MNULL;
+			pmpriv->links[link_idx]
+				.curr_bss_params.bss_descriptor
 				.vht_txpower_offset = 0;
-			pmpriv->curr_bss_params.bss_descriptor.pext_pwer =
+			pmpriv->links[link_idx]
+				.curr_bss_params.bss_descriptor.pext_pwer =
 				MNULL;
-			pmpriv->curr_bss_params.bss_descriptor.ext_pwer_offset =
+			pmpriv->links[link_idx]
+				.curr_bss_params.bss_descriptor.ext_pwer_offset =
 				0;
-			pmpriv->curr_bss_params.bss_descriptor.pext_bssload =
+			pmpriv->links[link_idx]
+				.curr_bss_params.bss_descriptor.pext_bssload =
 				MNULL;
-			pmpriv->curr_bss_params.bss_descriptor
+			pmpriv->links[link_idx]
+				.curr_bss_params.bss_descriptor
 				.ext_bssload_offset = 0;
-			pmpriv->curr_bss_params.bss_descriptor.pquiet_chan =
+			pmpriv->links[link_idx]
+				.curr_bss_params.bss_descriptor.pquiet_chan =
 				MNULL;
-			pmpriv->curr_bss_params.bss_descriptor
+			pmpriv->links[link_idx]
+				.curr_bss_params.bss_descriptor
 				.quiet_chan_offset = 0;
-			pmpriv->curr_bss_params.bss_descriptor.poper_mode =
+			pmpriv->links[link_idx]
+				.curr_bss_params.bss_descriptor.poper_mode =
 				MNULL;
-			pmpriv->curr_bss_params.bss_descriptor.oper_mode_offset =
+			pmpriv->links[link_idx]
+				.curr_bss_params.bss_descriptor
+				.oper_mode_offset = 0;
+			pmpriv->links[link_idx]
+				.curr_bss_params.bss_descriptor.phe_cap = MNULL;
+			pmpriv->links[link_idx]
+				.curr_bss_params.bss_descriptor.he_cap_offset =
 				0;
-			pmpriv->curr_bss_params.bss_descriptor.phe_cap = MNULL;
-			pmpriv->curr_bss_params.bss_descriptor.he_cap_offset =
-				0;
-			pmpriv->curr_bss_params.bss_descriptor.phe_oprat =
+			pmpriv->links[link_idx]
+				.curr_bss_params.bss_descriptor.phe_oprat =
 				MNULL;
-			pmpriv->curr_bss_params.bss_descriptor.he_oprat_offset =
+			pmpriv->links[link_idx]
+				.curr_bss_params.bss_descriptor.he_oprat_offset =
 				0;
-			pmpriv->curr_bss_params.bss_descriptor.pmuedca_ie =
+			pmpriv->links[link_idx]
+				.curr_bss_params.bss_descriptor.pmuedca_ie =
 				MNULL;
-			pmpriv->curr_bss_params.bss_descriptor.muedca_offset =
+			pmpriv->links[link_idx]
+				.curr_bss_params.bss_descriptor.muedca_offset =
 				0;
-			pmpriv->curr_bss_params.bss_descriptor.phe_6g_cap =
+			pmpriv->links[link_idx]
+				.curr_bss_params.bss_descriptor.phe_6g_cap =
 				MNULL;
-			pmpriv->curr_bss_params.bss_descriptor.he_6g_cap_offset =
-				0;
-			pmpriv->curr_bss_params.bss_descriptor.prnr_ie = MNULL;
-			pmpriv->curr_bss_params.bss_descriptor.rnr_offset = 0;
-			pmpriv->curr_bss_params.bss_descriptor.prsnx_ie = MNULL;
-			pmpriv->curr_bss_params.bss_descriptor.rsnx_offset = 0;
-			pmpriv->curr_bss_params.bss_descriptor.pmbssid_config =
+			pmpriv->links[link_idx]
+				.curr_bss_params.bss_descriptor
+				.he_6g_cap_offset = 0;
+			pmpriv->links[link_idx]
+				.curr_bss_params.bss_descriptor.prnr_ie = MNULL;
+			pmpriv->links[link_idx]
+				.curr_bss_params.bss_descriptor.rnr_offset = 0;
+			pmpriv->links[link_idx]
+				.curr_bss_params.bss_descriptor.prsnx_ie =
 				MNULL;
-			pmpriv->curr_bss_params.bss_descriptor
+			pmpriv->links[link_idx]
+				.curr_bss_params.bss_descriptor.rsnx_offset = 0;
+			pmpriv->links[link_idx]
+				.curr_bss_params.bss_descriptor.pmbssid_config =
+				MNULL;
+			pmpriv->links[link_idx]
+				.curr_bss_params.bss_descriptor
 				.mbssid_config_offset = 0;
-			pmpriv->curr_bss_params.bss_descriptor.pbeacon_buf =
+			pmpriv->links[link_idx]
+				.curr_bss_params.bss_descriptor.pbeacon_buf =
 				MNULL;
-			pmpriv->curr_bss_params.bss_descriptor.beacon_buf_size =
+			pmpriv->links[link_idx]
+				.curr_bss_params.bss_descriptor.beacon_buf_size =
 				0;
-			pmpriv->curr_bss_params.bss_descriptor
+			pmpriv->links[link_idx]
+				.curr_bss_params.bss_descriptor
 				.beacon_buf_size_max = 0;
 
 			PRINTM(MINFO,
@@ -4337,15 +4465,18 @@ static t_void wlan_scan_process_results(mlan_private *pmpriv)
 			/* Make a copy of current BSSID descriptor */
 			memcpy_ext(
 				pmadapter,
-				&pmpriv->curr_bss_params.bss_descriptor,
+				&pmpriv->links[link_idx]
+					 .curr_bss_params.bss_descriptor,
 				&pmadapter->pscan_table[j],
-				sizeof(pmpriv->curr_bss_params.bss_descriptor),
-				sizeof(pmpriv->curr_bss_params.bss_descriptor));
+				sizeof(pmpriv->links[link_idx]
+					       .curr_bss_params.bss_descriptor),
+				sizeof(pmpriv->links[link_idx]
+					       .curr_bss_params.bss_descriptor));
 
 			pmadapter->callbacks.moal_spin_unlock(
 				pmadapter->pmoal_handle,
 				pmpriv->curr_bcn_buf_lock);
-			wlan_save_curr_bcn(pmpriv);
+			wlan_save_curr_bcn(pmpriv, link_idx);
 		} else {
 			// Apend to the end of scan table
 			if (pmpriv->pcurr_bcn_buf && pmpriv->curr_bcn_size) {
@@ -4357,9 +4488,11 @@ static t_void wlan_scan_process_results(mlan_private *pmpriv)
 				    bss_new_entry) {
 					memcpy_ext(
 						pmadapter, bss_new_entry,
-						&pmpriv->curr_bss_params
+						&pmpriv->links[link_idx]
+							 .curr_bss_params
 							 .bss_descriptor,
-						sizeof(pmpriv->curr_bss_params
+						sizeof(pmpriv->links[link_idx]
+							       .curr_bss_params
 							       .bss_descriptor),
 						sizeof(BSSDescriptor_t));
 					if (pmadapter->num_in_scan_table <
@@ -4411,7 +4544,7 @@ static t_void wlan_scan_process_results(mlan_private *pmpriv)
 	 *   domain info command to the FW.
 	 */
 	if (pmpriv->bss_role == MLAN_BSS_ROLE_STA)
-		wlan_11d_prepare_dnld_domain_info_cmd(pmpriv);
+		wlan_11d_prepare_dnld_domain_info_cmd(pmpriv, link_idx);
 	PRINTM(MMSG, "wlan: SCAN COMPLETED: scanned AP count=%d\n",
 	       pmadapter->num_in_scan_table);
 	LEAVE();
@@ -4868,7 +5001,7 @@ t_s32 wlan_is_network_compatible(mlan_private *pmpriv, t_u32 index, t_u32 mode)
 
 	pbss_desc = &pmadapter->pscan_table[index];
 	/* Don't check for compatibility if roaming */
-	if ((pmpriv->media_connected == MTRUE) &&
+	if ((wlan_is_link_media_connected(pmpriv) == MTRUE) &&
 	    (pmpriv->bss_mode == MLAN_BSS_MODE_INFRA) &&
 	    (pbss_desc->bss_mode == MLAN_BSS_MODE_INFRA)) {
 		LEAVE();
@@ -5716,13 +5849,14 @@ static t_bool wlan_scan_6g_network(mlan_private *pmpriv,
  *     .-------------------------------------------------------------.
  *
  *  @param pmpriv       A pointer to mlan_private structure
+ *  @param link_idx     Link index
  *  @param resp         A pointer to HostCmd_DS_COMMAND
  *  @param pioctl_buf   A pointer to mlan_ioctl_req structure
  *
  *  @return             MLAN_STATUS_SUCCESS or MLAN_STATUS_FAILURE
  */
-mlan_status wlan_ret_802_11_scan(mlan_private *pmpriv, HostCmd_DS_COMMAND *resp,
-				 t_void *pioctl_buf)
+mlan_status wlan_ret_802_11_scan(mlan_private *pmpriv, t_u8 link_idx,
+				 HostCmd_DS_COMMAND *resp, t_void *pioctl_buf)
 {
 	mlan_status ret = MLAN_STATUS_SUCCESS;
 	mlan_adapter *pmadapter = pmpriv->adapter;
@@ -6055,7 +6189,7 @@ mlan_status wlan_ret_802_11_scan(mlan_private *pmpriv, HostCmd_DS_COMMAND *resp,
 		 *   - Remove any bad ssids
 		 *   - Update our current BSS information from scan data
 		 */
-		wlan_scan_process_results(pmpriv);
+		wlan_scan_process_results(pmpriv, link_idx);
 
 		wlan_request_cmd_lock(pmadapter);
 		pmadapter->scan_processing = MFALSE;
@@ -6072,7 +6206,8 @@ mlan_status wlan_ret_802_11_scan(mlan_private *pmpriv, HostCmd_DS_COMMAND *resp,
 		}
 		wlan_release_cmd_lock(pmadapter);
 		pmadapter->bgscan_reported = MFALSE;
-		wlan_recv_event(pmpriv, MLAN_EVENT_ID_DRV_SCAN_REPORT, MNULL);
+		wlan_recv_event(pmpriv, link_idx, MLAN_EVENT_ID_DRV_SCAN_REPORT,
+				MNULL);
 	} else {
 		/* If firmware not ready, do not issue any more scan commands */
 		if (pmadapter->hw_status != WlanHardwareStatusReady) {
@@ -6494,8 +6629,9 @@ static mlan_status wlan_update_nonTx_bss_desc(mlan_adapter *pmadapter,
 				continue;
 			}
 			// coverity[bad_memset:SUPPRESS]
-			memset(pmadapter, (t_u8 *)&pnew_entry->ssid.ssid, 0,
-			       sizeof(mlan_802_11_ssid));
+			// coverity[rw_too_many_arguments:SUPPRESS]
+			memset(pmadapter, (t_u8 *)pnew_entry->ssid.ssid, 0,
+			       sizeof(pnew_entry->ssid.ssid));
 			pnew_entry->ssid.ssid_len = element_len;
 			memcpy_ext(pmadapter, pnew_entry->ssid.ssid,
 				   (pcurrent_ptr + 2), element_len,
@@ -6527,6 +6663,18 @@ static mlan_status wlan_update_nonTx_bss_desc(mlan_adapter *pmadapter,
 		case COUNTRY_INFO:
 			pcountry_info =
 				(IEEEtypes_CountryInfoSet_t *)pcurrent_ptr;
+			if (pcountry_info->len <
+				    sizeof(pcountry_info->country_code) ||
+			    (pcountry_info->len + 2) >
+				    sizeof(IEEEtypes_CountryInfoFullSet_t)) {
+				PRINTM(MERROR,
+				       "NonTx 11D- Err country_info len =%d min=%d max=%d\n",
+				       pcountry_info->len,
+				       sizeof(pcountry_info->country_code),
+				       sizeof(IEEEtypes_CountryInfoFullSet_t));
+				bytes_left = 0;
+				continue;
+			}
 			memcpy_ext(pmadapter, &pnew_entry->country_info,
 				   pcountry_info, pcountry_info->len + 2,
 				   sizeof(pnew_entry->country_info));
@@ -6580,6 +6728,8 @@ static mlan_status wlan_update_nonTx_bss_desc(mlan_adapter *pmadapter,
 			break;
 
 		case VENDOR_SPECIFIC_221:
+			if (element_len < sizeof(wpa_oui))
+				break;
 			pvendor_ie = (IEEEtypes_VendorSpecific_t *)pcurrent_ptr;
 
 			if (!memcmp(pmadapter, pvendor_ie->vend_hdr.oui,
@@ -6620,12 +6770,21 @@ static mlan_status wlan_update_nonTx_bss_desc(mlan_adapter *pmadapter,
 				 * element_id:element_len:oui:MAC Address:SSID
 				 * length:SSID
 				 */
-				t_u8 trans_ssid_len = *(
-					pcurrent_ptr +
-					sizeof(IEEEtypes_Header_t) +
-					sizeof(owe_oui) + MLAN_MAC_ADDR_LENGTH);
+				t_u8 trans_ssid_len;
+				if (element_len < (sizeof(owe_oui) +
+						   MLAN_MAC_ADDR_LENGTH + 1)) {
+					bytes_left = 0;
+					continue;
+				}
+				trans_ssid_len = *(pcurrent_ptr +
+						   sizeof(IEEEtypes_Header_t) +
+						   sizeof(owe_oui) +
+						   MLAN_MAC_ADDR_LENGTH);
 
-				if (!trans_ssid_len ||
+				if (element_len < (sizeof(owe_oui) +
+						   MLAN_MAC_ADDR_LENGTH + 1 +
+						   trans_ssid_len) ||
+				    !trans_ssid_len ||
 				    trans_ssid_len > MRVDRV_MAX_SSID_LENGTH) {
 					bytes_left = 0;
 					continue;
@@ -6986,6 +7145,9 @@ static void wlan_gen_multi_bssid_by_bssid_index(pmlan_adapter pmadapter,
 	t_u8 new_bssid[6];
 	t_u8 bssid_a;
 	t_u8 src_bssid[6];
+
+	if (max_bssid_indicator == 0 || max_bssid_indicator > 8)
+		return;
 
 	memcpy_ext(pmadapter, (t_u8 *)src_bssid, pbss_entry->mac_address,
 		   sizeof(mlan_802_11_mac_addr), sizeof(src_bssid));
@@ -7724,6 +7886,10 @@ static t_void wlan_parse_multi_bssid_ie(mlan_private *pmpriv,
 			PRINTM(MERROR, "Invalid NonTx BSSID IE\n");
 			break;
 		}
+		if (pbssid_profile->ieee_hdr.len == 0) {
+			PRINTM(MERROR, "Invalid NonTx BSSID IE length\n");
+			break;
+		}
 		length = pbssid_profile->ieee_hdr.len + 2;
 		if (bytes_left < (t_u32)length) {
 			PRINTM(MERROR, "Invalid NonTx BSSID IE length\n");
@@ -8069,12 +8235,13 @@ done:
  *  @brief This function handles the event extended scan report
  *
  *  @param pmpriv       A pointer to mlan_private structure
+ *  @param link_idx     Link index
  *  @param pmbuf        A pointer to mlan_buffer
  *
  *  @return             MLAN_STATUS_SUCCESS or MLAN_STATUS_FAILURE
  */
 mlan_status wlan_handle_event_ext_scan_report(mlan_private *pmpriv,
-					      mlan_buffer *pmbuf)
+					      t_u8 link_idx, mlan_buffer *pmbuf)
 {
 	mlan_adapter *pmadapter = pmpriv->adapter;
 	mlan_callbacks *pcb = &pmadapter->callbacks;
@@ -8136,7 +8303,7 @@ mlan_status wlan_handle_event_ext_scan_report(mlan_private *pmpriv,
 			 *   - Remove any bad ssids
 			 *   - Update our current BSS information from scan data
 			 */
-			wlan_scan_process_results(pmpriv);
+			wlan_scan_process_results(pmpriv, link_idx);
 			wlan_request_cmd_lock(pmadapter);
 			pmadapter->scan_processing = MFALSE;
 			pmadapter->scan_state |= SCAN_STATE_SCAN_COMPLETE;
@@ -8154,8 +8321,8 @@ mlan_status wlan_handle_event_ext_scan_report(mlan_private *pmpriv,
 			wlan_release_cmd_lock(pmadapter);
 
 			pmadapter->bgscan_reported = MFALSE;
-			wlan_recv_event(pmpriv, MLAN_EVENT_ID_DRV_SCAN_REPORT,
-					MNULL);
+			wlan_recv_event(pmpriv, link_idx,
+					MLAN_EVENT_ID_DRV_SCAN_REPORT, MNULL);
 		} else {
 			/* If firmware not ready, do not issue any more scan
 			 * commands
@@ -8205,12 +8372,13 @@ mlan_status wlan_handle_event_ext_scan_report(mlan_private *pmpriv,
  *  @brief This function handles the event extended scan status
  *
  *  @param pmpriv       A pointer to mlan_private structure
+ *  @param link_idx     Link index
  *  @param pmbuf        A pointer to mlan_buffer
  *
  *  @return             MLAN_STATUS_SUCCESS or MLAN_STATUS_FAILURE
  */
 mlan_status wlan_handle_event_ext_scan_status(mlan_private *pmpriv,
-					      mlan_buffer *pmbuf)
+					      t_u8 link_idx, mlan_buffer *pmbuf)
 {
 	mlan_adapter *pmadapter = pmpriv->adapter;
 	mlan_status ret = MLAN_STATUS_SUCCESS;
@@ -8342,7 +8510,7 @@ done:
 	 *   - Remove any bad ssids
 	 *   - Update our current BSS information from scan data
 	 */
-	wlan_scan_process_results(pmpriv);
+	wlan_scan_process_results(pmpriv, link_idx);
 	/** Complete scan ioctl */
 	wlan_request_cmd_lock(pmadapter);
 	pmadapter->scan_processing = MFALSE;
@@ -8351,7 +8519,12 @@ done:
 	pmadapter->pscan_ioctl_req = MNULL;
 	/* Need to indicate IOCTL complete */
 	if (pioctl_req != MNULL) {
-		pioctl_req->status_code = MLAN_ERROR_NO_ERROR;
+		if (status) {
+			/* scan cancelled by FW */
+			pioctl_req->status_code = MLAN_ERROR_CMD_CANCEL;
+		} else {
+			pioctl_req->status_code = MLAN_ERROR_NO_ERROR;
+		}
 		/* Indicate ioctl complete */
 		pcb->moal_ioctl_complete(pmadapter->pmoal_handle, pioctl_req,
 					 MLAN_STATUS_SUCCESS);
@@ -8360,7 +8533,8 @@ done:
 	wlan_move_cmd_to_cmd_pending_q(pmadapter);
 	pmadapter->bgscan_reported = MFALSE;
 	if (!status)
-		wlan_recv_event(pmpriv, MLAN_EVENT_ID_DRV_SCAN_REPORT, MNULL);
+		wlan_recv_event(pmpriv, link_idx, MLAN_EVENT_ID_DRV_SCAN_REPORT,
+				MNULL);
 	LEAVE();
 	return ret;
 }
@@ -8426,7 +8600,7 @@ static t_u8 wlan_bgscan_create_channel_list(
 	for (region_idx = 0; region_idx < NELEMENTS(pmadapter->region_channel);
 	     region_idx++) {
 		if (wlan_11d_is_enabled(pmpriv) &&
-		    pmpriv->media_connected != MTRUE) {
+		    wlan_is_link_media_connected(pmpriv) != MTRUE) {
 			/* Scan all the supported chan for the first scan */
 			if (!pmadapter->universal_channel[region_idx].valid)
 				continue;
@@ -8873,8 +9047,7 @@ mlan_status wlan_cmd_bgscan_config(mlan_private *pmpriv,
 		t_u8 oper_class = 1;
 		t_u32 usr_dot_11n_dev_cap;
 		t_u8 global_oper_class = 0;
-
-		if (pmpriv->media_connected) {
+		if (wlan_is_link_media_connected(pmpriv)) {
 			if (pmpriv->config_bands & BAND_A)
 				usr_dot_11n_dev_cap =
 					pmpriv->usr_dot_11n_dev_cap_a;
@@ -8890,7 +9063,8 @@ mlan_status wlan_cmd_bgscan_config(mlan_private *pmpriv,
 			}
 			wlan_get_curr_oper_class(
 				pmpriv,
-				pmpriv->curr_bss_params.bss_descriptor.channel,
+				pmpriv->links[pmpriv->assoc_link_idx]
+					.curr_bss_params.bss_descriptor.channel,
 				bandwidth, &oper_class, &global_oper_class);
 		}
 		len = wlan_add_supported_oper_class_ie(pmpriv, &tlv,
@@ -9082,12 +9256,13 @@ mlan_status wlan_ret_bgscan_config(mlan_private *pmpriv,
 /**
  *  @brief This function handles the command response of bgscan_query
  *  @param pmpriv       A pointer to mlan_private structure
+ *  @param link_idx     Link index
  *  @param resp         A pointer to HostCmd_DS_COMMAND
  *  @param pioctl_buf   A pointer to mlan_ioctl_req structure
  *
  *  @return             MLAN_STATUS_SUCCESS or MLAN_STATUS_FAILURE
  */
-mlan_status wlan_ret_802_11_bgscan_query(mlan_private *pmpriv,
+mlan_status wlan_ret_802_11_bgscan_query(mlan_private *pmpriv, t_u8 link_idx,
 					 HostCmd_DS_COMMAND *resp,
 					 mlan_ioctl_req *pioctl_buf)
 {
@@ -9099,7 +9274,7 @@ mlan_status wlan_ret_802_11_bgscan_query(mlan_private *pmpriv,
 		pmadapter->pchan_stats[i].cca_scan_duration = 0;
 	pmadapter->idx_chan_stats = 0;
 
-	wlan_ret_802_11_scan(pmpriv, resp, MNULL);
+	wlan_ret_802_11_scan(pmpriv, link_idx, resp, MNULL);
 	if (pioctl_buf) {
 		pscan = (mlan_ds_scan *)pioctl_buf->pbuf;
 		pscan->param.scan_resp.pscan_table =
@@ -9413,14 +9588,16 @@ done:
  *    - the current ssid was the last entry of the scan table and overloaded.
  *
  *  @param pmpriv       A pointer to mlan_private structure
+ *  @param link_idx     Link index
  *
  *  @return             N/A
  */
-t_void wlan_save_curr_bcn(mlan_private *pmpriv)
+t_void wlan_save_curr_bcn(mlan_private *pmpriv, t_u8 link_idx)
 {
 	mlan_adapter *pmadapter = pmpriv->adapter;
 	mlan_callbacks *pcb = (pmlan_callbacks)&pmadapter->callbacks;
-	BSSDescriptor_t *pcurr_bss = &pmpriv->curr_bss_params.bss_descriptor;
+	BSSDescriptor_t *pcurr_bss =
+		&pmpriv->links[link_idx].curr_bss_params.bss_descriptor;
 	mlan_status ret = MLAN_STATUS_SUCCESS;
 
 	ENTER();
@@ -9459,7 +9636,7 @@ t_void wlan_save_curr_bcn(mlan_private *pmpriv)
 			}
 		}
 	}
-	wlan_update_curr_bcn(pmpriv);
+	wlan_update_curr_bcn(pmpriv, link_idx);
 	pcb->moal_spin_unlock(pmadapter->pmoal_handle,
 			      pmpriv->curr_bcn_buf_lock);
 

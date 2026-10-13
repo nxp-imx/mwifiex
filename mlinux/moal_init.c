@@ -1212,22 +1212,26 @@ static mlan_status parse_cfg_read_block(t_u8 *data, t_u32 size,
 				goto err;
 
 			if (IS_PCIE(handle->card_type)) {
-				if (out_data)
+				moal_extflg_clear(handle, EXT_PM_KEEP_POWER);
+				moal_extflg_clear(handle, EXT_PM_KEEP_POWER2);
+				if (out_data == 1)
 					moal_extflg_set(handle,
 							EXT_PM_KEEP_POWER);
-				else
-					moal_extflg_clear(handle,
-							  EXT_PM_KEEP_POWER);
+				else if (out_data == 2)
+					moal_extflg_set(handle,
+							EXT_PM_KEEP_POWER2);
 			} else {
 				moal_extflg_set(handle, EXT_PM_KEEP_POWER);
 				if (!out_data)
 					PRINTM(MMSG,
 					       "pm_keep_power=0 config is not eligible for SDIO/USB");
 			}
-			PRINTM(MMSG, "pm_keep_power %s\n",
+			PRINTM(MMSG, "pm_keep_power=%d (%s)\n", out_data,
 			       moal_extflg_isset(handle, EXT_PM_KEEP_POWER) ?
-				       "on" :
-				       "off");
+				       "on (Host Sleep)" :
+			       moal_extflg_isset(handle, EXT_PM_KEEP_POWER2) ?
+				       "externally power-cycled (ECU PDn, interfaces+DMA intact)" :
+				       "off (FLR)");
 		}
 #if defined(SDIO) && defined(SDIO_SUSPEND_RESUME)
 		else if (strncmp(line, "shutdown_hs", strlen("shutdown_hs")) ==
@@ -1339,8 +1343,8 @@ static mlan_status parse_cfg_read_block(t_u8 *data, t_u32 size,
 				memset(handle->mode_psd_file, 0,
 				       sizeof(handle->mode_psd_file));
 				moal_strncpy(handle->mode_psd_file,
-					params->txpwrlimit_cfg,
-					sizeof(handle->mode_psd_file) - 1);
+					     params->txpwrlimit_cfg,
+					     sizeof(handle->mode_psd_file) - 1);
 				handle->mode_psd_file
 					[sizeof(handle->mode_psd_file) - 1] =
 					'\0';
@@ -2242,8 +2246,12 @@ static void woal_setup_module_param(moal_handle *handle, moal_mod_para *params)
 		handle->params.gpiopin = params->gpiopin;
 #endif
 	if (IS_PCIE(handle->card_type)) {
-		if (pm_keep_power)
+		moal_extflg_clear(handle, EXT_PM_KEEP_POWER);
+		moal_extflg_clear(handle, EXT_PM_KEEP_POWER2);
+		if (pm_keep_power == 1)
 			moal_extflg_set(handle, EXT_PM_KEEP_POWER);
+		else if (pm_keep_power == 2)
+			moal_extflg_set(handle, EXT_PM_KEEP_POWER2);
 	} else {
 		moal_extflg_set(handle, EXT_PM_KEEP_POWER);
 		if (!pm_keep_power)
@@ -2297,8 +2305,9 @@ static void woal_setup_module_param(moal_handle *handle, moal_mod_para *params)
 
 	if (handle->params.txpwrlimit_cfg) {
 		memset(handle->mode_psd_file, 0, sizeof(handle->mode_psd_file));
-		moal_strncpy(handle->mode_psd_file, handle->params.txpwrlimit_cfg,
-			sizeof(handle->mode_psd_file) - 1);
+		moal_strncpy(handle->mode_psd_file,
+			     handle->params.txpwrlimit_cfg,
+			     sizeof(handle->mode_psd_file) - 1);
 		handle->mode_psd_file[sizeof(handle->mode_psd_file) - 1] = '\0';
 		PRINTM(MINFO, "Mode PSD file name: %s", handle->mode_psd_file);
 	}
@@ -2503,8 +2512,8 @@ static void woal_setup_module_param(moal_handle *handle, moal_mod_para *params)
 	if (params)
 		handle->params.tpe_ie_ignore = params->tpe_ie_ignore;
 	handle->params.make_before_break = make_before_break;
-	handle->params.amsdu_rx_size = amsdu_8k_rx ? MLAN_RX_DATA_BUF_SIZE_8K :
-						     MLAN_RX_DATA_BUF_SIZE_4K;
+	handle->params.amsdu_rx_size =
+		amsdu_8k_rx ? MLAN_RX_DATA_BUF_SIZE_8K : MLAN_RX_DATA_BUF_SIZE;
 
 #ifdef SECURE_HOST
 	handle->params.secure_host = secure_host;
@@ -3628,7 +3637,9 @@ MODULE_PARM_DESC(
 #endif
 
 module_param(pm_keep_power, int, 0);
-MODULE_PARM_DESC(pm_keep_power, "1: PM keep power; 0: PM no power");
+MODULE_PARM_DESC(
+	pm_keep_power,
+	"1: PM keep power; 0: PM no power (FLR); 2: PM no power, keep driver loaded (ECU PDn)");
 #ifdef SDIO_SUSPEND_RESUME
 module_param(shutdown_hs, int, 0);
 MODULE_PARM_DESC(shutdown_hs,
@@ -4002,6 +4013,7 @@ MODULE_PARM_DESC(bandctrl,
 module_param(amsdu_8k_rx, int, 0);
 MODULE_PARM_DESC(amsdu_8k_rx,
 		 "1: support AMPDU 8K RX; 0: just support AMPDU 4K RX");
+
 module_param(probe_req_rand_sn, int, 0);
 MODULE_PARM_DESC(
 	probe_req_rand_sn,

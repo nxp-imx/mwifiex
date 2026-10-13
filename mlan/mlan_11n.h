@@ -43,8 +43,10 @@ void wlan_show_dot11ndevcap(pmlan_adapter pmadapter, t_u32 cap);
 void wlan_show_devmcssupport(pmlan_adapter pmadapter, t_u8 support);
 /** Handle the command response of a delete block ack request */
 mlan_status wlan_ret_11n_delba(mlan_private *priv, HostCmd_DS_COMMAND *resp);
+/** Handle the command response error case */
+void wlan_ret_11n_addba_req_error(mlan_private *priv, HostCmd_DS_COMMAND *resp);
 /** Handle the command response of an add block ack request */
-mlan_status wlan_ret_11n_addba_req(mlan_private *priv,
+mlan_status wlan_ret_11n_addba_req(mlan_private *priv, t_u8 link_idx,
 				   HostCmd_DS_COMMAND *resp);
 /** Handle the command response of 11ncfg command */
 mlan_status wlan_ret_11n_cfg(pmlan_private pmpriv, HostCmd_DS_COMMAND *resp,
@@ -110,7 +112,7 @@ int wlan_get_txbastream_tbl(mlan_private *priv, tx_ba_stream_tbl *buf);
 /** send delba */
 void wlan_11n_delba(mlan_private *priv, int tid);
 /** update amdpdu tx win size */
-void wlan_update_ampdu_txwinsize(pmlan_adapter pmadapter);
+void wlan_update_ampdu_txwinsize(pmlan_adapter pmadapter, t_u8 link_idx);
 /** Minimum number of AMSDU */
 #define MIN_NUM_AMSDU 2
 /** AMSDU Aggr control cmd resp */
@@ -445,6 +447,28 @@ static INLINE int wlan_is_11n_enabled(mlan_private *priv, t_u8 *ra)
 			ret = is_station_11n_enabled(priv, ra);
 	}
 #endif /* UAP_SUPPORT */
+	LEAVE();
+	return ret;
+}
+
+/**
+ *  @brief This function checks whether 11n is supported by peer
+ *
+ *  @param priv     A pointer to mlan_private
+ *
+ *  @return         MTRUE or MFALSE
+ */
+static INLINE int wlan_is_peer_11n_enabled(mlan_private *priv)
+{
+	int ret = MFALSE;
+	t_u8 i;
+	ENTER();
+	for (i = 0; i < MLAN_MAX_LINK_NUM; i++) {
+		if (IS_11N_ENABLED(priv, i)) {
+			ret = MTRUE;
+			break;
+		}
+	}
 	LEAVE();
 	return ret;
 }

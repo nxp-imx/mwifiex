@@ -65,6 +65,12 @@
 #define NXP_ETH_P_WAPI 0x88B4
 
 #include <linux/crc32.h>
+#include <linux/ip.h>
+#include <linux/ipv6.h>
+#include <linux/skbuff.h>
+#include <net/dsfield.h>
+
+#include "moal_llde.h"
 
 #if defined(UAP_SUPPORT) && defined(XDP_SUPPORT)
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 1, 0)
@@ -1049,7 +1055,7 @@ void moal_tp_accounting_rx_param(t_void *pmoal, unsigned int type,
 	case 0: // Rx interrupt
 		phandle->tp_acnt.rx_intr_cnt++;
 		break;
-	case 1: // rx_pkts_queued
+	case 1: // rx pending
 		phandle->tp_acnt.rx_pending = rsvd1;
 		break;
 	case 2: // paused
@@ -1074,6 +1080,12 @@ void moal_tp_accounting_rx_param(t_void *pmoal, unsigned int type,
 		break;
 	case 8: // tx stop queue count
 		phandle->tp_acnt.tx_stop_queue_cnt++;
+		break;
+	case 9: // rx process count
+		phandle->tp_acnt.rx_process_cnt++;
+		break;
+	case 10: // rx packets queued
+		phandle->tp_acnt.rx_pkts_queued = rsvd1;
 		break;
 
 	default:
@@ -1180,6 +1192,9 @@ mlan_status moal_get_hw_spec_complete(t_void *pmoal, mlan_status status,
 	defined(SD9177)
 	size_t drv_ver_len = strlen(driver_version);
 #endif
+#ifdef USB
+	struct usb_card_rec *cardp = (struct usb_card_rec *)handle->card;
+#endif
 	ENTER();
 	if (status == MLAN_STATUS_SUCCESS) {
 		PRINTM(MCMND, "Get Hw Spec done, fw_cap=0x%x\n", phw->fw_cap);
@@ -1261,12 +1276,25 @@ mlan_status moal_get_hw_spec_complete(t_void *pmoal, mlan_status status,
 					       strlen(CARD_PCIEIW623),
 					       sizeof(driver_version));
 				}
-			} else if (!(phw->fw_cap_ext & MBIT(14))) {
+			} else if (!handle->second_mac &&
+				   !(phw->fw_cap_ext & MBIT(14))) {
 				/**
 				 *  Special/Temporary handling to manage the
 				 * driver version string to identify AW693/692
 				 * based on fw_cap value set by Fw. Note: 692 is
 				 * the same as 693 but w/o 6G support
+				 *
+				 *  WSW-71720: The 6G capability bit (MBIT(14))
+				 * is a per-MAC attribute. On an AW693 dual-MAC
+				 * (BBUD2) part only the primary MAC carries the
+				 * 6G radio, so the second MAC legitimately
+				 *  reports bit14=0. The chip identifier must
+				 * not be relabelled to AW692 for the second
+				 * MAC, otherwise the BBUD2 interfaces
+				 *  (mmlan0/muap0/mwfd0) wrongly show PCIEAW692
+				 * while the base interfaces show PCIEAW693 on
+				 * the same AW693 chip. Only relabel based on
+				 * the primary MAC's capability.
 				 */
 				if (strlen(CARD_PCIEAW692) <
 				    sizeof(driver_version)) {
@@ -1379,7 +1407,29 @@ mlan_status moal_get_hw_spec_complete(t_void *pmoal, mlan_status status,
 		}
 		PRINTM(MCMND, "org_drv_mode=0x%x drv_mode=0x%x\n", drv_mode,
 		       handle->params.drv_mode);
-
+#ifdef USB
+		if (IS_USB(handle->card_type)) {
+			if (phw->rx_buf_size != cardp->rx_data_size) {
+				if (atomic_read(&cardp->rx_data_urb_pending)) {
+					for (i = 0; i < MVUSB_RX_DATA_URB;
+					     i++) {
+						if (cardp->rx_data_list[i].urb) {
+							usb_kill_urb(
+								cardp->rx_data_list[i]
+									.urb);
+						}
+					}
+				}
+				cardp->rx_data_size = phw->rx_buf_size;
+				/* Ensure the next data URBs will use the
+				 * modified parameters */
+				if (!atomic_read(&cardp->rx_data_urb_pending)) {
+					/* Submit multiple Rx data URBs */
+					woal_usb_submit_rx_data_urbs(handle);
+				}
+			}
+		}
+#endif
 		moal_memcpy_ext(handle, &(handle->hw_info), phw,
 				sizeof(mlan_hw_info), sizeof(mlan_hw_info));
 	}
@@ -1481,6 +1531,16 @@ mlan_status moal_ioctl_complete(t_void *pmoal, pmlan_ioctl_req pioctl_req,
 		       pioctl_req, pioctl_req->req_id,
 		       (*(t_u32 *)pioctl_req->pbuf), (int)pioctl_req->action,
 		       status, pioctl_req->status_code);
+
+#ifdef STA_CFG80211
+	/* Cancel scan_timeout_work when FW reports scan cancelled */
+	if (pioctl_req->req_id == MLAN_IOCTL_SCAN &&
+	    pioctl_req->status_code == MLAN_ERROR_CMD_CANCEL) {
+		PRINTM(MEVENT,
+		       "Scan cancelled by FW, cancel scan_timeout_work\n");
+		cancel_delayed_work(&handle->scan_timeout_work);
+	}
+#endif
 
 	spin_lock_irqsave(&handle->driver_lock, flags);
 	wait = (wait_queue *)pioctl_req->reserved_1;
@@ -1604,6 +1664,7 @@ mlan_status moal_send_packet_complete(t_void *pmoal, pmlan_buffer pmbuf,
 				if (status == MLAN_STATUS_SUCCESS) {
 					priv->stats.tx_packets++;
 					priv->stats.tx_bytes += skb->len;
+					priv->num_tx_timeout = 0;
 #if defined(STA_CFG80211) || defined(UAP_CFG80211)
 #if CFG80211_VERSION_CODE >= KERNEL_VERSION(3, 14, 0)
 					if (drvdbg & MDAT_D)
@@ -1665,8 +1726,8 @@ mlan_status moal_send_packet_complete(t_void *pmoal, pmlan_buffer pmbuf,
 						if ((GET_BSS_ROLE(
 							     handle->priv[i]) ==
 						     MLAN_BSS_ROLE_STA) &&
-						    (handle->priv[i]
-							     ->media_connected ||
+						    (moal_is_link_media_connected(
+							     handle->priv[i]) ||
 						     priv->is_adhoc_link_sensed)) {
 							woal_wake_queue(
 								handle->priv[i]
@@ -1677,8 +1738,8 @@ mlan_status moal_send_packet_complete(t_void *pmoal, pmlan_buffer pmbuf,
 						if ((GET_BSS_ROLE(
 							     handle->priv[i]) ==
 						     MLAN_BSS_ROLE_UAP) &&
-						    (handle->priv[i]
-							     ->media_connected)) {
+						    (moal_is_link_media_connected(
+							    handle->priv[i]))) {
 							woal_wake_queue(
 								handle->priv[i]
 									->netdev);
@@ -1921,11 +1982,13 @@ t_u8 ru_signal_52[9] = {0xff, 0x01, 0xff, 0x01, 0xff, 0x01, 0xff, 0x01, 0x04};
  *
  *  @param handle Pointer to the MOAL context
  *  @param pmbuf    Pointer to mlan_buffer
+ *  @param rx_buf_size hw receive buffer size
  *
  *  @return  MLAN_STATUS_SUCCESS/MLAN_STATUS_PENDING/MLAN_STATUS_FAILURE
  */
 static mlan_status moal_recv_packet_to_mon_if(moal_handle *handle,
-					      pmlan_buffer pmbuf)
+					      pmlan_buffer pmbuf,
+					      t_u16 rx_buf_size)
 {
 	mlan_status status = MLAN_STATUS_SUCCESS;
 	struct sk_buff *skb = NULL;
@@ -2624,6 +2687,11 @@ static struct net_device *moal_get_netdev_from_stalist(moal_private *priv,
 	station_node *sta_node = NULL;
 
 	ENTER();
+	if (!aid || aid > MAX_STA_COUNT) {
+		PRINTM(MERROR, "Easymesh: invalid aid=%u\n", aid);
+		LEAVE();
+		return NULL;
+	}
 	sta_node = priv->vlan_sta_list[(aid - 1) % MAX_STA_COUNT];
 	if (sta_node) {
 		LEAVE();
@@ -2915,8 +2983,10 @@ static struct sk_buff *woal_process_xdp(moal_private *priv,
 	int ret = 0;
 
 	page = dev_alloc_page();
-	if (unlikely(!page))
+	if (unlikely(!page)) {
 		netdev_err(ndev, "page alloc failed\n");
+		return NULL;
+	}
 
 	data = page_address(page);
 
@@ -2959,22 +3029,74 @@ static struct sk_buff *woal_process_xdp(moal_private *priv,
 #endif
 #endif
 
+#ifdef UAP_SUPPORT
+/**
+ *  @brief This function process incoming packet to validate llde traffic
+ *
+ *  @param pmoal pointer to the MOAL context
+ *  @param pmbuf pointer to the mlan buffer structure
+ *  @param skb   pointer to sk_buff
+ *
+ *  @return	 N/A
+ */
+static void moal_process_llde(moal_private *priv, pmlan_buffer pmbuf,
+			      struct sk_buff *skb, struct ethhdr *ethh)
+{
+	struct iphdr *iph = NULL;
+	struct ipv6hdr *ipv6 = NULL;
+	u32 dscp = 0;
+	enum wmm_ac ac = tid_to_ac(pmbuf->priority);
+
+	if (memcmp(ethh->h_dest, priv->current_addr, ETH_ALEN) == 0) {
+		if (ntohs(ethh->h_proto) == ETH_P_IP) {
+			iph = (struct iphdr *)(skb->data +
+					       sizeof(struct ethhdr));
+			dscp = iph->tos >> 2;
+		} else if (ntohs(ethh->h_proto) == ETH_P_IPV6) {
+			ipv6 = (struct ipv6hdr *)(skb->data +
+						  sizeof(struct ethhdr));
+			dscp = ((ipv6->priority << 4) |
+				(ipv6->flow_lbl[0] >> 4)) >>
+			       2;
+		}
+
+		if (ntohs(ethh->h_proto) == ETH_P_IP ||
+		    ntohs(ethh->h_proto) == ETH_P_IPV6) {
+			PRINTM(MINFO,
+			       "Packet destined for self MAC " MACSTR
+			       " %d %d %d\n",
+			       MAC2STR(ethh->h_dest), ethh->h_proto, dscp, ac);
+			if ((ac == AC_VI && dscp == DSCP_CS4) ||
+			    (ac == AC_VO &&
+			     (dscp == DSCP_CS4 || dscp == DSCP_CS5)) ||
+			    (ac == AC_VO &&
+			     (dscp == DSCP_CS6 || dscp == DSCP_CS7))) {
+				woal_llde_sta_update_pkt(priv->llde_sampler,
+							 ethh->h_source);
+			}
+		}
+	}
+}
+#endif
+
 /**
  *  @brief This function uploads the packet to the network stack
  *
  *  @param pmoal Pointer to the MOAL context
  *  @param pmbuf    Pointer to the mlan buffer structure
+ *  @param rx_buf_size  hardware receive buffer size
  *
  *  @return         MLAN_STATUS_SUCCESS or MLAN_STATUS_FAILURE
  */
-mlan_status moal_recv_packet(t_void *pmoal, pmlan_buffer pmbuf)
+mlan_status moal_recv_packet(t_void *pmoal, pmlan_buffer pmbuf,
+			     t_u16 rx_buf_size)
 {
 	mlan_status status = MLAN_STATUS_SUCCESS;
 	moal_private *priv = NULL;
 	struct sk_buff *skb = NULL;
 	moal_handle *handle = (moal_handle *)pmoal;
 #if defined(USB) || defined(PCIE)
-	t_u32 max_rx_data_size = handle->params.amsdu_rx_size;
+	t_u32 max_rx_data_size = rx_buf_size;
 #endif
 	dot11_rxcontrol rxcontrol;
 	t_u8 rx_info_flag = MFALSE;
@@ -2986,6 +3108,7 @@ mlan_status moal_recv_packet(t_void *pmoal, pmlan_buffer pmbuf)
 	t_u16 aid = 0;
 #endif
 #endif
+	t_u8 msg_type = 0;
 
 	ENTER();
 	if (pmbuf) {
@@ -3003,9 +3126,8 @@ mlan_status moal_recv_packet(t_void *pmoal, pmlan_buffer pmbuf)
 						MAX(MLAN_USB_MAX_PKT_SIZE,
 						    cardp->rx_deaggr_ctrl
 							    .aggr_align);
-					max_rx_data_size = MAX(
-						max_rx_data_size,
-						handle->params.amsdu_rx_size);
+					max_rx_data_size = MAX(max_rx_data_size,
+							       rx_buf_size);
 				}
 			}
 		}
@@ -3041,7 +3163,7 @@ mlan_status moal_recv_packet(t_void *pmoal, pmlan_buffer pmbuf)
 #if CFG80211_VERSION_CODE >= KERNEL_VERSION(3, 8, 0)
 				if (pmbuf->flags & MLAN_BUF_FLAG_NET_MONITOR) {
 					status = moal_recv_packet_to_mon_if(
-						pmoal, pmbuf);
+						pmoal, pmbuf, rx_buf_size);
 					if (status == MLAN_STATUS_PENDING)
 						atomic_dec(
 							&handle->mbufalloc_count);
@@ -3107,11 +3229,13 @@ mlan_status moal_recv_packet(t_void *pmoal, pmlan_buffer pmbuf)
 			}
 			ethh = (struct ethhdr *)(skb->data);
 			if (ntohs(ethh->h_proto) == ETH_P_PAE) {
+				msg_type = mlan_get_eapol_msg_type(skb->data,
+								   skb->len);
 				PRINTM(MEVENT,
-				       "wlan: %s Rx EAPOL pkt from " MACSTR
+				       "wlan[%d]: %s Rx EAPOL[%d] pkt from " MACSTR
 				       "\n",
-				       priv->netdev->name,
-				       MAC2STR(ethh->h_source));
+				       pmbuf->link_idx, priv->netdev->name,
+				       msg_type, MAC2STR(ethh->h_source));
 #if CFG80211_VERSION_CODE >= KERNEL_VERSION(3, 8, 0)
 				priv->deauth_evt_cnt = 0;
 #endif
@@ -3182,6 +3306,14 @@ mlan_status moal_recv_packet(t_void *pmoal, pmlan_buffer pmbuf)
 					}
 				}
 			}
+
+#ifdef UAP_SUPPORT
+			if (priv->phandle->params.wacp_mode &&
+			    mlan_is_llde_sta(priv->phandle->pmlan_adapter,
+					     ethh->h_source))
+				moal_process_llde(priv, pmbuf, skb, ethh);
+#endif
+
 			if (!netdev)
 				netdev = priv->netdev;
 			skb->dev = netdev;
@@ -3424,8 +3556,9 @@ int woal_check_media_connected(t_void *pmoal)
 		pmpriv = pmhandle->priv[i];
 		if (!pmpriv)
 			continue;
-		if (pmpriv->media_connected == MTRUE)
+		if (moal_is_link_media_connected(pmpriv) == MTRUE) {
 			return MTRUE;
+		}
 	}
 	return MFALSE;
 }
@@ -3827,10 +3960,10 @@ static void woal_send_bss_scan_result_event(moal_private *priv)
 /**
  *  @brief This function handles event receive
  *
- *  @param pmoal Pointer to the MOAL context
- *  @param pmevent  Pointer to the mlan event structure
+ *  @param pmoal     Pointer to the MOAL context
+ *  @param pmevent   Pointer to the mlan event structure
  *
- *  @return         MLAN_STATUS_SUCCESS
+ *  @return          MLAN_STATUS_SUCCESS
  */
 mlan_status moal_recv_event(t_void *pmoal, pmlan_event pmevent)
 {
@@ -3841,7 +3974,11 @@ mlan_status moal_recv_event(t_void *pmoal, pmlan_event pmevent)
 #if defined(STA_SUPPORT) || defined(UAP_SUPPORT)
 	moal_private *pmpriv = NULL;
 #endif
+#ifdef UAP_CFG80211
+#if CFG80211_VERSION_CODE >= KERNEL_VERSION(3, 14, 0)
 	t_u8 chanWidth = 0;
+#endif
+#endif
 #if defined(STA_CFG80211)
 #if CFG80211_VERSION_CODE >= KERNEL_VERSION(3, 0, 0)
 #endif
@@ -3894,11 +4031,10 @@ mlan_status moal_recv_event(t_void *pmoal, pmlan_event pmevent)
 	wifi_chan_avoid_list_t *pwifi_chan_info = NULL;
 	char iwevent_str[256];
 	addba_timeout_event *evtbuf = NULL;
-
 	t_u8 auto_fw_dump = MFALSE;
 	static int fw_reset_cnt;
 	t_u8 fw_reset_time = 0;
-
+	t_u8 link_idx = pmevent->link_idx;
 	ENTER();
 	if (pmevent->event_id == MLAN_EVENT_ID_FW_DUMP_INFO) {
 		if (!handle->is_fw_dump_timer_set) {
@@ -4016,7 +4152,7 @@ mlan_status moal_recv_event(t_void *pmoal, pmlan_event pmevent)
 		woal_broadcast_event(priv, pmevent->event_buf,
 				     pmevent->event_len);
 		woal_update_dscp_mapping(priv);
-		priv->media_connected = MTRUE;
+		priv->links[link_idx].media_connected = MTRUE;
 		if (!netif_carrier_ok(priv->netdev))
 			netif_carrier_on(priv->netdev);
 		woal_wake_queue(priv->netdev);
@@ -4155,9 +4291,12 @@ mlan_status moal_recv_event(t_void *pmoal, pmlan_event pmevent)
 				       "Default 6E table download failed!!\n");
 		}
 #endif
-		if (priv->media_connected)
-			woal_send_disconnect_to_system(
-				priv, (t_u16)*pmevent->event_buf);
+#ifdef STA_SUPPORT
+		if (moal_is_link_media_connected(priv)) {
+			woal_process_fw_disconnect_event(
+				priv, link_idx, (t_u16)*pmevent->event_buf);
+		}
+#endif
 #ifdef STA_CFG80211
 #if CFG80211_VERSION_CODE >= KERNEL_VERSION(3, 8, 0)
 		priv->auth_flag = 0;
@@ -4487,7 +4626,7 @@ mlan_status moal_recv_event(t_void *pmoal, pmlan_event pmevent)
 		wifi_status = *(t_u16 *)(pmevent->event_buf + sizeof(t_u32));
 		break;
 	case MLAN_EVENT_ID_FW_BG_SCAN:
-		if (priv->media_connected == MTRUE)
+		if (priv->links[link_idx].media_connected == MTRUE)
 			priv->bg_scan_start = MFALSE;
 		priv->bg_scan_reported = MTRUE;
 #ifdef STA_WEXT
@@ -4597,6 +4736,8 @@ mlan_status moal_recv_event(t_void *pmoal, pmlan_event pmevent)
 				woal_broadcast_event(priv, event_buf,
 						     strlen(event_buf));
 			}
+			/* TODO(MLO): CSA, consider if need to add link_idx
+			 * param. */
 			if (priv->bss_type == MLAN_BSS_TYPE_DFS)
 				woal_chan_event(priv, WOAL_EVENT_CHAN_RPT,
 						priv->chan_rpt_req.chanNum,
@@ -4772,7 +4913,7 @@ mlan_status moal_recv_event(t_void *pmoal, pmlan_event pmevent)
 						       DFS_UNAVAILABLE);
 #endif
 #ifdef UAP_SUPPORT
-		if (priv->bss_started &&
+		if (priv->links[link_idx].bss_started &&
 		    ((priv->target_chan && (priv->target_chan != radar_chan)) ||
 		     priv->backup_chan)) {
 			PRINTM(MEVENT, "Move to target or backup chan %d %d\n",
@@ -4781,6 +4922,7 @@ mlan_status moal_recv_event(t_void *pmoal, pmlan_event pmevent)
 			priv->target_chan = 0;
 			break;
 		}
+		/* TODO(MLO): DFS, consider to add link_idx param. */
 		if (priv->bss_type == MLAN_BSS_TYPE_DFS) {
 			woal_chan_event(priv, WOAL_EVENT_RADAR,
 					priv->chan_rpt_req.chanNum, MTRUE);
@@ -4830,13 +4972,15 @@ mlan_status moal_recv_event(t_void *pmoal, pmlan_event pmevent)
 			if (moal_extflg_isset(priv->phandle, EXT_DFS_OFFLOAD))
 				woal_cfg80211_dfs_vendor_event(
 					priv, event_dfs_radar_detected,
-					&priv->chan);
+					&priv->links[link_idx].chan);
 			else {
 #endif
-				if (priv->uap_host_based && priv->bss_started)
-					cfg80211_radar_event(priv->wdev->wiphy,
-							     &priv->chan,
-							     GFP_KERNEL);
+				if (priv->uap_host_based &&
+				    priv->links[link_idx].bss_started)
+					cfg80211_radar_event(
+						priv->wdev->wiphy,
+						&priv->links[link_idx].chan,
+						GFP_KERNEL);
 #if CFG80211_VERSION_CODE >= KERNEL_VERSION(3, 14, 0)
 			}
 #endif
@@ -4885,7 +5029,8 @@ mlan_status moal_recv_event(t_void *pmoal, pmlan_event pmevent)
 			    (pchan_info->channel ==
 			     priv->csa_chan.chan->hw_value)) {
 				moal_memcpy_ext(
-					priv->phandle, &priv->chan,
+					priv->phandle,
+					&priv->links[link_idx].chan,
 					&priv->csa_chan,
 					sizeof(struct cfg80211_chan_def),
 					sizeof(struct cfg80211_chan_def));
@@ -4897,13 +5042,14 @@ mlan_status moal_recv_event(t_void *pmoal, pmlan_event pmevent)
 			chanWidth = BANDCFG_GET_CHANWIDTH(
 				pchan_info->bandcfg.chanWidthExt,
 				pchan_info->bandcfg.chanWidth);
-			if ((priv->channel == pchan_info->channel) &&
-			    (priv->bandwidth == chanWidth))
+			if ((priv->links[link_idx].channel ==
+			     pchan_info->channel) &&
+			    (priv->links[link_idx].bandwidth == chanWidth))
 				break;
-			PRINTM(MMSG, "OLD BW = %d NEW BW = %d", priv->bandwidth,
-			       chanWidth);
-			priv->channel = pchan_info->channel;
-			priv->bandwidth = chanWidth;
+			PRINTM(MMSG, "OLD BW = %d NEW BW = %d",
+			       priv->links[link_idx].bandwidth, chanWidth);
+			priv->links[link_idx].channel = pchan_info->channel;
+			priv->links[link_idx].bandwidth = chanWidth;
 
 #if CFG80211_VERSION_CODE >= KERNEL_VERSION(3, 8, 0)
 			if (MFALSE
@@ -5026,7 +5172,7 @@ mlan_status moal_recv_event(t_void *pmoal, pmlan_event pmevent)
 #ifdef UAP_SUPPORT
 	case MLAN_EVENT_ID_UAP_FW_BSS_START:
 		woal_hist_data_reset(priv);
-		priv->bss_started = MTRUE;
+		priv->links[link_idx].bss_started = MTRUE;
 		priv->skip_cac = MFALSE;
 		if (!netif_carrier_ok(priv->netdev))
 			netif_carrier_on(priv->netdev);
@@ -5059,21 +5205,25 @@ mlan_status moal_recv_event(t_void *pmoal, pmlan_event pmevent)
 		if (priv->chan_under_nop) {
 			PRINTM(MMSG,
 			       "Channel Under Nop: notify cfg80211 new channel=%d\n",
-			       priv->channel);
+			       priv->links[link_idx].channel);
 #if CFG80211_VERSION_CODE >= KERNEL_VERSION(6, 3, 0) &&                        \
 	CFG80211_VERSION_CODE < KERNEL_VERSION(6, 9, 0)
-			cfg80211_ch_switch_notify(priv->netdev, &priv->chan, 0,
-						  0);
+			cfg80211_ch_switch_notify(priv->netdev,
+						  &priv->links[link_idx].chan,
+						  0, 0);
 #elif ((CFG80211_VERSION_CODE >= KERNEL_VERSION(6, 1, 0) &&                    \
 	(defined(ANDROID_SDK_VERSION) && ANDROID_SDK_VERSION >= 33))) &&       \
 	CFG80211_VERSION_CODE < KERNEL_VERSION(6, 9, 0)
-			cfg80211_ch_switch_notify(priv->netdev, &priv->chan, 0,
-						  0);
-#elif ((KERNEL_VERSION(5, 19, 2) <= CFG80211_VERSION_CODE) ||                  \
+			cfg80211_ch_switch_notify(priv->netdev,
+						  &priv->links[link_idx].chan,
+						  0, 0);
+#elif ((CFG80211_VERSION_CODE >= KERNEL_VERSION(5, 19, 2)) ||                  \
        (defined(ANDROID_SDK_VERSION) && ANDROID_SDK_VERSION >= 31))
-			cfg80211_ch_switch_notify(priv->netdev, &priv->chan, 0);
+			cfg80211_ch_switch_notify(
+				priv->netdev, &priv->links[link_idx].chan, 0);
 #else
-			cfg80211_ch_switch_notify(priv->netdev, &priv->chan);
+			cfg80211_ch_switch_notify(priv->netdev,
+						  &priv->links[link_idx].chan);
 #endif
 			priv->chan_under_nop = MFALSE;
 		}
@@ -5100,16 +5250,17 @@ mlan_status moal_recv_event(t_void *pmoal, pmlan_event pmevent)
 			       pchan_info->bandcfg.chanWidthExt,
 			       pchan_info->bandcfg.chan2Offset);
 			if (priv->uap_host_based &&
-			    ((priv->chan.chan->hw_value !=
+			    ((priv->links[link_idx].chan.chan->hw_value !=
 			      pchan_info->channel) ||
-			     (priv->chan.width != chandef.width)))
+			     (priv->links[link_idx].chan.width !=
+			      chandef.width)))
 				woal_channel_switch_event(priv, pchan_info);
 		}
 #endif
 		break;
 #endif
 	case MLAN_EVENT_ID_UAP_FW_BSS_ACTIVE:
-		priv->media_connected = MTRUE;
+		priv->links[link_idx].media_connected = MTRUE;
 		if (!netif_carrier_ok(priv->netdev))
 			netif_carrier_on(priv->netdev);
 		woal_wake_queue(priv->netdev);
@@ -5125,7 +5276,7 @@ mlan_status moal_recv_event(t_void *pmoal, pmlan_event pmevent)
 		}
 		break;
 	case MLAN_EVENT_ID_UAP_FW_BSS_IDLE:
-		priv->media_connected = MFALSE;
+		priv->links[link_idx].media_connected = MFALSE;
 		woal_broadcast_event(priv, pmevent->event_buf,
 				     pmevent->event_len);
 		moal_connection_status_check_pmqos(pmoal);
@@ -5139,12 +5290,12 @@ mlan_status moal_recv_event(t_void *pmoal, pmlan_event pmevent)
 
 		status = *(t_u16 *)(pmevent->event_buf + 4);
 		if (status) {
-			priv->media_connected = MFALSE;
+			priv->links[link_idx].media_connected = MFALSE;
 			woal_stop_queue(priv->netdev);
 			if (netif_carrier_ok(priv->netdev))
 				netif_carrier_off(priv->netdev);
 		} else {
-			priv->media_connected = MTRUE;
+			priv->links[link_idx].media_connected = MTRUE;
 			if (!netif_carrier_ok(priv->netdev))
 				netif_carrier_on(priv->netdev);
 			woal_wake_queue(priv->netdev);
@@ -5163,12 +5314,14 @@ mlan_status moal_recv_event(t_void *pmoal, pmlan_event pmevent)
 			if (priv->host_mlme &&
 			    (priv->auth_flag & HOST_MLME_AUTH_PENDING)) {
 #if CFG80211_VERSION_CODE >= KERNEL_VERSION(3, 11, 0)
-				if (priv->assoc_bss) {
+				if (priv->links[link_idx].assoc_bss) {
 					PRINTM(MEVENT,
-					       "wlan: HostMlme auth timeout\n");
+					       "wlan[%d]: HostMlme auth timeout\n",
+					       link_idx);
 					cfg80211_auth_timeout(
 						priv->netdev,
-						priv->assoc_bss->bssid);
+						priv->links[link_idx]
+							.assoc_bss->bssid);
 				}
 #endif
 				priv->auth_flag = 0;
@@ -5177,7 +5330,7 @@ mlan_status moal_recv_event(t_void *pmoal, pmlan_event pmevent)
 				// Consider it is fallback, if media is still
 				// connected.
 				if (priv->phandle->params.make_before_break &&
-				    priv->media_connected) {
+				    priv->links[link_idx].media_connected) {
 					remain_on_channel_info *roc_info =
 						(remain_on_channel_info *)
 							pmevent->event_buf;
@@ -5192,6 +5345,7 @@ mlan_status moal_recv_event(t_void *pmoal, pmlan_event pmevent)
 			}
 #endif
 			priv->phandle->remain_on_channel = MFALSE;
+			priv->links[link_idx].remain_on_channel = MFALSE;
 			if (priv->phandle->cookie &&
 			    !priv->phandle->is_remain_timer_set) {
 				cfg80211_remain_on_channel_expired(
@@ -5293,15 +5447,21 @@ mlan_status moal_recv_event(t_void *pmoal, pmlan_event pmevent)
 		}
 #endif /* UAP_WEXT */
 		break;
-	case MLAN_EVENT_ID_UAP_FW_STA_DISCONNECT:
+	case MLAN_EVENT_ID_UAP_FW_STA_DISCONNECT: {
+		t_u8 addr[ETH_ALEN] = {0};
 #ifdef UAP_CFG80211
 		if (IS_UAP_CFG80211(cfg80211_wext)) {
 #if CFG80211_VERSION_CODE >= KERNEL_VERSION(3, 0, 0)
 #if CFG80211_VERSION_CODE >= KERNEL_VERSION(3, 8, 0)
 			/**Forward Deauth, Auth and disassoc frame to Host*/
 			if (moal_extflg_isset(priv->phandle, EXT_HOST_MLME)) {
+				t_u8 *sta_addr = pmevent->event_buf + 2;
 				t_u16 reason_code = woal_le16_to_cpu(
 					*(t_u16 *)pmevent->event_buf);
+				moal_memcpy_ext(priv->phandle, addr,
+						pmevent->event_buf + 2,
+						MLAN_MAC_ADDR_LENGTH,
+						MLAN_MAC_ADDR_LENGTH);
 				PRINTM(MCMND, "deauth reason code =0x%x\n",
 				       reason_code);
 				/** BIT 14 indicate deauth is initiated by FW */
@@ -5311,11 +5471,10 @@ mlan_status moal_recv_event(t_void *pmoal, pmlan_event pmevent)
 							MLAN_REASON_DISASSOC_DUE_TO_INACTIVITY;
 						woal_host_mlme_disconnect(
 							priv, reason_code,
-							pmevent->event_buf + 2);
+							sta_addr);
 					} else
 						woal_host_mlme_disconnect(
-							priv, 0,
-							pmevent->event_buf + 2);
+							priv, 0, sta_addr);
 				}
 			} else
 #endif
@@ -5358,7 +5517,8 @@ mlan_status moal_recv_event(t_void *pmoal, pmlan_event pmevent)
 					    pmevent->event_buf);
 		}
 #endif /* UAP_WEXT */
-		break;
+		woal_llde_sta_del(priv->llde_sampler, addr);
+	} break;
 	case MLAN_EVENT_ID_DRV_MGMT_FRAME:
 		/** We use the event_id field to pass the band_config and
 		 * chan_num
@@ -5389,8 +5549,8 @@ mlan_status moal_recv_event(t_void *pmoal, pmlan_event pmevent)
 				 */
 #define PACKET_ADDR4_POS (2 + 2 + 6 + 6 + 6 + 2)
 				t_u8 *pkt;
-				int freq = woal_get_rx_freq(priv, band_config,
-							    chan_num);
+				int freq = woal_get_rx_freq(
+					priv, link_idx, band_config, chan_num);
 				if (!freq) {
 					if (!priv->phandle->chan.center_freq) {
 						PRINTM(MINFO,
@@ -5475,6 +5635,7 @@ mlan_status moal_recv_event(t_void *pmoal, pmlan_event pmevent)
 										0;
 									woal_mgmt_frame_register(
 										priv,
+										link_idx,
 										IEEE80211_STYPE_AUTH,
 										MFALSE);
 									/* Need
@@ -5514,7 +5675,8 @@ mlan_status moal_recv_event(t_void *pmoal, pmlan_event pmevent)
 #else
 						if (!priv->wdev->current_bss) {
 #endif
-							if (priv->media_connected) {
+							if (priv->links[link_idx]
+								    .media_connected) {
 								woal_deauth_event(
 									priv,
 									MLAN_REASON_CURRENT_BSS_NULL_POSTPONED_DEAUTH,
@@ -5546,11 +5708,11 @@ mlan_status moal_recv_event(t_void *pmoal, pmlan_event pmevent)
 						}
 						priv->cfg_disconnect = MTRUE;
 						woal_mgmt_frame_register(
-							priv,
+							priv, link_idx,
 							IEEE80211_STYPE_DEAUTH,
 							MFALSE);
 						woal_mgmt_frame_register(
-							priv,
+							priv, link_idx,
 							IEEE80211_STYPE_DISASSOC,
 							MFALSE);
 						woal_send_disconnect_to_system(
@@ -5663,7 +5825,7 @@ mlan_status moal_recv_event(t_void *pmoal, pmlan_event pmevent)
 	case MLAN_EVENT_ID_DRV_ASSOC_FAILURE_REPORT:
 		PRINTM(MINFO, "Assoc result\n");
 
-		if (priv->media_connected) {
+		if (priv->links[link_idx].media_connected) {
 			PRINTM(MINFO, "Assoc_Rpt: Media Connected\n");
 			if (!netif_carrier_ok(priv->netdev)) {
 				PRINTM(MINFO, "Assoc_Rpt: Carrier On\n");
@@ -5708,6 +5870,7 @@ mlan_status moal_recv_event(t_void *pmoal, pmlan_event pmevent)
 				bss = (mlan_ds_bss *)req->pbuf;
 				req->req_id = MLAN_IOCTL_BSS;
 				req->action = MLAN_ACT_SET;
+				req->link_idx = link_idx;
 				bss->sub_command = MLAN_OID_BSS_START;
 				moal_memcpy_ext(
 					priv->phandle, &bss->param.ssid_bssid,
@@ -5732,7 +5895,7 @@ mlan_status moal_recv_event(t_void *pmoal, pmlan_event pmevent)
 			    moal_extflg_isset(priv->phandle, EXT_DFS_OFFLOAD))
 				woal_cfg80211_dfs_vendor_event(
 					priv, event_dfs_cac_finished,
-					&priv->chan);
+					&priv->links[link_idx].chan);
 #endif
 #endif
 #endif
@@ -6077,6 +6240,13 @@ mlan_status moal_recv_event(t_void *pmoal, pmlan_event pmevent)
 						   4);
 		process_wifi_channel_avoid_list_event(priv, pwifi_chan_info);
 		break;
+	case MLAN_EVENT_ID_FW_EAPOL_M4_COMP:
+		priv->eapol_m4_tx_done = MTRUE;
+		wake_up_interruptible(&priv->eapol_m4_tx_wait_q);
+		break;
+	case MLAN_EVENT_ID_DRV_TX_EAPOL_M4:
+		priv->tx_eapol_m4 = MTRUE;
+		break;
 	default:
 		break;
 	}
@@ -6378,7 +6548,119 @@ inline void moal_write_unaligned_u32(void *dest, t_u32 val)
  *
  *  @return                crc value
  */
+// coverity[HIS_COMF:SUPPRESS]
 t_u32 moal_crc32_be(t_u32 initial_crc, t_u8 const *data, unsigned long len)
 {
 	return crc32_be(initial_crc, data, len);
+}
+
+/**
+ * @brief Process element fragment
+ *
+ * @param len_pos       A pointer to element length field
+ * @param ie_len        Length of element
+ * @param frag_id       A framgent ID follows IEEE802.11
+ * @param frag_hdr_len  Length of fragmented header (Frag ID and Length fileds)
+ *
+ * @return              MLAN_STATUS_PENDING or MLAN_STATUS_FAILURE
+ */
+mlan_status moal_fragment_ie(t_void *pmoal, t_u8 *len_pos, int ie_len,
+			     t_u8 frag_id, int *frag_hdr_len)
+{
+/* Maximum of total siez of fragmented element: 1024 */
+#define MAX_IE_FRAGMENT_SIZE 1024
+/* Maximum of element fragment: 255 */
+#define MAX_FRAGMENT_LEN 255
+/* Fragmentation overhead: Fragment ID (1) + Length (1) */
+#define FRAGMENT_OVERHEAD 2
+	int total_size_needed = 0;
+	t_u8 *start_pos = len_pos; // Store initial position for bounds checking
+	t_u8 *end_pos = NULL; // Track end boundary
+
+	*frag_hdr_len = 0;
+
+	/* Validate input parameters */
+	if (!len_pos || ie_len <= 0) {
+		PRINTM(MERROR, "%s: Invalid parameters\n", __func__);
+		return MLAN_STATUS_FAILURE;
+	}
+
+	if (ie_len > (MAX_IE_FRAGMENT_SIZE - FRAGMENT_OVERHEAD)) {
+		PRINTM(MERROR, "%s: IE length %d too large\n", __func__,
+		       ie_len);
+		return MLAN_STATUS_FAILURE;
+	}
+
+	/* frag_id shall follow IEEE802.11 definition, explicit check for
+	 * clarity */
+	if (frag_id > MAX_FRAGMENT_LEN) {
+		PRINTM(MERROR, "%s: Invalid fragment ID %d\n", __func__,
+		       frag_id);
+		return MLAN_STATUS_FAILURE;
+	}
+
+	/* Calculate total size needed including fragmentation overhead */
+	total_size_needed =
+		ie_len + ((ie_len / MAX_FRAGMENT_LEN) * FRAGMENT_OVERHEAD);
+
+	/* Check if total size needed is available */
+	if (total_size_needed > MAX_IE_FRAGMENT_SIZE) {
+		PRINTM(MERROR,
+		       "%s: Total size needed for fragmentation %d exceeds\n",
+		       __func__, total_size_needed);
+		return MLAN_STATUS_FAILURE;
+	}
+
+	/* Calculate end boundary to prevent overflow */
+	end_pos = start_pos + total_size_needed;
+
+	while (ie_len > MAX_FRAGMENT_LEN) {
+		/* Verify if enough space for fragment header before proceeding
+		 */
+		if ((len_pos + MAX_FRAGMENT_LEN + 1 + FRAGMENT_OVERHEAD) >
+		    end_pos) {
+			PRINTM(MERROR,
+			       "%s: Insufficient buffer space for fragmentation\n",
+			       __func__);
+			return MLAN_STATUS_FAILURE;
+		}
+
+		/* Set the length of this fragment to maximum (255) */
+		*len_pos = MAX_FRAGMENT_LEN;
+		/* Reduce remaining IE length */
+		ie_len -= MAX_FRAGMENT_LEN;
+		/* Shift remaining data to make room for fragment header (ID +
+		 * Length) */
+		moal_memmove(pmoal, len_pos + MAX_FRAGMENT_LEN + 3,
+			     len_pos + MAX_FRAGMENT_LEN + 1, ie_len);
+		/* Move to position after current fragment data */
+		len_pos += MAX_FRAGMENT_LEN + 1;
+
+		/* Bounds check before dereferencing (fixes Coverity issue) */
+		if (len_pos >= end_pos) {
+			PRINTM(MERROR, "%s: Pointer overflow detected\n",
+			       __func__);
+			return MLAN_STATUS_FAILURE;
+		}
+
+		/* place the fragment ID */
+		*len_pos = frag_id;
+		/* Move to next fragment's length field */
+		len_pos++;
+
+		/* Track overhead added by fragmentation */
+		*frag_hdr_len += FRAGMENT_OVERHEAD;
+	}
+
+	/* Final bounds check before setting last fragment length */
+	if (len_pos >= end_pos) {
+		PRINTM(MERROR, "%s: Pointer overflow at final fragment\n",
+		       __func__);
+		return MLAN_STATUS_FAILURE;
+	}
+
+	/* Set the length of the final fragment */
+	*len_pos = (t_u8)ie_len;
+
+	return MLAN_STATUS_SUCCESS;
 }

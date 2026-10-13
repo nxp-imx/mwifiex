@@ -156,7 +156,6 @@ static const struct sdio_device_id wlan_ids[] = {
 	{},
 };
 
-
 int woal_sdio_probe(struct sdio_func *func, const struct sdio_device_id *id);
 void woal_sdio_remove(struct sdio_func *func);
 static void woal_sdiommc_work(struct work_struct *work);
@@ -940,7 +939,7 @@ void woal_sdio_shutdown(struct device *dev)
 	moal_handle *handle = NULL;
 	sdio_mmc_card *cardp;
 	mlan_ds_ps_info pm_info;
-	int i, retry_num = 8;
+	int i = 0, j = 0, retry_num = 8;
 	moal_private *priv = NULL;
 	struct sdio_func *func;
 
@@ -1042,20 +1041,24 @@ void woal_sdio_shutdown(struct device *dev)
 	} else {
 		for (i = 0; i < MIN(handle->priv_num, MLAN_MAX_BSS_NUM); i++) {
 			if (handle->priv[i]) {
-				if (handle->priv[i]->media_connected == MTRUE
+				for (j = 0; j < MLAN_MAX_LINK_NUM; j++) {
+					if (handle->priv[i]->links[j]
+							    .media_connected ==
+						    MTRUE
 #ifdef UAP_SUPPORT
-				    || (GET_BSS_ROLE(handle->priv[i]) ==
-					MLAN_BSS_ROLE_UAP)
+					    || (GET_BSS_ROLE(handle->priv[i]) ==
+						MLAN_BSS_ROLE_UAP)
 #endif
-				) {
-					PRINTM(MIOCTL,
-					       "disconnect on suspend\n");
-					if (woal_disconnect(
-						    handle->priv[i],
-						    MOAL_NO_WAIT, NULL,
-						    DEF_DEAUTH_REASON_CODE))
-						PRINTM(MERROR,
-						       "failed to disconnect on suspend\n");
+					) {
+						PRINTM(MIOCTL,
+						       "disconnect on suspend\n");
+						if (woal_disconnect(
+							    handle->priv[i], j,
+							    MOAL_NO_WAIT, NULL,
+							    DEF_DEAUTH_REASON_CODE))
+							PRINTM(MERROR,
+							       "failed to disconnect on suspend\n");
+					}
 				}
 			}
 		}
@@ -1967,7 +1970,7 @@ static mlan_status woal_sdiommc_get_fw_name(moal_handle *handle)
 	woal_sdiommc_read_reg(handle, magic_reg, &magic);
 	/** Revision ID register */
 	woal_sdiommc_read_reg(handle, host_strap_reg, &strap);
-	if (IS_SDIW624(handle->card_type))
+	if (IS_SDIW624(handle->card_type) || IS_SDIW610(handle->card_type))
 		strap &= 0x07;
 	else
 		strap &= 0x1;
@@ -1979,22 +1982,22 @@ static mlan_status woal_sdiommc_get_fw_name(moal_handle *handle)
 	if (IS_SD8977(handle->card_type)) {
 		switch (revision_id) {
 		case SD8977_V0:
-			moal_strncpy(handle->card_info->fw_name, SD8977_V0_FW_NAME,
-				FW_NAMW_MAX_LEN);
+			moal_strncpy(handle->card_info->fw_name,
+				     SD8977_V0_FW_NAME, FW_NAMW_MAX_LEN);
 			moal_strncpy(handle->card_info->fw_name_wlan,
-				SD8977_WLAN_V0_FW_NAME, FW_NAMW_MAX_LEN);
+				     SD8977_WLAN_V0_FW_NAME, FW_NAMW_MAX_LEN);
 			break;
 		case SD8977_V1:
-			moal_strncpy(handle->card_info->fw_name, SD8977_V1_FW_NAME,
-				FW_NAMW_MAX_LEN);
+			moal_strncpy(handle->card_info->fw_name,
+				     SD8977_V1_FW_NAME, FW_NAMW_MAX_LEN);
 			moal_strncpy(handle->card_info->fw_name_wlan,
-				SD8977_WLAN_V1_FW_NAME, FW_NAMW_MAX_LEN);
+				     SD8977_WLAN_V1_FW_NAME, FW_NAMW_MAX_LEN);
 			break;
 		case SD8977_V2:
-			moal_strncpy(handle->card_info->fw_name, SD8977_V2_FW_NAME,
-				FW_NAMW_MAX_LEN);
+			moal_strncpy(handle->card_info->fw_name,
+				     SD8977_V2_FW_NAME, FW_NAMW_MAX_LEN);
 			moal_strncpy(handle->card_info->fw_name_wlan,
-				SD8977_WLAN_V2_FW_NAME, FW_NAMW_MAX_LEN);
+				     SD8977_WLAN_V2_FW_NAME, FW_NAMW_MAX_LEN);
 			break;
 		default:
 			break;
@@ -2006,16 +2009,16 @@ static mlan_status woal_sdiommc_get_fw_name(moal_handle *handle)
 		/* Check revision ID */
 		switch (revision_id) {
 		case SD8887_A0:
-			moal_strncpy(handle->card_info->fw_name, SD8887_A0_FW_NAME,
-				FW_NAMW_MAX_LEN);
+			moal_strncpy(handle->card_info->fw_name,
+				     SD8887_A0_FW_NAME, FW_NAMW_MAX_LEN);
 			moal_strncpy(handle->card_info->fw_name_wlan,
-				SD8887_WLAN_A0_FW_NAME, FW_NAMW_MAX_LEN);
+				     SD8887_WLAN_A0_FW_NAME, FW_NAMW_MAX_LEN);
 			break;
 		case SD8887_A2:
-			moal_strncpy(handle->card_info->fw_name, SD8887_A2_FW_NAME,
-				FW_NAMW_MAX_LEN);
+			moal_strncpy(handle->card_info->fw_name,
+				     SD8887_A2_FW_NAME, FW_NAMW_MAX_LEN);
 			moal_strncpy(handle->card_info->fw_name_wlan,
-				SD8887_WLAN_A2_FW_NAME, FW_NAMW_MAX_LEN);
+				     SD8887_WLAN_A2_FW_NAME, FW_NAMW_MAX_LEN);
 			break;
 		default:
 			break;
@@ -2028,12 +2031,12 @@ static mlan_status woal_sdiommc_get_fw_name(moal_handle *handle)
 		if (magic == CHIP_MAGIC_VALUE) {
 			if (strap == CARD_TYPE_SD_UART)
 				moal_strncpy(handle->card_info->fw_name,
-					SDUART8987_DEFAULT_COMBO_FW_NAME,
-					FW_NAMW_MAX_LEN);
+					     SDUART8987_DEFAULT_COMBO_FW_NAME,
+					     FW_NAMW_MAX_LEN);
 			else
 				moal_strncpy(handle->card_info->fw_name,
-					SDSD8987_DEFAULT_COMBO_FW_NAME,
-					FW_NAMW_MAX_LEN);
+					     SDSD8987_DEFAULT_COMBO_FW_NAME,
+					     FW_NAMW_MAX_LEN);
 		}
 	}
 #endif
@@ -2043,12 +2046,12 @@ static mlan_status woal_sdiommc_get_fw_name(moal_handle *handle)
 		if (magic == CHIP_MAGIC_VALUE) {
 			if (strap == CARD_TYPE_SD_UART)
 				moal_strncpy(handle->card_info->fw_name,
-					SDUART8978_DEFAULT_COMBO_FW_NAME,
-					FW_NAMW_MAX_LEN);
+					     SDUART8978_DEFAULT_COMBO_FW_NAME,
+					     FW_NAMW_MAX_LEN);
 			else
 				moal_strncpy(handle->card_info->fw_name,
-					SDSD8978_DEFAULT_COMBO_FW_NAME,
-					FW_NAMW_MAX_LEN);
+					     SDSD8978_DEFAULT_COMBO_FW_NAME,
+					     FW_NAMW_MAX_LEN);
 		}
 	}
 #endif
@@ -2060,36 +2063,40 @@ static mlan_status woal_sdiommc_get_fw_name(moal_handle *handle)
 		case SD9098_Z1Z2:
 			if (magic == CHIP_MAGIC_VALUE) {
 				if (strap == CARD_TYPE_SD_UART)
-					moal_strncpy(handle->card_info->fw_name,
+					moal_strncpy(
+						handle->card_info->fw_name,
 						SDUART9098_DEFAULT_COMBO_FW_NAME,
 						FW_NAMW_MAX_LEN);
 				else
-					moal_strncpy(handle->card_info->fw_name,
+					moal_strncpy(
+						handle->card_info->fw_name,
 						SDSD9098_DEFAULT_COMBO_FW_NAME,
 						FW_NAMW_MAX_LEN);
 			}
 			moal_strncpy(handle->card_info->fw_name_wlan,
-				SD9098_DEFAULT_WLAN_FW_NAME, FW_NAMW_MAX_LEN);
+				     SD9098_DEFAULT_WLAN_FW_NAME,
+				     FW_NAMW_MAX_LEN);
 			break;
 		case SD9098_A0:
 		case SD9098_A1:
 		case SD9098_A2:
 			if (magic == CHIP_MAGIC_VALUE) {
 				if (strap == CARD_TYPE_SD_UART)
-					moal_strncpy(handle->card_info->fw_name,
+					moal_strncpy(
+						handle->card_info->fw_name,
 						SDUART9098_COMBO_V1_FW_NAME,
 						FW_NAMW_MAX_LEN);
 				else
 					moal_strncpy(handle->card_info->fw_name,
-						SDSD9098_COMBO_V1_FW_NAME,
-						FW_NAMW_MAX_LEN);
+						     SDSD9098_COMBO_V1_FW_NAME,
+						     FW_NAMW_MAX_LEN);
 			} else {
 				moal_strncpy(handle->card_info->fw_name,
-					SDUART9098_COMBO_V1_FW_NAME,
-					FW_NAMW_MAX_LEN);
+					     SDUART9098_COMBO_V1_FW_NAME,
+					     FW_NAMW_MAX_LEN);
 			}
 			moal_strncpy(handle->card_info->fw_name_wlan,
-				SD9098_WLAN_V1_FW_NAME, FW_NAMW_MAX_LEN);
+				     SD9098_WLAN_V1_FW_NAME, FW_NAMW_MAX_LEN);
 			break;
 		default:
 			break;
@@ -2103,16 +2110,17 @@ static mlan_status woal_sdiommc_get_fw_name(moal_handle *handle)
 		case SD9097_B1:
 			if (magic == CHIP_MAGIC_VALUE) {
 				if (strap == CARD_TYPE_SD_UART)
-					moal_strncpy(handle->card_info->fw_name,
+					moal_strncpy(
+						handle->card_info->fw_name,
 						SDUART9097_COMBO_V1_FW_NAME,
 						FW_NAMW_MAX_LEN);
 				else
 					moal_strncpy(handle->card_info->fw_name,
-						SDSD9097_COMBO_V1_FW_NAME,
-						FW_NAMW_MAX_LEN);
+						     SDSD9097_COMBO_V1_FW_NAME,
+						     FW_NAMW_MAX_LEN);
 			}
 			moal_strncpy(handle->card_info->fw_name_wlan,
-				SD9097_WLAN_V1_FW_NAME, FW_NAMW_MAX_LEN);
+				     SD9097_WLAN_V1_FW_NAME, FW_NAMW_MAX_LEN);
 			break;
 		default:
 			break;
@@ -2129,26 +2137,27 @@ static mlan_status woal_sdiommc_get_fw_name(moal_handle *handle)
 		case SDAW693_A0:
 			if (strap == CARD_TYPE_SDAW693_UART)
 				moal_strncpy(handle->card_info->fw_name,
-					SDUARTIW693_COMBO_FW_NAME,
-					FW_NAMW_MAX_LEN);
+					     SDUARTIW693_COMBO_FW_NAME,
+					     FW_NAMW_MAX_LEN);
 			else
 				moal_strncpy(handle->card_info->fw_name,
-					SDSDIW693_COMBO_FW_NAME,
-					FW_NAMW_MAX_LEN);
+					     SDSDIW693_COMBO_FW_NAME,
+					     FW_NAMW_MAX_LEN);
 			moal_strncpy(handle->card_info->fw_name_wlan,
-				SDIW693_DEFAULT_WLAN_FW_NAME, FW_NAMW_MAX_LEN);
+				     SDIW693_DEFAULT_WLAN_FW_NAME,
+				     FW_NAMW_MAX_LEN);
 			break;
 		case SDAW693_A1:
 			if (strap == CARD_TYPE_SDAW693_UART)
 				moal_strncpy(handle->card_info->fw_name,
-					SDUARTIW693_COMBO_V1_FW_NAME,
-					FW_NAMW_MAX_LEN);
+					     SDUARTIW693_COMBO_V1_FW_NAME,
+					     FW_NAMW_MAX_LEN);
 			else
 				moal_strncpy(handle->card_info->fw_name,
-					SDSDIW693_COMBO_V1_FW_NAME,
-					FW_NAMW_MAX_LEN);
+					     SDSDIW693_COMBO_V1_FW_NAME,
+					     FW_NAMW_MAX_LEN);
 			moal_strncpy(handle->card_info->fw_name_wlan,
-				SDIW693_WLAN_V1_FW_NAME, FW_NAMW_MAX_LEN);
+				     SDIW693_WLAN_V1_FW_NAME, FW_NAMW_MAX_LEN);
 			if (magic != 0x03) {
 				/* remove extension .se */
 				se_pos = strstr(handle->card_info->fw_name,
@@ -2176,24 +2185,24 @@ static mlan_status woal_sdiommc_get_fw_name(moal_handle *handle)
 		if (strap == CARD_TYPE_SDIW624_UARTSPI) {
 			if (handle->params.dual_nb)
 				moal_strncpy(handle->card_info->fw_name,
-					SDUARTSPIIW624_COMBO_FW_NAME,
-					FW_NAMW_MAX_LEN);
+					     SDUARTSPIIW624_COMBO_FW_NAME,
+					     FW_NAMW_MAX_LEN);
 			else
 				moal_strncpy(handle->card_info->fw_name,
-					SDUARTIW624_COMBO_FW_NAME,
-					FW_NAMW_MAX_LEN);
+					     SDUARTIW624_COMBO_FW_NAME,
+					     FW_NAMW_MAX_LEN);
 		} else if (strap == CARD_TYPE_SDIW624_UARTUART) {
 			if (handle->params.dual_nb)
 				moal_strncpy(handle->card_info->fw_name,
-					SDUARTUARTIW624_COMBO_FW_NAME,
-					FW_NAMW_MAX_LEN);
+					     SDUARTUARTIW624_COMBO_FW_NAME,
+					     FW_NAMW_MAX_LEN);
 			else
 				moal_strncpy(handle->card_info->fw_name,
-					SDUARTIW624_COMBO_FW_NAME,
-					FW_NAMW_MAX_LEN);
+					     SDUARTIW624_COMBO_FW_NAME,
+					     FW_NAMW_MAX_LEN);
 		} else {
 			moal_strncpy(handle->card_info->fw_name,
-				SDSDIW624_COMBO_FW_NAME, FW_NAMW_MAX_LEN);
+				     SDSDIW624_COMBO_FW_NAME, FW_NAMW_MAX_LEN);
 		}
 	}
 #endif
@@ -2204,60 +2213,70 @@ static mlan_status woal_sdiommc_get_fw_name(moal_handle *handle)
 		case SD9177_A0:
 			if (magic == CHIP_MAGIC_VALUE) {
 				if (strap == CARD_TYPE_SD9177_UART)
-					moal_strncpy(handle->card_info->fw_name,
+					moal_strncpy(
+						handle->card_info->fw_name,
 						SDUART9177_DEFAULT_COMBO_FW_NAME,
 						FW_NAMW_MAX_LEN);
 				else
-					moal_strncpy(handle->card_info->fw_name,
+					moal_strncpy(
+						handle->card_info->fw_name,
 						SDSD9177_DEFAULT_COMBO_FW_NAME,
 						FW_NAMW_MAX_LEN);
 			}
 			moal_strncpy(handle->card_info->fw_name_wlan,
-				SD9177_DEFAULT_WLAN_FW_NAME, FW_NAMW_MAX_LEN);
+				     SD9177_DEFAULT_WLAN_FW_NAME,
+				     FW_NAMW_MAX_LEN);
 			break;
 		case SD9177_A1:
 			if (magic == CHIP_MAGIC_VALUE) {
 				if (strap == CARD_TYPE_SD9177_UART) {
 					if (handle->params.rf_test_mode)
-						moal_strncpy(handle->card_info
+						moal_strncpy(
+							handle->card_info
 								->fw_name,
 							SDUART9177_DEFAULT_RFTM_COMBO_V1_FW_NAME,
 							FW_NAMW_MAX_LEN);
 					else
-						moal_strncpy(handle->card_info
+						moal_strncpy(
+							handle->card_info
 								->fw_name,
 							SDUART9177_DEFAULT_COMBO_V1_FW_NAME,
 							FW_NAMW_MAX_LEN);
 				} else {
 					if (handle->params.rf_test_mode)
-						moal_strncpy(handle->card_info
+						moal_strncpy(
+							handle->card_info
 								->fw_name,
 							SDSD9177_DEFAULT_RFTM_COMBO_V1_FW_NAME,
 							FW_NAMW_MAX_LEN);
 					else
-						moal_strncpy(handle->card_info
+						moal_strncpy(
+							handle->card_info
 								->fw_name,
 							SDSD9177_DEFAULT_COMBO_V1_FW_NAME,
 							FW_NAMW_MAX_LEN);
 				}
 			} else {
 				if (handle->params.rf_test_mode)
-					moal_strncpy(handle->card_info->fw_name,
+					moal_strncpy(
+						handle->card_info->fw_name,
 						SDUART9177_DEFAULT_RFTM_COMBO_V1_FW_NAME,
 						FW_NAMW_MAX_LEN);
 				else
-					moal_strncpy(handle->card_info->fw_name,
+					moal_strncpy(
+						handle->card_info->fw_name,
 						SD9177_DEFAULT_COMBO_V1_FW_NAME,
 						FW_NAMW_MAX_LEN);
 			}
 			if (handle->params.rf_test_mode)
-				moal_strncpy(handle->card_info->fw_name,
+				moal_strncpy(
+					handle->card_info->fw_name,
 					SD9177_DEFAULT_RFTM_WLAN_V1_FW_NAME,
 					FW_NAMW_MAX_LEN);
 			else
 				moal_strncpy(handle->card_info->fw_name_wlan,
-					SD9177_DEFAULT_WLAN_V1_FW_NAME,
-					FW_NAMW_MAX_LEN);
+					     SD9177_DEFAULT_WLAN_V1_FW_NAME,
+					     FW_NAMW_MAX_LEN);
 			break;
 		default:
 			break;
@@ -2273,15 +2292,24 @@ static mlan_status woal_sdiommc_get_fw_name(moal_handle *handle)
 		if (strap == CARD_TYPE_SDIW610_UART) {
 			if (handle->params.dual_nb)
 				moal_strncpy(handle->card_info->fw_name,
-					SDUARTSPIIW610_COMBO_FW_NAME,
-					FW_NAMW_MAX_LEN);
+					     SDUARTSPIIW610_COMBO_FW_NAME,
+					     FW_NAMW_MAX_LEN);
 			else
 				moal_strncpy(handle->card_info->fw_name,
-					SDUARTIW610_COMBO_FW_NAME,
-					FW_NAMW_MAX_LEN);
+					     SDUARTIW610_COMBO_FW_NAME,
+					     FW_NAMW_MAX_LEN);
+		} else if (strap == CARD_TYPE_SDIW610_SDIO) {
+			if (handle->params.dual_nb)
+				moal_strncpy(handle->card_info->fw_name,
+					     SDSDSPIIW610_COMBO_FW_NAME,
+					     FW_NAMW_MAX_LEN);
+			else
+				moal_strncpy(handle->card_info->fw_name,
+					     SDSDIW610_COMBO_FW_NAME,
+					     FW_NAMW_MAX_LEN);
 		}
 		moal_strncpy(handle->card_info->fw_name_wlan,
-			SDIW610_DEFAULT_WLAN_FW_NAME, FW_NAMW_MAX_LEN);
+			     SDIW610_DEFAULT_WLAN_FW_NAME, FW_NAMW_MAX_LEN);
 		if (magic != 0x03) {
 			/* remove extension .se */
 			se_pos = strstr(handle->card_info->fw_name, ".se");

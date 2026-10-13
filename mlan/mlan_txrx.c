@@ -53,9 +53,9 @@
  */
 
 /********************************************************
- * Global Functions
- ********************************************************
- */
+			Global Functions
+********************************************************/
+
 /**
  *   @brief This function processes the received buffer
  *
@@ -78,7 +78,7 @@ mlan_status wlan_handle_rx_packet(pmlan_adapter pmadapter, pmlan_buffer pmbuf)
 	prx_pd = (RxPD *)(pmbuf->pbuf + pmbuf->data_offset);
 
 	/* Get the BSS number from RxPD, get corresponding priv */
-	priv = wlan_get_priv_by_id(pmadapter, RxPD_GET_BSS_NO(prx_pd->bss_num),
+	priv = wlan_get_priv_by_id(pmadapter, RxPD_GET_BSS_NUM(prx_pd->bss_num),
 				   prx_pd->bss_type);
 	if (!priv)
 		priv = wlan_get_priv(pmadapter, MLAN_BSS_ROLE_ANY);
@@ -88,6 +88,7 @@ mlan_status wlan_handle_rx_packet(pmlan_adapter pmadapter, pmlan_buffer pmbuf)
 	}
 
 	pmbuf->bss_index = priv->bss_index;
+	pmbuf->link_idx = DEFAULT_LINK_IDX;
 	PRINTM_GET_SYS_TIME(MDATA, &sec, &usec);
 	PRINTM_NETINTF(MDATA, priv);
 	PRINTM(MDATA, "%lu.%06lu : Data <= FW\n", sec, usec);
@@ -210,9 +211,10 @@ mlan_status wlan_process_tx(pmlan_private priv, pmlan_buffer pmbuf,
 
 	/* coverity[UNREACHABLE] */
 	/* coverity[DEADCODE] */
-	head_ptr = process_txpd ?
-			   ((t_u8 *)priv->ops.process_txpd(priv, pmbuf)) :
-			   (pmbuf->pbuf + pmbuf->data_offset);
+	if (!process_txpd)
+		head_ptr = pmbuf->pbuf + pmbuf->data_offset;
+	else
+		head_ptr = (t_u8 *)priv->ops.process_txpd(priv, pmbuf, ra_list);
 
 	if (!head_ptr) {
 		pmbuf->status_code = MLAN_ERROR_PKT_INVALID;
@@ -421,35 +423,32 @@ t_void wlan_add_buf_bypass_txqueue(mlan_adapter *pmadapter, pmlan_buffer pmbuf)
  */
 INLINE t_u8 wlan_bypass_tx_list_empty(mlan_adapter *pmadapter)
 {
-	t_u32 bypass_pkt_count;
-#if defined(USB)
-	if (IS_USB(pmadapter->card_type)) {
-		pmlan_callbacks pcb = &pmadapter->callbacks;
-		pmlan_private priv;
-		int j = 0;
+	pmlan_callbacks pcb = &pmadapter->callbacks;
+	pmlan_private priv;
+	int j = 0;
 
-		for (j = 0; j < pmadapter->priv_num; ++j) {
-			priv = pmadapter->priv[j];
-			if (priv) {
-				if (!wlan_is_port_ready(pmadapter,
-							priv->port_index))
-					continue;
-				if (util_peek_list(pmadapter->pmoal_handle,
-						   &priv->bypass_txq,
-						   pcb->moal_spin_lock,
-						   pcb->moal_spin_unlock))
-					return MFALSE;
+	for (j = 0; j < pmadapter->priv_num; ++j) {
+		priv = pmadapter->priv[j];
+		if (priv) {
+#if defined(USB)
+			if (IS_USB(pmadapter->card_type) &&
+			    !wlan_is_port_ready(pmadapter, priv->port_index)) {
+				continue;
 			}
-		}
-		return MTRUE;
-	}
 #endif
-	bypass_pkt_count =
-		util_scalar_read(pmadapter->pmoal_handle,
-				 &pmadapter->bypass_pkt_count,
-				 pmadapter->callbacks.moal_spin_lock,
-				 pmadapter->callbacks.moal_spin_unlock);
-	return (bypass_pkt_count) ? MFALSE : MTRUE;
+			if (priv->tx_pause == MTRUE) {
+				PRINTM(MINFO,
+				       "port is not ready or tx paused\n");
+				continue;
+			}
+			if (util_peek_list(
+				    pmadapter->pmoal_handle, &priv->bypass_txq,
+				    pcb->moal_spin_lock, pcb->moal_spin_unlock))
+				return MFALSE;
+		}
+	}
+
+	return MTRUE;
 }
 
 /**
@@ -542,6 +541,11 @@ t_void wlan_process_bypass_tx(pmlan_adapter pmadapter)
 							priv->port_index))
 					continue;
 #endif
+				if (priv->tx_pause == MTRUE) {
+					PRINTM(MINFO,
+					       "bypass queue is paused\n");
+					continue;
+				}
 				pmbuf = (pmlan_buffer)util_dequeue_list(
 					pmadapter->pmoal_handle,
 					&priv->bypass_txq,

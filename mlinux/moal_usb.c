@@ -5,7 +5,7 @@
  * driver.
  *
  *
- * Copyright 2008-2021, 2024-2026 NXP
+ * Copyright 2008-2021, 2024, 2026 NXP
  *
  * This software file (the File) is distributed by NXP
  * under the terms of the GNU General Public License Version 2, June 1991
@@ -177,7 +177,6 @@ static struct usb_driver REFDATA woal_usb_driver = {
 #endif /* CONFIG_PM */
 };
 
-
 /* moal interface ops */
 static moal_if_ops usb_ops;
 
@@ -330,10 +329,10 @@ setup_for_next:
 			    MLAN_USB_AGGR_MODE_NUM) {
 				size *= MAX(MLAN_USB_MAX_PKT_SIZE,
 					    cardp->rx_deaggr_ctrl.aggr_align);
-				size = MAX(size, handle->params.amsdu_rx_size);
+				size = MAX(size, cardp->rx_data_size);
 			}
 		} else
-			size = handle->params.amsdu_rx_size;
+			size = cardp->rx_data_size;
 	}
 	woal_usb_submit_rx_urb(context, size);
 
@@ -1040,6 +1039,7 @@ static int woal_usb_probe(struct usb_interface *intf,
 					(endpoint->bEndpointAddress &
 					 USB_ENDPOINT_NUMBER_MASK);
 				atomic_set(&usb_cardp->rx_data_urb_pending, 0);
+				usb_cardp->rx_data_size = MLAN_RX_DATA_BUF_SIZE;
 			}
 			if (usb_endpoint_is_bulk_out(endpoint) &&
 			    (usb_endpoint_num(endpoint) == MLAN_USB_EP_DATA ||
@@ -1536,7 +1536,7 @@ mlan_status woal_usb_submit_rx_data_urbs(moal_handle *handle)
 	struct usb_card_rec *cardp = (struct usb_card_rec *)handle->card;
 	int i;
 	mlan_status ret = MLAN_STATUS_FAILURE;
-	t_u32 buffer_len = handle->params.amsdu_rx_size;
+	t_u32 buffer_len = cardp->rx_data_size;
 
 	ENTER();
 
@@ -1545,8 +1545,7 @@ mlan_status woal_usb_submit_rx_data_urbs(moal_handle *handle)
 		if (cardp->rx_deaggr_ctrl.aggr_mode == MLAN_USB_AGGR_MODE_NUM) {
 			buffer_len *= MAX(MLAN_USB_MAX_PKT_SIZE,
 					  cardp->rx_deaggr_ctrl.aggr_align);
-			buffer_len =
-				MAX(buffer_len, handle->params.amsdu_rx_size);
+			buffer_len = MAX(buffer_len, cardp->rx_data_size);
 		}
 	}
 
@@ -2172,12 +2171,12 @@ static mlan_status woal_usb_get_fw_name(moal_handle *handle)
 	if (IS_USB8978(handle->card_type)) {
 		if (strap == CARD_TYPE_USB_UART)
 			moal_strncpy(handle->card_info->fw_name,
-				USBUART8978_DEFAULT_COMBO_FW_NAME,
-				FW_NAMW_MAX_LEN);
+				     USBUART8978_DEFAULT_COMBO_FW_NAME,
+				     FW_NAMW_MAX_LEN);
 		else if (strap != 0)
 			moal_strncpy(handle->card_info->fw_name,
-				USBUSB8978_DEFAULT_COMBO_FW_NAME,
-				FW_NAMW_MAX_LEN);
+				     USBUSB8978_DEFAULT_COMBO_FW_NAME,
+				     FW_NAMW_MAX_LEN);
 	}
 #endif
 
@@ -2187,9 +2186,10 @@ static mlan_status woal_usb_get_fw_name(moal_handle *handle)
 			ref_handle = (moal_handle *)handle->pref_mac;
 			if (ref_handle) {
 				moal_strncpy(handle->card_info->fw_name,
-					ref_handle->card_info->fw_name,
-					FW_NAMW_MAX_LEN);
-				moal_strncpy(handle->card_info->fw_name_wlan,
+					     ref_handle->card_info->fw_name,
+					     FW_NAMW_MAX_LEN);
+				moal_strncpy(
+					handle->card_info->fw_name_wlan,
 					ref_handle->card_info->fw_name_wlan,
 					FW_NAMW_MAX_LEN);
 			}
@@ -2199,32 +2199,37 @@ static mlan_status woal_usb_get_fw_name(moal_handle *handle)
 		case USB9098_Z1Z2:
 			if (strap != 0) {
 				if (strap == CARD_TYPE_USB_UART)
-					moal_strncpy(handle->card_info->fw_name,
+					moal_strncpy(
+						handle->card_info->fw_name,
 						USBUART9098_DEFAULT_COMBO_FW_NAME,
 						FW_NAMW_MAX_LEN);
 				else
-					moal_strncpy(handle->card_info->fw_name,
+					moal_strncpy(
+						handle->card_info->fw_name,
 						USBUSB9098_DEFAULT_COMBO_FW_NAME,
 						FW_NAMW_MAX_LEN);
 			}
 			moal_strncpy(handle->card_info->fw_name_wlan,
-				USB9098_DEFAULT_WLAN_FW_NAME, FW_NAMW_MAX_LEN);
+				     USB9098_DEFAULT_WLAN_FW_NAME,
+				     FW_NAMW_MAX_LEN);
 			break;
 		case USB9098_A0:
 		case USB9098_A1:
 		case USB9098_A2:
 			if (strap != 0) {
 				if (strap == CARD_TYPE_USB_UART)
-					moal_strncpy(handle->card_info->fw_name,
+					moal_strncpy(
+						handle->card_info->fw_name,
 						USBUART9098_COMBO_V1_FW_NAME,
 						FW_NAMW_MAX_LEN);
 				else
-					moal_strncpy(handle->card_info->fw_name,
+					moal_strncpy(
+						handle->card_info->fw_name,
 						USBUSB9098_COMBO_V1_FW_NAME,
 						FW_NAMW_MAX_LEN);
 			}
 			moal_strncpy(handle->card_info->fw_name_wlan,
-				USB9098_WLAN_V1_FW_NAME, FW_NAMW_MAX_LEN);
+				     USB9098_WLAN_V1_FW_NAME, FW_NAMW_MAX_LEN);
 			break;
 		}
 	}
@@ -2236,16 +2241,18 @@ static mlan_status woal_usb_get_fw_name(moal_handle *handle)
 		case USB9097_B1:
 			if (strap != 0) {
 				if (strap == CARD_TYPE_USB_UART)
-					moal_strncpy(handle->card_info->fw_name,
+					moal_strncpy(
+						handle->card_info->fw_name,
 						USBUART9097_COMBO_V1_FW_NAME,
 						FW_NAMW_MAX_LEN);
 				else
-					moal_strncpy(handle->card_info->fw_name,
+					moal_strncpy(
+						handle->card_info->fw_name,
 						USBUSB9097_COMBO_V1_FW_NAME,
 						FW_NAMW_MAX_LEN);
 			}
 			moal_strncpy(handle->card_info->fw_name_wlan,
-				USB9097_WLAN_V1_FW_NAME, FW_NAMW_MAX_LEN);
+				     USB9097_WLAN_V1_FW_NAME, FW_NAMW_MAX_LEN);
 			break;
 		}
 	}
@@ -2256,10 +2263,12 @@ static mlan_status woal_usb_get_fw_name(moal_handle *handle)
 			PRINTM(MMSG, "wlan: USB-IW624 in secure-boot mode\n");
 		if (strap == CARD_TYPE_USB_UART)
 			moal_strncpy(handle->card_info->fw_name,
-				USBUARTIW624_COMBO_FW_NAME, FW_NAMW_MAX_LEN);
+				     USBUARTIW624_COMBO_FW_NAME,
+				     FW_NAMW_MAX_LEN);
 		else
 			moal_strncpy(handle->card_info->fw_name,
-				USBUSBIW624_COMBO_FW_NAME, FW_NAMW_MAX_LEN);
+				     USBUSBIW624_COMBO_FW_NAME,
+				     FW_NAMW_MAX_LEN);
 	}
 #endif
 #ifdef USBIW610
@@ -2269,24 +2278,24 @@ static mlan_status woal_usb_get_fw_name(moal_handle *handle)
 		if (strap == CARD_TYPE_USBIW610_UART) {
 			if (handle->params.dual_nb)
 				moal_strncpy(handle->card_info->fw_name,
-					USBUARTSPIIW610_COMBO_FW_NAME,
-					FW_NAMW_MAX_LEN);
+					     USBUARTSPIIW610_COMBO_FW_NAME,
+					     FW_NAMW_MAX_LEN);
 			else
 				moal_strncpy(handle->card_info->fw_name,
-					USBUARTIW610_COMBO_FW_NAME,
-					FW_NAMW_MAX_LEN);
+					     USBUARTIW610_COMBO_FW_NAME,
+					     FW_NAMW_MAX_LEN);
 		} else if (strap == CARD_TYPE_USBIW610_USB) {
 			if (handle->params.dual_nb)
 				moal_strncpy(handle->card_info->fw_name,
-					USBUSBSPIIW610_COMBO_FW_NAME,
-					FW_NAMW_MAX_LEN);
+					     USBUSBSPIIW610_COMBO_FW_NAME,
+					     FW_NAMW_MAX_LEN);
 			else
 				moal_strncpy(handle->card_info->fw_name,
-					USBUSBIW610_COMBO_FW_NAME,
-					FW_NAMW_MAX_LEN);
+					     USBUSBIW610_COMBO_FW_NAME,
+					     FW_NAMW_MAX_LEN);
 		}
 		moal_strncpy(handle->card_info->fw_name_wlan,
-			USBIW610_DEFAULT_WLAN_FW_NAME, FW_NAMW_MAX_LEN);
+			     USBIW610_DEFAULT_WLAN_FW_NAME, FW_NAMW_MAX_LEN);
 		if (boot_mode != 0x03) {
 			/* remove extension .se */
 			ext = strstr(handle->card_info->fw_name, ".se");
@@ -2339,7 +2348,7 @@ static int parse_config_line(char *line, usb_config_entry_t *entry,
 
 			current_entry = &entry[*current_entry_idx];
 			moal_strncpy(current_entry->device_name, strim(token),
-				MAX_DEVICE_NAME - 1);
+				     MAX_DEVICE_NAME - 1);
 			current_entry->device_name[MAX_DEVICE_NAME - 1] = '\0';
 
 			if (check_device_name_info(current_entry->device_name,

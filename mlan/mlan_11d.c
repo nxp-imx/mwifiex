@@ -709,16 +709,20 @@ static mlan_status wlan_11d_send_domain_info(mlan_private *pmpriv,
 					     t_bool is_op_special_set)
 {
 	mlan_status ret = MLAN_STATUS_SUCCESS;
+	t_u8 link_idx =
+		wlan_get_link_idx_by_ioctl_req((mlan_ioctl_req *)pioctl_buf);
 
 	ENTER();
 
 	/* Send cmd to FW to set domain info */
 	if (is_op_special_set) {
-		ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_802_11D_DOMAIN_INFO,
+		ret = wlan_prepare_cmd(pmpriv, link_idx,
+				       HostCmd_CMD_802_11D_DOMAIN_INFO,
 				       HostCmd_ACT_SPC_SET, 0,
 				       (t_void *)pioctl_buf, MNULL);
 	} else {
-		ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_802_11D_DOMAIN_INFO,
+		ret = wlan_prepare_cmd(pmpriv, link_idx,
+				       HostCmd_CMD_802_11D_DOMAIN_INFO,
 				       HostCmd_ACT_GEN_SET, 0,
 				       (t_void *)pioctl_buf, MNULL);
 	}
@@ -885,11 +889,13 @@ mlan_status wlan_11d_enable(mlan_private *pmpriv, t_void *pioctl_buf,
 #endif
 	mlan_status ret = MLAN_STATUS_SUCCESS;
 	state_11d_t enable = flag;
+	t_u8 link_idx =
+		wlan_get_link_idx_by_ioctl_req((mlan_ioctl_req *)pioctl_buf);
 
 	ENTER();
 
 	/* Send cmd to FW to enable/disable 11D function */
-	ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_802_11_SNMP_MIB,
+	ret = wlan_prepare_cmd(pmpriv, link_idx, HostCmd_CMD_802_11_SNMP_MIB,
 			       HostCmd_ACT_GEN_SET, Dot11D_i,
 			       (t_void *)pioctl_buf, &enable);
 
@@ -1287,6 +1293,8 @@ mlan_status wlan_11d_parse_domain_info(
 
 	no_of_sub_band = (country_info->len - COUNTRY_CODE_LEN) /
 			 sizeof(IEEEtypes_SubbandSet_t);
+	if (no_of_sub_band > MRVDRV_MAX_SUBBAND_802_11D)
+		no_of_sub_band = MRVDRV_MAX_SUBBAND_802_11D;
 
 	for (j = 0, last_chan = 0; j < no_of_sub_band; j++) {
 		if (country_info->sub_band[j].first_chan <= last_chan) {
@@ -1684,10 +1692,12 @@ mlan_status wlan_11d_parse_dnld_countryinfo(mlan_private *pmpriv,
  *         downloads the domain info command to the FW.
  *
  *  @param pmpriv       A pointer to mlan_private structure
+ *  @param link_idx     Link index
  *
  *  @return             MLAN_STATUS_SUCCESS or MLAN_STATUS_FAILURE
  */
-mlan_status wlan_11d_prepare_dnld_domain_info_cmd(mlan_private *pmpriv)
+mlan_status wlan_11d_prepare_dnld_domain_info_cmd(mlan_private *pmpriv,
+						  t_u8 link_idx)
 {
 	mlan_status ret = MLAN_STATUS_SUCCESS;
 	mlan_adapter *pmadapter = pmpriv->adapter;
@@ -1718,10 +1728,11 @@ mlan_status wlan_11d_prepare_dnld_domain_info_cmd(mlan_private *pmpriv)
 			&pmadapter->parsed_region_chan);
 
 		/* Check if connected */
-		if (pmpriv->media_connected == MTRUE) {
+		if (pmpriv->links[link_idx].media_connected == MTRUE) {
 			ret = wlan_11d_parse_dnld_countryinfo(
 				pmpriv,
-				&pmpriv->curr_bss_params.bss_descriptor);
+				&pmpriv->links[link_idx]
+					 .curr_bss_params.bss_descriptor);
 		} else {
 			ret = wlan_11d_parse_dnld_countryinfo(pmpriv, MNULL);
 		}
@@ -1778,7 +1789,8 @@ mlan_status wlan_11d_bcn_country_ie_info(pmlan_adapter pmadapter,
 	}
 
 	PRINTM(MCMND, "BCN Country IE: sending cmd to FW\n");
-	ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_802_CUSTOM_BEACON_IE,
+	ret = wlan_prepare_cmd(pmpriv, pioctl_req->link_idx,
+			       HostCmd_CMD_802_CUSTOM_BEACON_IE,
 			       HostCmd_ACT_GEN_SET, 0, (t_void *)pioctl_req,
 			       MNULL);
 	if (ret)
@@ -1876,6 +1888,8 @@ done:
  *
  *  @return             MLAN_STATUS_SUCCESS or MLAN_STATUS_FAILURE
  */
+// coverity[HIS_COMF:SUPPRESS]
+// coverity[HIS_RETURN:SUPPRESS]
 mlan_status wlan_11d_handle_uap_domain_info(mlan_private *pmpriv, t_u16 band,
 					    t_u8 *domain_tlv,
 					    t_void *pioctl_buf)
@@ -1915,6 +1929,11 @@ mlan_status wlan_11d_handle_uap_domain_info(mlan_private *pmpriv, t_u16 band,
 		}
 	}
 
+	if (pdomain_tlv->header.len < COUNTRY_CODE_LEN) {
+		PRINTM(MERROR, "11d: domain TLV too short\n");
+		LEAVE();
+		return MLAN_STATUS_FAILURE;
+	}
 	memcpy_ext(pmadapter, pmadapter->country_code,
 		   pdomain_tlv->country_code, COUNTRY_CODE_LEN,
 		   COUNTRY_CODE_LEN);

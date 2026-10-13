@@ -138,7 +138,6 @@ static const struct pci_device_id wlan_ids[] = {
 /* moal interface ops */
 static moal_if_ops pcie_ops;
 
-
 /********************************************************
  * Global Variables
  ********************************************************
@@ -271,7 +270,7 @@ static t_u16 woal_update_card_type(t_void *card)
 		moal_memcpy_ext(NULL,
 				driver_version + strlen(INTF_CARDTYPE) +
 					strlen(KERN_VERSION),
-				V19, strlen(V19),
+				V18, strlen(V18),
 				strlen(driver_version) - strlen(INTF_CARDTYPE) -
 					strlen(KERN_VERSION));
 	}
@@ -662,6 +661,26 @@ static void woal_pcie_remove(struct pci_dev *dev)
 		return;
 	}
 
+	if (handle->second_mac)
+		goto done;
+	// Trigger IR if fw_serial=0 is used and fw_name load param is not
+	// specified.
+	if (!moal_extflg_isset(handle, EXT_FW_SERIAL) &&
+	    !handle->params.fw_name) {
+#if defined(PCIE9098) || defined(PCIE9097) || defined(PCIEAW693) ||            \
+	defined(PCIEIW624)
+		if (IS_PCIE9098(handle->card_type) ||
+		    IS_PCIEIW624(handle->card_type) ||
+		    IS_PCIEAW693(handle->card_type) ||
+		    IS_PCIE9097(handle->card_type)) {
+			if (RDWR_STATUS_FAILURE !=
+			    woal_pcie_rdwr_firmware(handle, 0, 1))
+				PRINTM(MMSG,
+				       "wlan: start in-band IR on pcie remove...\n");
+		}
+#endif
+	}
+done:
 	handle->surprise_removed = MTRUE;
 
 #ifdef IMX_SUPPORT
@@ -744,7 +763,7 @@ static int woal_pcie_suspend(struct pci_dev *pdev, pm_message_t state)
 	pcie_service_card *cardp;
 	moal_handle *handle = NULL;
 	moal_handle *ref_handle = NULL;
-	int i;
+	int i = 0, j = 0;
 	int ret = MLAN_STATUS_SUCCESS;
 	int hs_actived;
 	mlan_ds_ps_info pm_info;
@@ -780,25 +799,35 @@ static int woal_pcie_suspend(struct pci_dev *pdev, pm_message_t state)
 		goto done;
 	}
 	if (moal_extflg_isset(handle, EXT_PM_KEEP_POWER))
-		keep_power = MTRUE;
+		keep_power = 1;
+	else if (moal_extflg_isset(handle, EXT_PM_KEEP_POWER2))
+		keep_power = 2; /* keep driver loaded, ECU owns PDn */
 	else
-		keep_power = MFALSE;
+		keep_power = 0;
 
 	for (i = 0; i < MIN(handle->priv_num, MLAN_MAX_BSS_NUM); i++) {
 		if (handle->priv[i])
 			woal_cancel_scan(handle->priv[i], MOAL_IOCTL_WAIT);
 #ifdef UAP_SUPPORT
-		if (handle->priv[i] && !keep_power &&
-		    handle->priv[i]->bss_started == MTRUE) {
-			if (woal_uap_bss_ctrl(handle->priv[i], MOAL_IOCTL_WAIT,
-					      UAP_BSS_STOP))
-				PRINTM(MERROR, "%s: stop uap failed\n",
-				       __func__);
+		if (handle->priv[i] && !keep_power) {
+			for (j = 0; j < MLAN_MAX_LINK_NUM; j++) {
+				if (handle->priv[i]->links[j].bss_started ==
+				    MTRUE) {
+					if (woal_uap_bss_ctrl(handle->priv[i],
+							      j,
+							      MOAL_IOCTL_WAIT,
+							      UAP_BSS_STOP)) {
+						PRINTM(MERROR,
+						       "%s: stop uap failed \n",
+						       __func__);
+					}
+				}
+			}
 		}
 #endif
 	}
 	handle->suspend_fail = MFALSE;
-	if (keep_power) {
+	if (keep_power == 1) {
 		memset(&pm_info, 0, sizeof(pm_info));
 #define MAX_RETRY_NUM 8
 		for (i = 0; i < MAX_RETRY_NUM; i++) {
@@ -824,7 +853,7 @@ static int woal_pcie_suspend(struct pci_dev *pdev, pm_message_t state)
 			netif_device_detach(handle->priv[i]->netdev);
 	}
 
-	if (keep_power) {
+	if (keep_power == 1) {
 		woal_sched_timeout(200);
 		/* Enable Host Sleep */
 		hs_actived = woal_enable_hs(
@@ -846,8 +875,19 @@ static int woal_pcie_suspend(struct pci_dev *pdev, pm_message_t state)
 		}
 	}
 	woal_flush_workqueue(handle);
-	if (!keep_power) {
+	if (keep_power == 2) {
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(3, 18, 0)
+		/* ECU asserts PDn on suspend; driver stays loaded, DMA buffers
+		 * preserved. No woal_do_flr() - avoids unregister_netdev() /
+		 * RTM_DELLINK which arms the NETLINK wakeup source.
+		 */
+		cancel_delayed_work_sync(&handle->scan_timeout_work);
 		handle->surprise_removed = MTRUE;
+		handle->is_suspended = MTRUE;
+#endif /* LINUX_VERSION_CODE >= KERNEL_VERSION(3, 18, 0) */
+	} else if (!keep_power) {
+		handle->surprise_removed = MTRUE;
+		wifi_status = WIFI_STATUS_NOT_READY;
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(3, 18, 0)
 		woal_do_flr(handle, true, false);
 #endif
@@ -859,25 +899,8 @@ static int woal_pcie_suspend(struct pci_dev *pdev, pm_message_t state)
 	pci_enable_wake(pdev, pci_choose_state(pdev, state), 1);
 	pci_save_state(pdev);
 	ref_handle = (moal_handle *)handle->pref_mac;
-	if (ref_handle && ref_handle->is_suspended) {
-		/*
-		 * Both MACs (PCI functions) of a dual-MAC device share the same
-		 * physical device/power domain. Only the last function to
-		 * suspend may lower the power state. The peer function that
-		 * suspended earlier skipped pci_set_power_state() (its ref was
-		 * not yet suspended), so it is still in D0. Power down BOTH
-		 * pci_devs here, otherwise the peer stays in D0 and blocks the
-		 * host bridge from entering D3cold.
-		 */
-		pcie_service_card *ref_card =
-			(pcie_service_card *)ref_handle->card;
-
-		if (ref_card && ref_card->dev)
-			pci_set_power_state(ref_card->dev,
-					    pci_choose_state(ref_card->dev,
-							     state));
+	if (ref_handle && ref_handle->is_suspended)
 		pci_set_power_state(pdev, pci_choose_state(pdev, state));
-	}
 done:
 	PRINTM(MCMND, "<--- Leave woal_pcie_suspend --->\n");
 	LEAVE();
@@ -897,6 +920,9 @@ static int woal_pcie_resume(struct pci_dev *pdev)
 	pcie_service_card *cardp;
 	int keep_power = 0;
 	int i;
+#ifdef STA_CFG80211
+	unsigned long flags;
+#endif
 
 	ENTER();
 	if (pdev) {
@@ -923,9 +949,11 @@ static int woal_pcie_resume(struct pci_dev *pdev)
 	handle->is_suspended = MFALSE;
 
 	if (moal_extflg_isset(handle, EXT_PM_KEEP_POWER))
-		keep_power = MTRUE;
+		keep_power = 1;
+	else if (moal_extflg_isset(handle, EXT_PM_KEEP_POWER2))
+		keep_power = 2;
 	else
-		keep_power = MFALSE;
+		keep_power = 0;
 
 	pci_set_power_state(pdev, PCI_D0);
 	pci_restore_state(pdev);
@@ -940,7 +968,99 @@ static int woal_pcie_resume(struct pci_dev *pdev)
 		handle->cfg80211_suspend = MFALSE;
 #endif
 #endif
+	} else if (keep_power == 2) {
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(3, 18, 0)
+		int fw_ret;
+		/* ECU hard-reset the chip (PDn). DMA buffers intact -
+		 * re-download FW directly without re-registering netdevs.
+		 */
+
+		handle->surprise_removed = MFALSE;
+
+		/* FW reset cleared all association state; notify cfg80211. */
+		for (i = 0; i < handle->priv_num; i++) {
+			moal_private *priv = handle->priv[i];
+			if (!priv || !priv->netdev)
+				continue;
+#ifdef STA_CFG80211
+#if CFG80211_VERSION_CODE >= KERNEL_VERSION(3, 11, 0)
+			if (IS_STA_CFG80211(handle->params.cfg80211_wext) &&
+			    priv->wdev &&
+#if ((KERNEL_VERSION(5, 19, 2) <= CFG80211_VERSION_CODE) ||                    \
+     (defined(ANDROID_SDK_VERSION) && ANDROID_SDK_VERSION >= 31))
+			    priv->wdev->connected) {
+#else
+			    priv->wdev->current_bss) {
+#endif
+				cfg80211_disconnected(priv->netdev, 0, NULL, 0,
+						      true, GFP_KERNEL);
+			}
+#endif /* CFG80211_VERSION_CODE >= 3.11.0 */
+#endif /* STA_CFG80211 */
+		}
+#ifdef STA_CFG80211
+		spin_lock_irqsave(&handle->scan_req_lock, flags);
+		if (handle->scan_request) {
+			woal_cfg80211_scan_done(handle->scan_request, MTRUE);
+			handle->scan_request = NULL;
+		}
+		spin_unlock_irqrestore(&handle->scan_req_lock, flags);
+#endif
+#if defined(STA_CFG80211) || defined(UAP_CFG80211)
+#if CFG80211_VERSION_CODE >= KERNEL_VERSION(3, 2, 0)
+		handle->cfg80211_suspend = MFALSE;
+#endif
+#endif
+		cancel_delayed_work_sync(&handle->scan_timeout_work);
+
+		/* Re-download FW into existing DMA ring buffers. */
+		fw_ret = request_firmware(&handle->firmware,
+					  handle->drv_mode.fw_name,
+					  handle->hotplug_device);
+		if (fw_ret < 0) {
+			PRINTM(MERROR,
+			       "wlan: [PCIE_RESUME] pm_keep_power=2: "
+			       "request_firmware failed: %d\n",
+			       fw_ret);
+			handle->surprise_removed = MTRUE;
+			for (i = 0; i < handle->priv_num; i++) {
+				if (handle->priv[i] && handle->priv[i]->netdev)
+					netif_carrier_off(
+						handle->priv[i]->netdev);
+			}
+			goto done;
+		}
+
+		fw_ret = woal_init_fw_dpc(handle);
+		release_firmware(handle->firmware);
+		handle->firmware = NULL;
+
+		if (fw_ret) {
+			PRINTM(MERROR,
+			       "wlan: [PCIE_RESUME] pm_keep_power=2: "
+			       "FW reinit failed: %d\n",
+			       fw_ret);
+			handle->surprise_removed = MTRUE;
+			for (i = 0; i < handle->priv_num; i++) {
+				if (handle->priv[i] && handle->priv[i]->netdev)
+					netif_carrier_off(
+						handle->priv[i]->netdev);
+			}
+			goto done;
+		}
+
+		/* Reset SW state and re-attach netdevs. */
+		for (i = 0; i < handle->priv_num; i++) {
+			if (handle->priv[i] && handle->priv[i]->netdev) {
+				woal_init_priv(handle->priv[i],
+					       MOAL_IOCTL_WAIT);
+				netif_device_attach(handle->priv[i]->netdev);
+				woal_start_queue(handle->priv[i]->netdev);
+			}
+		}
+#endif /* LINUX_VERSION_CODE >= KERNEL_VERSION(3, 18, 0) */
 	} else {
+		/* keep_power == 1: Host Sleep path */
 		if (woal_check_driver_status(handle)) {
 			PRINTM(MERROR, "Resuem, device is in hang state\n");
 			LEAVE();
@@ -1315,13 +1435,13 @@ static irqreturn_t woal_pcie_interrupt(int irq, void *dev_id)
 		goto exit;
 	}
 	handle = card->handle;
-	/* No need to handle Interrupt during FW reload, we can safely return
-	 * success to Kernel */
-	if (handle->surprise_removed == MTRUE && handle->fw_reseting) {
-		PRINTM(MINFO, "*** SKIP INTR handling during FW reload ***\n");
-		ret = MLAN_STATUS_SUCCESS;
+
+	if (handle->surprise_removed) {
+		PRINTM(MINFO,
+		       "*** SKIP INTR handling if card is surprise_removed ***\n");
 		return IRQ_HANDLED;
 	}
+
 	PRINTM(MINFO, "*** IN PCIE IRQ ***\n");
 	handle->main_state = MOAL_RECV_INT;
 	if (handle->second_mac)
@@ -2026,6 +2146,7 @@ static void woal_pcie_reg_dbg(moal_handle *phandle)
 
 #define DEBUG_FW_DONE 0xFF
 #define MAX_POLL_TRIES 100
+#define MAX_FW_RESET_POLL_TRIES 1000
 
 typedef enum {
 	DUMP_TYPE_ITCM = 0,
@@ -2335,10 +2456,17 @@ static void woal_pcie_dump_fw_info_v1(moal_handle *phandle)
 					       "pre-allocced buf is not enough\n");
 			}
 			if (stat == RDWR_STATUS_DONE) {
+#ifdef MLAN_64BIT
 				PRINTM(MMSG, "%s done: size=0x%lx\n",
 				       mem_type_mapping_tbl[idx].mem_name,
 				       (dbg_ptr -
 					mem_type_mapping_tbl[idx].mem_Ptr));
+#else
+				PRINTM(MMSG, "%s done: size=0x%x\n",
+				       mem_type_mapping_tbl[idx].mem_name,
+				       (dbg_ptr -
+					mem_type_mapping_tbl[idx].mem_Ptr));
+#endif
 #ifdef DUMP_TO_PROC
 				woal_save_dump_info_to_buf(
 					phandle,
@@ -3031,8 +3159,8 @@ static int woal_pcie_reset_fw(moal_handle *handle)
 		ret = -EFAULT;
 		goto done;
 	}
-	/* Poll register around 100 ms */
-	for (tries = 0; tries < MAX_POLL_TRIES; ++tries) {
+	/* Poll register around 1 s */
+	for (tries = 0; tries < MAX_FW_RESET_POLL_TRIES; ++tries) {
 		woal_pcie_read_reg(handle, reset_reg, &value);
 		if (value == 0)
 			/* FW is ready */

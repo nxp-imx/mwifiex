@@ -62,7 +62,8 @@ mlan_status moal_write_data_sync(t_void *pmoal, pmlan_buffer pmbuf, t_u32 port,
 mlan_status moal_read_data_sync(t_void *pmoal, pmlan_buffer pmbuf, t_u32 port,
 				t_u32 timeout);
 mlan_status moal_recv_amsdu_packet(t_void *pmoal, pmlan_buffer pmbuf);
-mlan_status moal_recv_packet(t_void *pmoal, pmlan_buffer pmbuf);
+mlan_status moal_recv_packet(t_void *pmoal, pmlan_buffer pmbuf,
+			     t_u16 rx_buf_size);
 mlan_status moal_recv_event(t_void *pmoal, pmlan_event pmevent);
 mlan_status moal_malloc(t_void *pmoal, t_u32 size, t_u32 flag, t_u8 **ppbuf);
 mlan_status moal_mfree(t_void *pmoal, t_u8 *pbuf);
@@ -140,6 +141,8 @@ void woal_release_busfreq_pmqos_remove(t_void *pmhandle);
 #endif
 mlan_status moal_calc_short_ssid(t_u8 *pssid, t_u32 ssid_len,
 				 t_u32 *pshort_ssid);
+mlan_status moal_fragment_ie(t_void *pmoal, t_u8 *len_pos, int ie_len,
+			     t_u8 frag_id, int *frag_hdr_len);
 
 inline t_u16 moal_read_unaligned_u16(const void *src);
 inline t_u32 moal_read_unaligned_u32(const void *src);
@@ -148,4 +151,7 @@ inline void moal_write_unaligned_u32(void *dest, t_u32 val);
 
 t_u32 moal_crc32_be(t_u32 initial_crc, t_u8 const *data, unsigned long len);
 
+#ifdef PCIE
+t_void moal_dma_wmb(t_void *pmoal);
+#endif /* PCIE */
 #endif /*_MOAL_H */

@@ -485,12 +485,16 @@ ENUM_ELEMENT(HostCmd_CMD_GET_HW_SPEC, 0x0003),
 
 	/** Host Command ID : HS Event masking configuration */
 	ENUM_ELEMENT(HostCmd_CMD_HS_EVENT_MASK, 0x028a),
+
 	/** Host Command ID : Get foundry type */
 	ENUM_ELEMENT(HostCmd_CMD_DS_GET_FOUNDRY_TYPE, 0X028c),
 
 	/** Host Command ID : Set CAU, RFU temperature to run thermal
 	   simulations */
 	ENUM_ELEMENT(HostCmd_CMD_SET_DEBUG_TEMPERATURE, 0x028d),
+
+	/** Host Command ID : HS/HL configurations*/
+	ENUM_ELEMENT(HostCmd_CMD_HSHL_CTRL, 0x0291),
 
 #ifdef UAP_SUPPORT
 	/** Host Command ID : Agiled channel switch configuration */

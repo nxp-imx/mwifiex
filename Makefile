@@ -190,8 +190,8 @@ APPDIR= $(shell if test -d "mapp"; then echo mapp; fi)
 #############################################################################
 
 	ccflags-y += -I$(KERNELDIR)/include
-	ccflags-y += -DMLAN_RELEASE_VERSION='"552.p22"'
-	ccflags-y += -DMLAN_EXT_RELEASE_VERSION='"552.p22"'
+	ccflags-y += -DMLAN_RELEASE_VERSION='"585.p2"'
+	ccflags-y += -DMLAN_EXT_RELEASE_VERSION='"585.p2"'
 	ccflags-y += -DREL_MILESTONE='""'
 
 	ccflags-y += -DFPNUM='"92"'
@@ -602,6 +602,7 @@ MLANOBJS += mlan/mlan_uap_ioctl.o
 MLANOBJS += mlan/mlan_uap_cmdevent.o
 MLANOBJS += mlan/mlan_uap_txrx.o
 MOALOBJS += mlinux/moal_uap.o
+MOALOBJS += mlinux/moal_llde.o
 ifeq ($(CONFIG_UAP_WEXT),y)
 MOALOBJS += mlinux/moal_uap_priv.o
 MOALOBJS += mlinux/moal_uap_wext.o

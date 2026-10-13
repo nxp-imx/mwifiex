@@ -31,28 +31,30 @@
 #ifndef _MLAN_UAP_H_
 #define _MLAN_UAP_H_
 
-mlan_status wlan_uap_get_channel(pmlan_private pmpriv);
+mlan_status wlan_uap_get_channel(pmlan_private pmpriv, t_u8 link_idx);
 
-mlan_status wlan_uap_set_channel(pmlan_private pmpriv,
+mlan_status wlan_uap_set_channel(pmlan_private pmpriv, t_u8 link_idx,
 				 Band_Config_t uap_band_cfg, t_u8 channel);
 
 mlan_status wlan_uap_get_beacon_dtim(pmlan_private pmpriv);
 
 mlan_status wlan_ops_uap_ioctl(t_void *adapter, pmlan_ioctl_req pioctl_req);
 
-mlan_status wlan_ops_uap_prepare_cmd(t_void *priv, t_u16 cmd_no,
+mlan_status wlan_ops_uap_prepare_cmd(t_void *priv, t_u8 link_idx, t_u16 cmd_no,
 				     t_u16 cmd_action, t_u32 cmd_oid,
 				     t_void *pioctl_buf, t_void *pdata_buf,
 				     t_void *pcmd_buf);
 
-mlan_status wlan_ops_uap_process_cmdresp(t_void *priv, t_u16 cmdresp_no,
-					 t_void *pcmd_buf, t_void *pioctl);
+mlan_status wlan_ops_uap_process_cmdresp(t_void *priv, t_u8 link_idx,
+					 t_u16 cmdresp_no, t_void *pcmd_buf,
+					 t_void *pioctl);
 
 mlan_status wlan_ops_uap_process_rx_packet(t_void *adapter, pmlan_buffer pmbuf);
 
-mlan_status wlan_ops_uap_process_event(t_void *priv);
+mlan_status wlan_ops_uap_process_event(t_void *priv, t_u8 link_idx);
 
-t_void *wlan_ops_uap_process_txpd(t_void *priv, pmlan_buffer pmbuf);
+t_void *wlan_ops_uap_process_txpd(t_void *priv, pmlan_buffer pmbuf,
+				  t_void *pra_list);
 
 mlan_status wlan_ops_uap_init_cmd(t_void *priv, t_u8 first_bss);
 

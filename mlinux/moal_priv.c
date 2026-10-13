@@ -157,8 +157,18 @@ static int woal_associate_ssid_bssid(moal_private *priv, struct iwreq *wrq)
 	       MAC2STR(ssid_bssid->bssid), (int)ssid_bssid->ssid.ssid_len,
 	       ssid_bssid->ssid.ssid);
 
-	if (woal_bss_start(priv, MOAL_IOCTL_WAIT, ssid_bssid) !=
-	    MLAN_STATUS_SUCCESS) {
+	if (MLAN_STATUS_SUCCESS !=
+	    woal_find_best_network(priv, MOAL_IOCTL_WAIT, ssid_bssid)) {
+		PRINTM(MERROR,
+		       "iwpriv assoc: ssid/bssid not found in BSSID List\n");
+		kfree(ssid_bssid);
+		LEAVE();
+		return -EFAULT;
+	}
+
+	if (MLAN_STATUS_SUCCESS != woal_bss_start(priv, DEFAULT_LINK_IDX,
+						  MOAL_IOCTL_WAIT,
+						  ssid_bssid)) {
 		kfree(ssid_bssid);
 		LEAVE();
 		return -EFAULT;
@@ -265,7 +275,7 @@ static int woal_get_signal(moal_private *priv, struct iwreq *wrq)
 	memset(out_data, 0, sizeof(out_data));
 	buflen = MIN(wrq->u.data.length, IN_DATA_SIZE);
 
-	if (priv->media_connected == MFALSE) {
+	if (moal_is_link_media_connected(priv) == MFALSE) {
 		PRINTM(MERROR, "Can not get RSSI in disconnected state\n");
 		ret = -ENOTSUPP;
 		goto done;
@@ -1483,7 +1493,7 @@ static int woal_band_cfg(moal_private *priv, struct iwreq *wrq)
 	}
 
 	if (user_data_len > 0) {
-		if (priv->media_connected == MTRUE) {
+		if (moal_is_link_media_connected(priv) == MTRUE) {
 			LEAVE();
 			return -EOPNOTSUPP;
 		}
@@ -1981,16 +1991,17 @@ static int woal_deauth(moal_private *priv, struct iwreq *wrq)
 			ret = -EFAULT;
 			goto done;
 		}
-		if (woal_disconnect(
-			    priv, MOAL_IOCTL_WAIT, (t_u8 *)saddr.sa_data,
-			    DEF_DEAUTH_REASON_CODE) != MLAN_STATUS_SUCCESS) {
+		if (MLAN_STATUS_SUCCESS !=
+		    woal_disconnect(priv, DEFAULT_LINK_IDX, MOAL_IOCTL_WAIT,
+				    (t_u8 *)saddr.sa_data,
+				    DEF_DEAUTH_REASON_CODE)) {
 			ret = -EFAULT;
 			goto done;
 		}
 	} else {
-		if (woal_disconnect(priv, MOAL_IOCTL_WAIT, NULL,
-				    DEF_DEAUTH_REASON_CODE) !=
-		    MLAN_STATUS_SUCCESS)
+		if (MLAN_STATUS_SUCCESS !=
+		    woal_disconnect(priv, DEFAULT_LINK_IDX, MOAL_IOCTL_WAIT,
+				    NULL, DEF_DEAUTH_REASON_CODE))
 			ret = -EFAULT;
 	}
 done:
@@ -2169,6 +2180,7 @@ static int woal_tx_power_cfg(moal_private *priv, struct iwreq *wrq)
 		power_ext_len = 0;
 		ptr = power_data;
 		while ((i < (int)pcfg->param.power_ext.num_pwr_grp) &&
+		       (i < MAX_POWER_GROUP) &&
 		       ((power_ext_len + 5) < MAX_POWER_TABLE_SIZE)) {
 			pwr_grp = &pcfg->param.power_ext.power_group[i];
 			if (pwr_grp->rate_format == MLAN_RATE_FORMAT_HT) {
@@ -3940,7 +3952,7 @@ static int woal_get_key_ioctl(moal_private *priv, struct iwreq *wrq)
 	memset(key_ascii, 0x00, sizeof(key_ascii));
 	tmp = key_ascii;
 
-	if (priv->media_connected == MFALSE) {
+	if (moal_is_link_media_connected(priv) == MFALSE) {
 		PRINTM(MERROR, "Can't get key in un-associated state\n");
 		ret = -EFAULT;
 		goto done;
@@ -6907,9 +6919,10 @@ int woal_wext_do_ioctl(struct net_device *dev, struct ifreq *req, int cmd)
 		break;
 	case WOAL_FROYO_STOP:
 		if (IS_UAP_WEXT(priv->phandle->params.cfg80211_wext) &&
-		    woal_disconnect(priv, MOAL_IOCTL_WAIT, NULL,
-				    DEF_DEAUTH_REASON_CODE) !=
-			    MLAN_STATUS_SUCCESS) {
+		    MLAN_STATUS_SUCCESS !=
+			    woal_disconnect(priv, DEFAULT_LINK_IDX,
+					    MOAL_IOCTL_WAIT, NULL,
+					    DEF_DEAUTH_REASON_CODE)) {
 			ret = -EFAULT;
 		}
 		break;

@@ -204,6 +204,8 @@ struct usb_card_rec {
 	t_u8 rx_data_ep;
 	/** Rx data URB pending count */
 	atomic_t rx_data_urb_pending;
+	/** rx buf size */
+	t_u16 rx_data_size;
 	/** Tx data endpoint address */
 	t_u8 tx_data_ep;
 	/** Tx command endpoint type */

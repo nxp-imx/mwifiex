@@ -1143,7 +1143,7 @@ static mlan_status wlan_sdio_prog_fw_w_helper(pmlan_adapter pmadapter,
 		if (firmwarelen && offset >= firmwarelen)
 			break;
 
-		for (tries = 0; tries < MAX_POLL_TRIES; tries++) {
+		for (tries = 0; tries < (BOOTROM_READY_POLL_TRIES); tries++) {
 			ret = pcb->moal_read_reg(pmadapter->pmoal_handle,
 						 read_base_0_reg, &base0);
 			if (ret != MLAN_STATUS_SUCCESS) {
@@ -1298,7 +1298,12 @@ static mlan_status wlan_sdio_prog_fw_w_helper(pmlan_adapter pmadapter,
 	PRINTM(MMSG, "Wlan: FW download over, firmwarelen=%d downloaded %d\n",
 	       firmwarelen, offset);
 
-	ret = MLAN_STATUS_SUCCESS;
+	if (offset) {
+		ret = MLAN_STATUS_SUCCESS;
+	} else {
+		/* Return if 0 bytes download */
+		ret = MLAN_STATUS_FAILURE;
+	}
 done:
 	if (tmpfwbuf)
 		pcb->moal_mfree(pmadapter->pmoal_handle, (t_u8 *)tmpfwbuf);
@@ -2829,7 +2834,7 @@ static mlan_status wlan_process_sdio_int_status(mlan_adapter *pmadapter,
 				       upld_typ);
 			}
 			wlan_decode_rx_packet(pmadapter, pmbuf, upld_typ,
-					      MFALSE);
+					      MTRUE);
 			/* We might receive data/sleep_cfm at the same time */
 			/* reset data_receive flag to avoid ps_state change */
 			if ((ps_state == PS_STATE_SLEEP_CFM) &&
@@ -2868,7 +2873,7 @@ static mlan_status wlan_process_sdio_int_status(mlan_adapter *pmadapter,
 				    pmadapter->pcard_sd->sdio_blk_size;
 			if (rx_len <= SDIO_INTF_HEADER_LEN ||
 			    (rx_blocks * pmadapter->pcard_sd->sdio_blk_size) >
-				    pmadapter->rx_buf_size) {
+				    ALLOC_BUF_SIZE) {
 				PRINTM(MERROR,
 				       "RX cmd: invalid rx_len=%d, cmd ioport=0x%x\n",
 				       rx_len, ioport);
@@ -3322,6 +3327,8 @@ void wlan_decode_spa_buffer(mlan_adapter *pmadapter, t_u8 *buf, t_u32 len)
 				MLAN_RX_HEADER_LEN, MOAL_ALLOC_MLAN_BUFFER);
 		} else {
 			PRINTM(MERROR, "Invalid packet length error\n");
+			// coverity[misra_c_2012_rule_22_1_violation:SUPPRESS]
+			mbuf_deaggr = MNULL;
 		}
 
 		if (mbuf_deaggr == MNULL) {
@@ -3763,7 +3770,7 @@ mlan_status wlan_set_sdio_gpio_int(pmlan_private priv)
 			sdio_int_cfg.gpio_pin = pmadapter->pcard_sd->gpio_pin;
 			sdio_int_cfg.gpio_int_edge = INT_FALLING_EDGE;
 			sdio_int_cfg.gpio_pulse_width = DELAY_1_US;
-			ret = wlan_prepare_cmd(priv,
+			ret = wlan_prepare_cmd(priv, DEFAULT_LINK_IDX,
 					       HostCmd_CMD_SDIO_GPIO_INT_CONFIG,
 					       HostCmd_ACT_GEN_SET, 0, MNULL,
 					       &sdio_int_cfg);

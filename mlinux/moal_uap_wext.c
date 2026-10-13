@@ -245,7 +245,7 @@ static int woal_get_wap(struct net_device *dev, struct iw_request_info *info,
 
 	ENTER();
 
-	if (priv->bss_started)
+	if (priv->links[DEFAULT_LINK_IDX].bss_started)
 		moal_memcpy_ext(priv->phandle, awrq->sa_data,
 				priv->current_addr, MLAN_MAC_ADDR_LENGTH,
 #ifndef ANDROID_KERNEL
@@ -317,16 +317,16 @@ static int woal_set_wap(struct net_device *dev, struct iw_request_info *info,
 	 * is already started/stopped.
 	 */
 	if (memcmp(zero_mac, awrq->sa_data, MLAN_MAC_ADDR_LENGTH)) {
-		if (priv->bss_started == MFALSE)
-			ret = woal_uap_bss_ctrl(priv, MOAL_IOCTL_WAIT,
-						UAP_BSS_START);
+		if (priv->links[DEFAULT_LINK_IDX].bss_started == MFALSE)
+			ret = woal_uap_bss_ctrl(priv, DEFAULT_LINK_IDX,
+						MOAL_IOCTL_WAIT, UAP_BSS_START);
 		else
 			PRINTM(MINFO, "BSS is already started.\n");
 	} else {
 		/* zero_mac means bss_stop */
-		if (priv->bss_started == MTRUE)
-			ret = woal_uap_bss_ctrl(priv, MOAL_IOCTL_WAIT,
-						UAP_BSS_STOP);
+		if (priv->links[DEFAULT_LINK_IDX].bss_started == MTRUE)
+			ret = woal_uap_bss_ctrl(priv, DEFAULT_LINK_IDX,
+						MOAL_IOCTL_WAIT, UAP_BSS_STOP);
 		else
 			PRINTM(MINFO, "BSS is already stopped.\n");
 	}
@@ -368,8 +368,9 @@ static int woal_set_freq(struct net_device *dev, struct iw_request_info *info,
 		goto done;
 	}
 
-	if (woal_set_get_sys_config(priv, MLAN_ACT_GET, MOAL_IOCTL_WAIT,
-				    ap_cfg) != MLAN_STATUS_SUCCESS) {
+	if (MLAN_STATUS_SUCCESS !=
+	    woal_set_get_sys_config(priv, DEFAULT_LINK_IDX, MLAN_ACT_GET,
+				    MOAL_IOCTL_WAIT, ap_cfg)) {
 		PRINTM(MERROR, "Error getting AP confiruration\n");
 		ret = -EFAULT;
 		goto done;
@@ -402,8 +403,9 @@ static int woal_set_freq(struct net_device *dev, struct iw_request_info *info,
 		goto done;
 	}
 
-	if (woal_set_get_sys_config(priv, MLAN_ACT_SET, MOAL_IOCTL_WAIT,
-				    sys_cfg) != MLAN_STATUS_SUCCESS) {
+	if (MLAN_STATUS_SUCCESS !=
+	    woal_set_get_sys_config(priv, DEFAULT_LINK_IDX, MLAN_ACT_SET,
+				    MOAL_IOCTL_WAIT, sys_cfg)) {
 		PRINTM(MERROR, "Error setting AP confiruration\n");
 		ret = -EFAULT;
 		goto done;
@@ -443,8 +445,9 @@ static int woal_get_freq(struct net_device *dev, struct iw_request_info *info,
 		return -EFAULT;
 	}
 
-	if (woal_set_get_sys_config(priv, MLAN_ACT_GET, MOAL_IOCTL_WAIT,
-				    ap_cfg) != MLAN_STATUS_SUCCESS) {
+	if (MLAN_STATUS_SUCCESS !=
+	    woal_set_get_sys_config(priv, DEFAULT_LINK_IDX, MLAN_ACT_GET,
+				    MOAL_IOCTL_WAIT, ap_cfg)) {
 		PRINTM(MERROR, "Error getting AP confiruration\n");
 		kfree(ap_cfg);
 		LEAVE();
@@ -562,8 +565,9 @@ static int woal_set_encode(struct net_device *dev, struct iw_request_info *info,
 		goto done;
 	}
 
-	if (woal_set_get_sys_config(priv, MLAN_ACT_GET, MOAL_IOCTL_WAIT,
-				    ap_cfg) != MLAN_STATUS_SUCCESS) {
+	if (MLAN_STATUS_SUCCESS !=
+	    woal_set_get_sys_config(priv, DEFAULT_LINK_IDX, MLAN_ACT_GET,
+				    MOAL_IOCTL_WAIT, ap_cfg)) {
 		PRINTM(MERROR, "Error getting AP confiruration\n");
 		ret = -EFAULT;
 		goto done;
@@ -692,8 +696,9 @@ static int woal_set_encode(struct net_device *dev, struct iw_request_info *info,
 		}
 	}
 
-	if (woal_set_get_sys_config(priv, MLAN_ACT_SET, MOAL_IOCTL_WAIT,
-				    sys_cfg) != MLAN_STATUS_SUCCESS) {
+	if (MLAN_STATUS_SUCCESS !=
+	    woal_set_get_sys_config(priv, DEFAULT_LINK_IDX, MLAN_ACT_SET,
+				    MOAL_IOCTL_WAIT, sys_cfg)) {
 		PRINTM(MERROR, "Error setting AP confiruration\n");
 		ret = -EFAULT;
 		goto done;
@@ -739,8 +744,9 @@ static int woal_get_encode(struct net_device *dev, struct iw_request_info *info,
 		goto done;
 	}
 
-	if (woal_set_get_sys_config(priv, MLAN_ACT_GET, MOAL_IOCTL_WAIT,
-				    ap_cfg) != MLAN_STATUS_SUCCESS) {
+	if (MLAN_STATUS_SUCCESS !=
+	    woal_set_get_sys_config(priv, DEFAULT_LINK_IDX, MLAN_ACT_GET,
+				    MOAL_IOCTL_WAIT, ap_cfg)) {
 		PRINTM(MERROR, "Error getting AP confiruration\n");
 		ret = -EFAULT;
 		goto done;
@@ -871,6 +877,16 @@ static int woal_set_gen_ie(struct net_device *dev, struct iw_request_info *info,
 	tlv_buf_left = dwrq->length;
 	tlv = (IEEEtypes_Header_t *)extra;
 	while (tlv_buf_left >= tlv_hdr_len) {
+		if ((int)(tlv_hdr_len + tlv->len) > tlv_buf_left) {
+			PRINTM(MERROR,
+			       "set_gen_ie: TLV len %d exceeds remaining %d\n",
+			       tlv->len, tlv_buf_left);
+			break;
+		}
+		if (priv->bcn_ie_len >= sizeof(priv->bcn_ie_buf)) {
+			PRINTM(MERROR, "set_gen_ie: bcn_ie_buf full\n");
+			break;
+		}
 		if (tlv->element_id == WPA_IE) {
 			sys_cfg->protocol |= PROTOCOL_WPA;
 			if (priv->pairwise_cipher == CIPHER_TKIP) {
@@ -937,8 +953,10 @@ static int woal_set_gen_ie(struct net_device *dev, struct iw_request_info *info,
 		sys_cfg->key_mgmt_operation |= 0x03;
 
 	if (sys_cfg->protocol) {
-		if (woal_set_get_sys_config(priv, MLAN_ACT_SET, MOAL_IOCTL_WAIT,
-					    sys_cfg) != MLAN_STATUS_SUCCESS) {
+		if (MLAN_STATUS_SUCCESS !=
+		    woal_set_get_sys_config(priv, DEFAULT_LINK_IDX,
+					    MLAN_ACT_SET, MOAL_IOCTL_WAIT,
+					    sys_cfg)) {
 			PRINTM(MERROR, "Error setting AP configuration\n");
 			ret = -EFAULT;
 			goto done;
@@ -1004,7 +1022,8 @@ static int woal_set_encode_ext(struct net_device *dev,
 		ret = -EINVAL;
 		goto done;
 	}
-	if (ext->key_len > (dwrq->length - sizeof(struct iw_encode_ext))) {
+	if (dwrq->length < sizeof(struct iw_encode_ext) ||
+	    ext->key_len > (dwrq->length - sizeof(struct iw_encode_ext))) {
 		ret = -EINVAL;
 		goto done;
 	}
@@ -1106,8 +1125,9 @@ static int woal_set_encode_ext(struct net_device *dev,
 		priv->group_cipher = ext->alg;
 		goto done; /* No AP configuration */
 	}
-	if (woal_set_get_sys_config(priv, MLAN_ACT_SET, MOAL_IOCTL_WAIT,
-				    sys_cfg) != MLAN_STATUS_SUCCESS) {
+	if (MLAN_STATUS_SUCCESS !=
+	    woal_set_get_sys_config(priv, DEFAULT_LINK_IDX, MLAN_ACT_SET,
+				    MOAL_IOCTL_WAIT, sys_cfg)) {
 		PRINTM(MERROR, "Error setting AP confiruration\n");
 		ret = -EFAULT;
 		goto done;
@@ -1426,8 +1446,9 @@ static int woal_set_auth(struct net_device *dev, struct iw_request_info *info,
 		sys_cfg->protocol = priv->uap_protocol;
 
 	/* Set AP configuration */
-	if (woal_set_get_sys_config(priv, MLAN_ACT_SET, MOAL_IOCTL_WAIT,
-				    sys_cfg) != MLAN_STATUS_SUCCESS) {
+	if (MLAN_STATUS_SUCCESS !=
+	    woal_set_get_sys_config(priv, DEFAULT_LINK_IDX, MLAN_ACT_SET,
+				    MOAL_IOCTL_WAIT, sys_cfg)) {
 		PRINTM(MERROR, "Error setting AP confiruration\n");
 		goto done;
 	}
@@ -1464,8 +1485,9 @@ static int woal_get_auth(struct net_device *dev, struct iw_request_info *info,
 		return -EFAULT;
 	}
 
-	if (woal_set_get_sys_config(priv, MLAN_ACT_GET, MOAL_IOCTL_WAIT,
-				    ap_cfg) != MLAN_STATUS_SUCCESS) {
+	if (MLAN_STATUS_SUCCESS !=
+	    woal_set_get_sys_config(priv, DEFAULT_LINK_IDX, MLAN_ACT_GET,
+				    MOAL_IOCTL_WAIT, ap_cfg)) {
 		PRINTM(MERROR, "Error getting AP confiruration\n");
 		kfree(ap_cfg);
 		LEAVE();
@@ -1570,8 +1592,9 @@ static int woal_get_range(struct net_device *dev, struct iw_request_info *info,
 		return -EFAULT;
 	}
 
-	if (woal_set_get_sys_config(priv, MLAN_ACT_GET, MOAL_IOCTL_WAIT,
-				    ap_cfg) != MLAN_STATUS_SUCCESS) {
+	if (MLAN_STATUS_SUCCESS !=
+	    woal_set_get_sys_config(priv, DEFAULT_LINK_IDX, MLAN_ACT_GET,
+				    MOAL_IOCTL_WAIT, ap_cfg)) {
 		PRINTM(MERROR, "Error getting AP confiruration\n");
 		kfree(ap_cfg);
 		LEAVE();
@@ -1758,8 +1781,9 @@ static int woal_set_essid(struct net_device *dev, struct iw_request_info *info,
 					      "NULL");
 
 	/* Set AP configuration */
-	if (woal_set_get_sys_config(priv, MLAN_ACT_SET, MOAL_IOCTL_WAIT,
-				    sys_cfg) != MLAN_STATUS_SUCCESS) {
+	if (MLAN_STATUS_SUCCESS !=
+	    woal_set_get_sys_config(priv, DEFAULT_LINK_IDX, MLAN_ACT_SET,
+				    MOAL_IOCTL_WAIT, sys_cfg)) {
 		PRINTM(MERROR, "Error setting AP confiruration\n");
 		ret = -EFAULT;
 		goto done;
@@ -1796,15 +1820,16 @@ static int woal_get_essid(struct net_device *dev, struct iw_request_info *info,
 		return -EFAULT;
 	}
 
-	if (woal_set_get_sys_config(priv, MLAN_ACT_GET, MOAL_IOCTL_WAIT,
-				    ap_cfg) != MLAN_STATUS_SUCCESS) {
+	if (MLAN_STATUS_SUCCESS !=
+	    woal_set_get_sys_config(priv, DEFAULT_LINK_IDX, MLAN_ACT_GET,
+				    MOAL_IOCTL_WAIT, ap_cfg)) {
 		PRINTM(MERROR, "Error getting AP confiruration\n");
 		kfree(ap_cfg);
 		LEAVE();
 		return -EFAULT;
 	}
 
-	if (priv->bss_started) {
+	if (priv->links[DEFAULT_LINK_IDX].bss_started) {
 		dwrq->length = MIN(dwrq->length, ap_cfg->ssid.ssid_len);
 		moal_memcpy_ext(priv->phandle, extra, ap_cfg->ssid.ssid,
 				dwrq->length, dwrq->length);

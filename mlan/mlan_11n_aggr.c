@@ -38,6 +38,7 @@
 #ifdef PCIE
 #include "mlan_pcie.h"
 #endif
+#include <linux/limits.h>
 
 /********************************************************
  * Local Variables
@@ -110,16 +111,18 @@ static int wlan_11n_form_amsdu_pkt(pmlan_adapter pmadapter, t_u8 *amsdu_buf,
 /**
  *  @brief Add TxPD to AMSDU header
  *
- *  @param priv     A pointer to mlan_private structure
- *  @param mbuf		Pointer to buffer where the TxPD will be formed
+ *  @param priv     	A pointer to mlan_private structure
+ *  @param mbuf	 	A Pointer to buffer where the TxPD will be formed
+ *  @param ra_list    	A pointer to raListTbl
  *
  *  @return		N/A
  */
-static void wlan_11n_form_amsdu_txpd(mlan_private *priv, mlan_buffer *mbuf)
+static void wlan_11n_form_amsdu_txpd(mlan_private *priv, mlan_buffer *mbuf,
+				     raListTbl *ra_list)
 {
 	TxPD *ptx_pd;
 	mlan_adapter *pmadapter = priv->adapter;
-	t_u8 radio_idx = 0;
+	t_u8 radio_idx = DEFAULT_RADIO_IDX;
 
 	ENTER();
 
@@ -159,12 +162,13 @@ static void wlan_11n_form_amsdu_txpd(mlan_private *priv, mlan_buffer *mbuf)
  *  @param priv     A pointer to mlan_private structure
  *  @param pmbuf	A pointer to buffer where the TxPD will be formed
  *  @param amsdu_pkt_len   amsdu packet length
+ *  @param ra_list  A pointer to raListTbl
  *
  *  @return		increased length (TxPD + intf_hr_len + padding for DMA
  * alignment)
  */
 static t_u16 wlan_form_amsdu_txpd(mlan_private *priv, mlan_buffer *pmbuf,
-				  t_u16 amsdu_pkt_len)
+				  t_u16 amsdu_pkt_len, raListTbl *ra_list)
 {
 	mlan_adapter *pmadapter = priv->adapter;
 	TxPD *ptx_pd;
@@ -172,7 +176,7 @@ static t_u16 wlan_form_amsdu_txpd(mlan_private *priv, mlan_buffer *pmbuf,
 	t_u32 data_len = pmbuf->data_len;
 	t_u16 len = 0;
 	t_s32 offset = 0;
-	t_u8 radio_idx = 0;
+	t_u8 radio_idx = DEFAULT_RADIO_IDX;
 
 	ENTER();
 
@@ -387,6 +391,12 @@ static int wlan_11n_get_num_aggrpkts(mlan_private *priv, t_u8 *data,
 		pad = (((pkt_len + sizeof(Eth803Hdr_t)) & 3)) ?
 			      (4 - ((pkt_len + sizeof(Eth803Hdr_t)) & 3)) :
 			      0;
+		/* A-MSDU inter-subframe padding aligns the NEXT subframe to a
+		 * 4-byte boundary; the LAST subframe carries no trailing pad.
+		 * If this subframe (without pad) consumes all remaining bytes
+		 * it is the last one, so drop the pad. */
+		if ((pkt_len + (int)sizeof(Eth803Hdr_t)) >= total_pkt_len)
+			pad = 0;
 		data += pkt_len + pad + sizeof(Eth803Hdr_t);
 		total_pkt_len -= pkt_len + pad + sizeof(Eth803Hdr_t);
 		++pkt_count;
@@ -520,6 +530,22 @@ mlan_status wlan_11n_deaggregate_pkt(mlan_private *priv, pmlan_buffer pmbuf)
 			      (4 - ((pkt_len + sizeof(Eth803Hdr_t)) & 3)) :
 			      0;
 
+		/* A-MSDU inter-subframe padding aligns the NEXT subframe to a
+		 * 4-byte boundary; the LAST subframe carries no trailing pad.
+		 * If this subframe (without pad) consumes all remaining bytes
+		 * it is the last one, so drop the pad to avoid falsely
+		 * rejecting a perfectly-fitting last subframe. */
+		if ((pkt_len + (int)sizeof(Eth803Hdr_t)) >= total_pkt_len)
+			pad = 0;
+
+		if ((pkt_len + pad + (int)sizeof(Eth803Hdr_t)) >
+		    total_pkt_len) {
+			PRINTM(MERROR,
+			       "Error in A-MSDU subframe: pkt_len=%d pad=%d exceeds remaining=%d\n",
+			       pkt_len, pad, total_pkt_len);
+			ret = MLAN_STATUS_FAILURE;
+			break;
+		}
 		total_pkt_len -= pkt_len + pad + sizeof(Eth803Hdr_t);
 
 		if (memcmp(pmadapter, &prx_pkt->rfc1042_hdr, rfc1042_eth_hdr,
@@ -592,11 +618,12 @@ mlan_status wlan_11n_deaggregate_pkt(mlan_private *priv, pmlan_buffer pmbuf)
 					     MLAN_ETHER_PKT_TYPE_OFFSET,
 				     eapol_type, sizeof(eapol_type)))) {
 				ret = wlan_prepare_cmd(
-					priv, HostCmd_CMD_802_11_EAPOL_PKT, 0,
-					0, MNULL, daggr_mbuf);
+					priv, DEFAULT_LINK_IDX,
+					HostCmd_CMD_802_11_EAPOL_PKT, 0, 0,
+					MNULL, daggr_mbuf);
 				if (ret == MLAN_STATUS_SUCCESS)
 					wlan_recv_event(
-						priv,
+						priv, DEFAULT_LINK_IDX,
 						MLAN_EVENT_ID_DRV_DEFER_HANDLING,
 						MNULL);
 				wlan_free_mlan_buffer(pmadapter, daggr_mbuf);
@@ -625,7 +652,8 @@ mlan_status wlan_11n_deaggregate_pkt(mlan_private *priv, pmlan_buffer pmbuf)
 			}
 
 			ret = pmadapter->callbacks.moal_recv_packet(
-				pmadapter->pmoal_handle, daggr_mbuf);
+				pmadapter->pmoal_handle, daggr_mbuf,
+				pmadapter->rx_buf_size);
 #ifdef UAP_SUPPORT
 		}
 #endif /* UAP_SUPPORT */
@@ -786,7 +814,7 @@ static int wlan_send_amsdu_subframe_list(mlan_private *priv,
 	/* Last AMSDU packet does not need padding */
 	pkt_size -= pad;
 	pmbuf_last->data_len -= pad;
-	pkt_size += wlan_form_amsdu_txpd(priv, pmbuf_first, pkt_size);
+	pkt_size += wlan_form_amsdu_txpd(priv, pmbuf_first, pkt_size, pra_list);
 	/* Collects TP statistics */
 	if (pmadapter->tp_state_on) {
 		mlan_buffer mbuf;
@@ -912,7 +940,7 @@ int wlan_11n_aggregate_pkt(mlan_private *priv, raListTbl *pra_list,
 				   MLAN_MAC_ADDR_LENGTH);
 		}
 		/* Form AMSDU */
-		wlan_11n_form_amsdu_txpd(priv, pmbuf_aggr);
+		wlan_11n_form_amsdu_txpd(priv, pmbuf_aggr, pra_list);
 		pkt_size = Tx_PD_SIZEOF(pmadapter);
 #ifdef STA_SUPPORT
 		if (GET_BSS_ROLE(priv) == MLAN_BSS_ROLE_STA)
@@ -1088,5 +1116,6 @@ int wlan_11n_aggregate_pkt(mlan_private *priv, raListTbl *pra_list,
 
 exit:
 	LEAVE();
+	// coverity[misra_c_2012_rule_10_8_violation:SUPPRESS]
 	return MIN((pkt_size + headroom), INT_MAX);
 }

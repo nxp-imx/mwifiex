@@ -47,7 +47,8 @@ mlan_status wlan_cmd_twt_cfg(pmlan_private pmpriv, HostCmd_DS_COMMAND *cmd,
 			     t_u16 cmd_action, t_void *pdata_buf);
 t_u8 wlan_fill_he_cap_ie(mlan_private *pmpriv, IEEEtypes_HECap_t *hecap_ie,
 			 t_u16 band);
-t_u8 wlan_fill_he_op_ie(mlan_private *pmpriv, IEEEtypes_HeOp_t *heop_ie);
+t_u8 wlan_fill_he_op_ie(mlan_private *pmpriv, t_u8 link_idx,
+			IEEEtypes_HeOp_t *heop_ie);
 t_u16 wlan_fill_he_cap_tlv(mlan_private *pmpriv, t_u16 band,
 			   MrvlIEtypes_Extension_t *phe_cap, t_u8 flag);
 void wlan_update_11ax_cap(mlan_adapter *pmadapter,
@@ -55,10 +56,10 @@ void wlan_update_11ax_cap(mlan_adapter *pmadapter,
 
 /** GET 6G Band CapInfo : MAX MPDU Length */
 #define GET_6G_BAND_CAP_MAXMPDULEN(BandCapInfo) ((BandCapInfo >> 6) & 0x3)
-#define IS_116E_ENABLED(priv)                                                  \
+#define IS_116E_ENABLED(priv, link_idx)                                        \
 	((priv->config_bands & BAND_6G) &&                                     \
-	 priv->curr_bss_params.bss_descriptor.phe_cap &&                       \
-	 priv->curr_bss_params.bss_descriptor.phe_6g_cap)
+	 priv->links[link_idx].curr_bss_params.bss_descriptor.phe_cap &&       \
+	 priv->links[link_idx].curr_bss_params.bss_descriptor.phe_6g_cap)
 
 void wlan_update_11ax_6g_cap(mlan_adapter *pmadapter,
 			     MrvlIEtypes_Extension_t *hw_he_6g_cap);
@@ -90,4 +91,25 @@ mlan_status wlan_cmd_11ax_cmd(pmlan_private pmpriv, HostCmd_DS_COMMAND *cmd,
 mlan_status wlan_ret_11ax_cmd(pmlan_private pmpriv, HostCmd_DS_COMMAND *resp,
 			      mlan_ioctl_req *pioctl_buf);
 
+/**
+ *  @brief This function checks whether 11n is supported by peer
+ *
+ *  @param priv     A pointer to mlan_private
+ *
+ *  @return         MTRUE or MFALSE
+ */
+static INLINE int wlan_is_peer_116e_enabled(pmlan_private pmpriv)
+{
+	int ret = MFALSE;
+	t_u8 i;
+	ENTER();
+	for (i = 0; i < MLAN_MAX_LINK_NUM; i++) {
+		if (IS_116E_ENABLED(pmpriv, i)) {
+			ret = MTRUE;
+			break;
+		}
+	}
+	LEAVE();
+	return ret;
+}
 #endif /* _MLAN_11AX_H_ */

@@ -59,16 +59,18 @@
  *
  *  @param priv    A pointer to mlan_private structure
  *  @param pmbuf   A pointer to the mlan_buffer for process
+ *  @param pra_list A pointer to raListTbl
  *
  *  @return        headptr or MNULL
  */
-t_void *wlan_ops_sta_process_txpd(t_void *priv, pmlan_buffer pmbuf)
+t_void *wlan_ops_sta_process_txpd(t_void *priv, pmlan_buffer pmbuf,
+				  t_void *pra_list)
 {
 	mlan_private *pmpriv = (mlan_private *)priv;
 	pmlan_adapter pmadapter = pmpriv->adapter;
 	TxPD *plocal_tx_pd;
 	t_u8 *head_ptr = MNULL;
-	t_u8 radio_idx = 0;
+	t_u8 radio_idx = DEFAULT_RADIO_IDX;
 	t_u32 pkt_type;
 	t_u32 tx_control;
 	t_s32 offset = 0;
@@ -102,7 +104,6 @@ t_void *wlan_ops_sta_process_txpd(t_void *priv, pmlan_buffer pmbuf)
 		pmbuf->status_code = MLAN_ERROR_PKT_SIZE_INVALID;
 		goto done;
 	}
-
 	/* head_ptr should be aligned */
 	head_ptr = pmbuf->pbuf + pmbuf->data_offset - Tx_PD_SIZEOF(pmadapter) -
 		   pmpriv->intf_hr_len;
@@ -112,7 +113,7 @@ t_void *wlan_ops_sta_process_txpd(t_void *priv, pmlan_buffer pmbuf)
 	plocal_tx_pd = (TxPD *)(head_ptr + pmpriv->intf_hr_len);
 	_memset(pmadapter, plocal_tx_pd, 0, Tx_PD_SIZEOF(pmadapter));
 
-	/* Set the BSS number to TxPD */
+	/* Set the BSS number and radio_idx to TxPD */
 	plocal_tx_pd->bss_num =
 		TxPD_SET_BSS_NUM_RADIO_IDX(GET_BSS_NUM(pmpriv), radio_idx);
 	plocal_tx_pd->bss_type = pmpriv->bss_type;
@@ -167,8 +168,8 @@ t_void *wlan_ops_sta_process_txpd(t_void *priv, pmlan_buffer pmbuf)
 		if (pmbuf->u.tx_info.data_rate) {
 			plocal_tx_pd->tx_control |=
 				(wlan_ieee_rateid_to_mrvl_rateid(
-					 pmpriv, pmbuf->u.tx_info.data_rate,
-					 MNULL)
+					 pmpriv, pmbuf->link_idx,
+					 pmbuf->u.tx_info.data_rate, MNULL)
 				 << 16);
 			plocal_tx_pd->tx_control |= TXPD_TXRATE_ENABLE;
 		}
@@ -218,6 +219,7 @@ t_void *wlan_ops_sta_process_txpd(t_void *priv, pmlan_buffer pmbuf)
 			wlan_cpu_to_le32(pmbuf->u.mc_tx_info.pkt_expiry);
 		mc_ctrl->mc_seq = wlan_cpu_to_le16(pmbuf->u.mc_tx_info.seq_num);
 	}
+
 	endian_convert_TxPD(plocal_tx_pd);
 
 	/* Adjust the data offset and length to include TxPD in pmbuf */
@@ -267,7 +269,7 @@ mlan_status wlan_send_null_packet(pmlan_private priv, t_u8 flags)
 		goto done;
 	}
 
-	if (priv->media_connected == MFALSE) {
+	if (wlan_is_link_media_connected(priv) == MFALSE) {
 		ret = MLAN_STATUS_FAILURE;
 		goto done;
 	}
@@ -359,6 +361,7 @@ t_u8 wlan_check_last_packet_indication(pmlan_private priv)
 	pmlan_adapter pmadapter = priv->adapter;
 	t_u8 ret = MFALSE;
 	t_u8 prop_ps = MTRUE;
+	t_u8 i = 0;
 
 	ENTER();
 
@@ -368,11 +371,16 @@ t_u8 wlan_check_last_packet_indication(pmlan_private priv)
 	}
 	if (wlan_bypass_tx_list_empty(pmadapter) &&
 	    wlan_wmm_lists_empty(pmadapter)) {
-		if (((priv->curr_bss_params.wmm_uapsd_enabled == MTRUE) &&
-		     priv->wmm_qosinfo) ||
-		    prop_ps)
-
-			ret = MTRUE;
+		// coverity[deadcode:SUPPRESS]
+		for (i = 0; i < MLAN_MAX_LINK_NUM; i++) {
+			if (((priv->links[i].curr_bss_params.wmm_uapsd_enabled ==
+			      MTRUE) &&
+			     priv->wmm_qosinfo) ||
+			    prop_ps) {
+				ret = MTRUE;
+				break;
+			}
+		}
 	}
 	if (ret && !pmadapter->cmd_sent && !pmadapter->curr_cmd &&
 	    !wlan_is_cmd_pending(pmadapter)) {

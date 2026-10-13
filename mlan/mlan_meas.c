@@ -13,7 +13,7 @@
  *    - ENABLE_MEAS
  *
  *
- *  Copyright 2008-2021,2025 NXP
+ *  Copyright 2008-2021, 2026 NXP
  *
  *  This software file (the File) is distributed by NXP
  *  under the terms of the GNU General Public License Version 2, June 1991
@@ -191,13 +191,14 @@ wlan_meas_dump_meas_rpt(const HostCmd_DS_MEASUREMENT_REPORT *pmeas_rpt)
  *      matches the received report's token, store the report and wake up
  *      any pending threads
  *
- *  @param pmpriv Private driver information structure
+ *  @param pmpriv    Private driver information structure
+ *  @param link_idx  Link index
  *  @param resp HostCmd_DS_COMMAND struct returned from the firmware command
  *              passing a HostCmd_DS_MEASUREMENT_REPORT structure.
  *
  *  @return     MLAN_STATUS_SUCCESS
  */
-static int wlan_meas_cmdresp_get_report(mlan_private *pmpriv,
+static int wlan_meas_cmdresp_get_report(mlan_private *pmpriv, t_u8 link_idx,
 					const HostCmd_DS_COMMAND *resp)
 {
 	mlan_adapter *pmadapter = pmpriv->adapter;
@@ -234,7 +235,8 @@ static int wlan_meas_cmdresp_get_report(mlan_private *pmpriv,
 		/*
 		 * Wake up any threads pending on the wait queue
 		 */
-		wlan_recv_event(pmpriv, MLAN_EVENT_ID_DRV_MEAS_REPORT, MNULL);
+		wlan_recv_event(pmpriv, link_idx, MLAN_EVENT_ID_DRV_MEAS_REPORT,
+				MNULL);
 	}
 
 	LEAVE();
@@ -357,6 +359,7 @@ int wlan_meas_util_send_req(mlan_private *pmpriv,
 	static t_u8 auto_dialog_tok;
 	wlan_meas_state_t *pmeas_state = &pmpriv->adapter->state_meas;
 	int ret;
+	t_u8 link_idx = wlan_get_link_idx_by_ioctl_req(pioctl_req);
 
 	ENTER();
 
@@ -382,7 +385,8 @@ int wlan_meas_util_send_req(mlan_private *pmpriv,
 	}
 
 	/* Send the measurement request to the firmware */
-	ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_MEASUREMENT_REQUEST,
+	ret = wlan_prepare_cmd(pmpriv, link_idx,
+			       HostCmd_CMD_MEASUREMENT_REQUEST,
 			       HostCmd_ACT_GEN_SET, 0, (t_void *)pioctl_req,
 			       (void *)pmeas_req);
 
@@ -441,12 +445,14 @@ int wlan_meas_cmd_process(mlan_private *pmpriv, HostCmd_DS_COMMAND *pcmd_ptr,
  *        - HostCmd_CMD_802_MEASUREMENT_REQUEST
  *        - HostCmd_CMD_802_MEASUREMENT_REPORT
  *
- *  @param pmpriv Private driver information structure
- *  @param resp   HostCmd_DS_COMMAND struct returned from the firmware command
+ *  @param pmpriv    Private driver information structure
+ *  @param link_idx  Link index
+ *  @param resp      HostCmd_DS_COMMAND struct returned from the firmware
+ * command
  *
- *  @return     MLAN_STATUS_SUCCESS or MLAN_STATUS_FAILURE
+ *  @return          MLAN_STATUS_SUCCESS or MLAN_STATUS_FAILURE
  */
-int wlan_meas_cmdresp_process(mlan_private *pmpriv,
+int wlan_meas_cmdresp_process(mlan_private *pmpriv, t_u8 link_idx,
 			      const HostCmd_DS_COMMAND *resp)
 {
 	int ret = MLAN_STATUS_SUCCESS;
@@ -458,7 +464,7 @@ int wlan_meas_cmdresp_process(mlan_private *pmpriv,
 		       resp->size, resp->seq_num, resp->result);
 		break;
 	case HostCmd_CMD_MEASUREMENT_REPORT:
-		ret = wlan_meas_cmdresp_get_report(pmpriv, resp);
+		ret = wlan_meas_cmdresp_get_report(pmpriv, link_idx, resp);
 		break;
 	default:
 		ret = MLAN_STATUS_FAILURE;

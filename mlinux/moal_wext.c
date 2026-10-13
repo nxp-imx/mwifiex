@@ -680,7 +680,7 @@ static int woal_set_wap(struct net_device *dev, struct iw_request_info *info,
 
 	/* zero_mac means disconnect */
 	if (!memcmp(zero_mac, awrq->sa_data, MLAN_MAC_ADDR_LENGTH)) {
-		woal_disconnect(priv, MOAL_IOCTL_WAIT, NULL,
+		woal_disconnect(priv, DEFAULT_LINK_IDX, MOAL_IOCTL_WAIT, NULL,
 				DEF_DEAUTH_REASON_CODE);
 		goto done;
 	}
@@ -712,8 +712,9 @@ static int woal_set_wap(struct net_device *dev, struct iw_request_info *info,
 	}
 	/* Zero SSID implies use BSSID to connect */
 	memset(&ssid_bssid->ssid, 0, sizeof(mlan_802_11_ssid));
-	if (woal_bss_start(priv, MOAL_IOCTL_WAIT, ssid_bssid) !=
-	    MLAN_STATUS_SUCCESS) {
+	if (MLAN_STATUS_SUCCESS != woal_bss_start(priv, DEFAULT_LINK_IDX,
+						  MOAL_IOCTL_WAIT,
+						  ssid_bssid)) {
 		ret = -EFAULT;
 		goto done;
 	}
@@ -1774,9 +1775,10 @@ static int woal_set_mlme(struct net_device *dev, struct iw_request_info *info,
 
 	ENTER();
 	if ((mlme->cmd == IW_MLME_DEAUTH) || (mlme->cmd == IW_MLME_DISASSOC)) {
-		if (woal_disconnect(
-			    priv, MOAL_IOCTL_WAIT, (t_u8 *)mlme->addr.sa_data,
-			    DEF_DEAUTH_REASON_CODE) != MLAN_STATUS_SUCCESS)
+		if (MLAN_STATUS_SUCCESS !=
+		    woal_disconnect(priv, DEFAULT_LINK_IDX, MOAL_IOCTL_WAIT,
+				    (t_u8 *)mlme->addr.sa_data,
+				    DEF_DEAUTH_REASON_CODE))
 			ret = -EFAULT;
 	}
 	LEAVE();
@@ -2243,11 +2245,13 @@ static int woal_set_priv(struct net_device *dev, struct iw_request_info *info,
 		goto done;
 	}
 	flag = (in_atomic() || irqs_disabled()) ? GFP_ATOMIC : GFP_KERNEL;
-	buf = kzalloc(dwrq->length + 1, flag);
+	buf = kzalloc(MAX_BUF_LEN, flag);
 	if (!buf) {
 		ret = -ENOMEM;
 		goto done;
 	}
+	if (dwrq->length >= MAX_BUF_LEN)
+		dwrq->length = MAX_BUF_LEN - 1;
 	if (copy_from_user(buf, dwrq->pointer, dwrq->length)) {
 		ret = -EFAULT;
 		goto done;
@@ -2258,6 +2262,8 @@ static int woal_set_priv(struct net_device *dev, struct iw_request_info *info,
 	    0) {
 		if (dwrq->length > strlen("RSSILOW-THRESHOLD") + 1) {
 			pdata = buf + strlen("RSSILOW-THRESHOLD") + 1;
+			// coverity[misra_c_2012_directive_4_14_violation:SUPPRESS]
+			// coverity[tainted_scalar:SUPPRESS]
 			if (woal_set_rssi_low_threshold(priv, pdata,
 							MOAL_IOCTL_WAIT) !=
 			    MLAN_STATUS_SUCCESS) {
@@ -2382,7 +2388,8 @@ static int woal_set_priv(struct net_device *dev, struct iw_request_info *info,
 		len = snprintf(buf, MAX_BUF_LEN, "Band %d\n", band) + 1;
 	} else if (strncmp(buf, "SETBAND", strlen("SETBAND")) == 0) {
 		pband = buf + strlen("SETBAND") + 1;
-		if (woal_set_band(priv, pband) != MLAN_STATUS_SUCCESS) {
+		if (MLAN_STATUS_SUCCESS !=
+		    woal_set_band(priv, DEFAULT_LINK_IDX, pband)) {
 			ret = -EFAULT;
 			goto done;
 		}
@@ -2848,9 +2855,9 @@ static int woal_set_essid(struct net_device *dev, struct iw_request_info *info,
 	mode = woal_get_mode(priv, MOAL_IOCTL_WAIT);
 	if (mode == IW_MODE_ADHOC)
 		/* disconnect before try to associate */
-		if (woal_disconnect(priv, MOAL_IOCTL_WAIT, NULL,
-				    DEF_DEAUTH_REASON_CODE) !=
-		    MLAN_STATUS_SUCCESS) {
+		if (MLAN_STATUS_SUCCESS !=
+		    woal_disconnect(priv, DEFAULT_LINK_IDX, MOAL_IOCTL_WAIT,
+				    NULL, DEF_DEAUTH_REASON_CODE)) {
 			PRINTM(MERROR,
 			       "Disconnect before association failed\n");
 		}
@@ -2900,7 +2907,8 @@ static int woal_set_essid(struct net_device *dev, struct iw_request_info *info,
 	} else if (woal_find_best_network(priv, MOAL_IOCTL_WAIT, ssid_bssid) !=
 		   MLAN_STATUS_SUCCESS)
 		/* Adhoc start, Check the channel command */
-		woal_11h_channel_check_ioctl(priv, MOAL_IOCTL_WAIT);
+		woal_11h_channel_check_ioctl(priv, DEFAULT_LINK_IDX,
+					     MOAL_IOCTL_WAIT);
 
 #ifdef REASSOCIATION
 	if (priv->reassoc_on == MTRUE && req_ssid.ssid_len) {
@@ -2915,8 +2923,9 @@ static int woal_set_essid(struct net_device *dev, struct iw_request_info *info,
 	/* Connect to BSS by ESSID */
 	memset(&ssid_bssid->bssid, 0, MLAN_MAC_ADDR_LENGTH);
 
-	if (woal_bss_start(priv, MOAL_IOCTL_WAIT, ssid_bssid) !=
-	    MLAN_STATUS_SUCCESS) {
+	if (MLAN_STATUS_SUCCESS != woal_bss_start(priv, DEFAULT_LINK_IDX,
+						  MOAL_IOCTL_WAIT,
+						  ssid_bssid)) {
 		ret = -EFAULT;
 		goto setessid_ret;
 	}
@@ -3062,7 +3071,7 @@ static int woal_get_scan(struct net_device *dev, struct iw_request_info *info,
 	scan_table = (BSSDescriptor_t *)scan_resp.pscan_table;
 	if (dwrq->length)
 		end_buf = extra + dwrq->length;
-	if (priv->media_connected == MTRUE)
+	if (moal_is_link_media_connected(priv) == MTRUE)
 		PRINTM(MINFO, "Current Ssid: %-32s\n", bss_info.ssid.ssid);
 	PRINTM(MINFO, "Scan: Get: NumInScanTable = %d\n",
 	       (int)scan_resp.num_in_scan_table);
@@ -3554,9 +3563,9 @@ struct iw_statistics *woal_get_wireless_stats(struct net_device *dev)
 	priv->w_stats.qual.qual = 0;
 
 	/* Send RSSI command to get beacon RSSI/NF, valid only if associated */
-	if (priv->media_connected == MTRUE) {
-		if (woal_get_signal_info(priv, wait_option, NULL) ==
-		    MLAN_STATUS_SUCCESS)
+	if (moal_is_link_media_connected(priv) == MTRUE) {
+		if (MLAN_STATUS_SUCCESS ==
+		    woal_get_signal_info(priv, wait_option, NULL))
 			priv->w_stats.qual.qual = woal_rssi_to_quality(
 				(t_s16)(priv->w_stats.qual.level - 0x100));
 	}
@@ -3565,7 +3574,8 @@ struct iw_statistics *woal_get_wireless_stats(struct net_device *dev)
 #else
 	priv->w_stats.qual.updated |= 7;
 #endif
-	if (!priv->w_stats.qual.noise && priv->media_connected == MTRUE)
+	if (!priv->w_stats.qual.noise &&
+	    moal_is_link_media_connected(priv) == MTRUE)
 		priv->w_stats.qual.noise = MRVDRV_NF_DEFAULT_SCAN_VALUE;
 
 	PRINTM(MINFO, "Link Quality = %#x\n", priv->w_stats.qual.qual);

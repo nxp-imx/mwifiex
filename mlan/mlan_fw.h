@@ -218,6 +218,8 @@ typedef enum _KEY_TYPE_ID {
 	KEY_TYPE_ID_BIP_GMAC_128 = 8,
 	/** Key type : GMAC_256 */
 	KEY_TYPE_ID_BIP_GMAC_256 = 9,
+	/** Key type : CMAC_256 */
+	KEY_TYPE_ID_BIP_CMAC_256 = 10,
 } KEY_TYPE_ID;
 
 /** Key Info flag for multicast key */
@@ -275,6 +277,7 @@ typedef enum _KEY_INFO_WAPI {
 
 /** The number of times to try when polling for status bits */
 #define MAX_POLL_TRIES 100
+#define MAX_FW_RESET_POLL_TRIES 1000
 
 /** The number of times to try when waiting for downloaded firmware to
  * become active when multiple interface is present
@@ -284,6 +287,10 @@ typedef enum _KEY_INFO_WAPI {
  * become active. (polling the scratch register).
  */
 #define MAX_FIRMWARE_POLL_TRIES 300
+
+/** The number of times to try when waiting for bootrom ready to download.
+ */
+#define BOOTROM_READY_POLL_TRIES (1000)
 
 /** FW fill in rx_len with extra 204 bytes */
 #define EXTRA_LEN 256
@@ -366,10 +373,10 @@ typedef enum _WLAN_802_11_WEP_STATUS {
 #endif
 
 /** Test if 11n is enabled by checking the HTCap IE */
-#define IS_11N_ENABLED(priv)                                                   \
+#define IS_11N_ENABLED(priv, link_idx)                                         \
 	((priv->config_bands & BAND_GN || priv->config_bands & BAND_AN) &&     \
-	 priv->curr_bss_params.bss_descriptor.pht_cap &&                       \
-	 !priv->curr_bss_params.bss_descriptor.disable_11n)
+	 priv->links[link_idx].curr_bss_params.bss_descriptor.pht_cap &&       \
+	 !priv->links[link_idx].curr_bss_params.bss_descriptor.disable_11n)
 /** Find out if we are the initiator or not */
 #define INITIATOR_BIT(DelBAParamSet)                                           \
 	(((DelBAParamSet)&MBIT(DELBA_INITIATOR_POS)) >> DELBA_INITIATOR_POS)
@@ -432,10 +439,6 @@ typedef enum _WLAN_802_11_WEP_STATUS {
 
 /** HW_SPEC Dot11nDevCap : MAX AMSDU supported */
 #define ISSUPP_MAXAMSDU(Dot11nDevCap) (Dot11nDevCap & MBIT(31))
-/** HW_SPEC Dot11nDevCap : Reset MAX AMSDU supported */
-#define RESETSUPP_MAXAMSDU(Dot11nDevCap) (Dot11nDevCap &= ~MBIT(31))
-/** HW_SPEC Dot11nDevCap : Set MAX AMSDU supported */
-#define SETSUPP_MAXAMSDU(Dot11nDevCap) (Dot11nDevCap |= MBIT(31))
 /** HW_SPEC Dot11nDevCap : Beamforming support */
 #define ISSUPP_BEAMFORMING(Dot11nDevCap) (Dot11nDevCap & MBIT(30))
 /** HW_SPEC Dot11nDevCap : Green field support */
@@ -819,6 +822,9 @@ typedef enum _WLAN_802_11_WEP_STATUS {
 #define GET_VHTCAP_MAXAMPDULENEXP(VHTCapInfo) ((VHTCapInfo >> 23) & 0x7)
 /** GET VHT CapInfo:  VHT Link Adaptation Capable (2 bits) */
 #define GET_VHTCAP_LINKADPCAP(VHTCapInfo) ((VHTCapInfo >> 26) & 0x3)
+/**SET OPERATING MODE:Channel Width:160M*/
+#define SET_OPER_MODE_160M(oper_mode)                                          \
+	(oper_mode = (oper_mode | MBIT(0) | MBIT(1) | MBIT(2)))
 /**SET OPERATING MODE:Channel Width:80M*/
 #define SET_OPER_MODE_80M(oper_mode)                                           \
 	(oper_mode = (oper_mode & ~MBIT(0)) | MBIT(1))
@@ -855,6 +861,8 @@ typedef enum _WLAN_802_11_WEP_STATUS {
 #define SET_DEVNSSRXMCS(DevMCSMap, nss, value)                                 \
 	(DevMCSMap |= (value & 0x3) << (2 * (nss - 1)))
 #define RESET_DEVRXMCSMAP(DevMCSMap) (DevMCSMap &= 0xFFFF0000)
+
+#define PACK_MCS_NSS_RATEID(mcs, nss) ((((nss)&0x7) << 4) | ((mcs)&0xF))
 
 /** Modulation class for DSSS Rates */
 #define MOD_CLASS_HR_DSSS 0x03
@@ -1354,8 +1362,12 @@ typedef enum _ENH_PS_MODES {
 /** scan command flag */
 #define CMD_F_SCAN (1 << 2)
 
-/** Get BSS num */
+/** Get BSS num: (bit 3:0) */
 #define GET_BSS_NO(num) ((num)&0xf)
+/** RADIO_IDX_MASK */
+#define RADIO_IDX_MASK 0xF0
+/** Get Radio idx from RxPD (bit 7:4) */
+#define GET_RADIO_IDX(num) (((num)&RADIO_IDX_MASK) >> 4)
 /** Set BSS_NUM and Radio_idx */
 #define SET_BSS_NUM_RADIO_IDX(num, radio_idx)                                  \
 	(((num)&0xf) | (((radio_idx)&0xf) << 4))
@@ -1370,7 +1382,7 @@ typedef enum _ENH_PS_MODES {
 /** RxPD RADIO_IDX mask */
 #define RxPD_RADIO_IDX_MASK 0xF0
 /** Get BSS number from RxPD (bit 3:0)*/
-#define RxPD_GET_BSS_NO(num) ((num)&RxPD_BSS_NUM_MASK)
+#define RxPD_GET_BSS_NUM(num) ((num)&RxPD_BSS_NUM_MASK)
 /** Get Radio idx from RxPD (bit 7:4) */
 #define RxPD_GET_RADIO_IDX(num) (((num)&RxPD_RADIO_IDX_MASK) >> 4)
 
@@ -1383,16 +1395,16 @@ typedef enum _ENH_PS_MODES {
 /** Host Command BSS number mask (bit 9:8) */
 #define HostCmd_BSS_NUM_MASK 0x0300
 
-/** Host Command Radio idx mask (bit 11:10) */
+/** Host Command Radio IDX mask (bit 11:10) */
 #define HostCmd_RADIO_IDX_MASK 0x0C00
 
 /** Host Command BSS type mask (bit 15:12) */
 #define HostCmd_BSS_TYPE_MASK 0xf000
 
 /** Set BSS information to Host Command */
-#define HostCmd_SET_SEQ_NO_BSS_INFO(seq, num, type, radio_idx)                 \
-	(((seq)&0x00ff) | (((num)&0x0003) << 8) |                              \
-	 (((radio_idx)&0x0003) << 10) | (((type)&0x000f) << 12))
+#define HostCmd_SET_SEQ_NO_BSS_INFO(seq, num, radio, type)                     \
+	(((seq)&0x00ff) | (((num)&0x0003) << 8) | (((radio)&0x0003) << 10) |   \
+	 (((type)&0x000f) << 12))
 
 /** Get Sequence Number from Host Command (bit 7:0) */
 #define HostCmd_GET_SEQ_NO(seq) ((seq)&HostCmd_SEQ_NUM_MASK)
@@ -1437,15 +1449,16 @@ enum wls_event_subtype {
 
 /** BSS number mask */
 #define BSS_NUM_MASK 0xf
+
 /** RADIO IDX mask */
-#define RADIO_IDX_MASK 0xf
+#define EVENT_RADIO_IDX_MASK 0xf
 
 /** Get BSS number from event cause (bit 19:16) */
 #define EVENT_GET_BSS_NUM(event_cause) (((event_cause) >> 16) & BSS_NUM_MASK)
 
 /** Get Radio_idx from event cause (bit 23:20) */
 #define EVENT_GET_RADIO_IDX(event_cause)                                       \
-	(((event_cause) >> 20) & RADIO_IDX_MASK)
+	(((event_cause) >> 20) & EVENT_RADIO_IDX_MASK)
 
 /** Get BSS type from event cause (bit 31:24) */
 #define EVENT_GET_BSS_TYPE(event_cause) (((event_cause) >> 24) & 0x00ff)
@@ -1619,6 +1632,9 @@ typedef MLAN_PACK_START struct _MrvlIEtypes_TDLS_Idle_Timeout_t {
 
 /** Packet type: debugging */
 #define PKT_TYPE_DEBUG 0xEF
+
+/** Packet type: EAPOL */
+#define PKT_TYPE_EAPOL 0xDF
 
 #define PKT_TYPE_802DOT11_MC_AGGR 11
 
@@ -7368,6 +7384,8 @@ typedef MLAN_PACK_START struct _WLS_SubEvent_FTM_Complete_t {
 	t_u8 protocol_num_bursts;
 	t_u8 protocol_num_measurements;
 	t_u8 status_code;
+	t_u8 num_measurements_attempted;
+	t_u8 ftm_per_burst_peer;
 } MLAN_PACK_END WLS_SubEvent_FTM_Complete_t;
 
 /** TLV for IEEEI IE */
@@ -7872,6 +7890,29 @@ typedef MLAN_PACK_START struct _HostCmd_DS_CHAN_SWITCH_CNT_CFG {
 	t_u8 chan_switch_cnt;
 } MLAN_PACK_END HostCmd_DS_CHAN_SWITCH_CNT_CFG;
 
+/* High Sensitivity, High Linearity Configuration: HostCmd_HSHL_CTRL */
+
+typedef MLAN_PACK_START struct _MrvlIEtypes_ci_mode_t {
+	/** Header */
+	MrvlIEtypesHeader_t header;
+	/**hs/hl mode to be configured */
+	t_u8 mode;
+	/** timer value if dynamic mode */
+	t_u16 timer_if_dyn;
+	/*Threshold or min value for the three hl modes*/
+	t_s16 threshold_hl1;
+	t_s16 threshold_hl2;
+	t_s16 threshold_hl3;
+
+} MLAN_PACK_END MrvlIEtypes_ci_mode_t;
+
+typedef MLAN_PACK_START struct _HostCmd_HSHL_CTRL {
+	/** Action */
+	t_u16 action;
+	MrvlIEtypes_ci_mode_t ci_mode_cfg;
+
+} MLAN_PACK_END HostCmd_HSHL_CTRL_t;
+
 /** HostCmd_DS_COMMAND */
 typedef struct MLAN_PACK_START _HostCmd_DS_COMMAND {
 	/** Command Header : Command */
@@ -8196,6 +8237,9 @@ typedef struct MLAN_PACK_START _HostCmd_DS_COMMAND {
 		/** VDLL ENTRYS details */
 		HostCmd_DS_VDLL_ENTRYS_DETAILS vdll_cfg;
 #endif
+		/* High Linearity High Senisitivity control*/
+		HostCmd_HSHL_CTRL_t hshl_ctrl_cmd;
+
 	} params;
 } MLAN_PACK_END HostCmd_DS_COMMAND, *pHostCmd_DS_COMMAND;
 

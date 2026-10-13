@@ -5,7 +5,7 @@
  * driver.
  *
  *
- * Copyright 2008-2022, 2026 NXP
+ * Copyright 2008-2022, 2024-2026 NXP
  *
  * This software file (the File) is distributed by NXP
  * under the terms of the GNU General Public License Version 2, June 1991
@@ -981,6 +981,10 @@ static int woal_uap_domain_info(struct net_device *dev, struct ifreq *req)
 	}
 	if (!param.action) { /* GET */
 		tlv_data_len = ((t_u16 *)(cfg11d->param.domain_tlv))[1];
+		if (TLV_HEADER_LEN + tlv_data_len >
+		    sizeof(cfg11d->param.domain_tlv))
+			tlv_data_len = sizeof(cfg11d->param.domain_tlv) -
+				       TLV_HEADER_LEN;
 		if (copy_to_user(
 			    (void *)((t_u8 *)(req->ifr_data) + sizeof(param)),
 			    &cfg11d->param.domain_tlv,
@@ -1711,8 +1715,9 @@ static int woal_uap_mgmt_frame_control(struct net_device *dev,
 		sys_config->mgmt_ie_passthru_mask = param.mask;
 	}
 
-	if (woal_set_get_sys_config(priv, action, MOAL_IOCTL_WAIT,
-				    sys_config) != MLAN_STATUS_SUCCESS) {
+	if (MLAN_STATUS_SUCCESS !=
+	    woal_set_get_sys_config(priv, DEFAULT_LINK_IDX, action,
+				    MOAL_IOCTL_WAIT, sys_config)) {
 		ret = -EFAULT;
 		goto done;
 	}
@@ -2356,14 +2361,16 @@ void woal_update_uap_channel_dfs_state(moal_private *priv)
 	mlan_ds_11h_chan_dfs_state ch_dfs_state;
 	t_u8 channel;
 	t_u8 bandwidth;
+	t_u8 link_idx = priv->link_idx; /* TODO(MLO): consider to add link_idx
+					   param for DFS */
 	ENTER();
 	if (woal_is_etsi_country(priv->phandle->country_code)) {
 		LEAVE();
 		return;
 	}
-	if (priv->bss_role == MLAN_BSS_ROLE_UAP && priv->bss_started &&
-	    priv->uap_host_based) {
-		channel = priv->chan.chan->hw_value;
+	if (priv->bss_role == MLAN_BSS_ROLE_UAP &&
+	    priv->links[priv->link_idx].bss_started && priv->uap_host_based) {
+		channel = priv->links[link_idx].chan.chan->hw_value;
 		memset(&ch_dfs_state, 0, sizeof(ch_dfs_state));
 		ch_dfs_state.channel = channel;
 		if (woal_11h_chan_dfs_state(priv, MLAN_ACT_GET,
@@ -2376,7 +2383,7 @@ void woal_update_uap_channel_dfs_state(moal_private *priv)
 
 		if (ch_dfs_state.dfs_required &&
 		    ch_dfs_state.dfs_state == DFS_AVAILABLE) {
-			switch (priv->chan.width) {
+			switch (priv->links[link_idx].chan.width) {
 			case NL80211_CHAN_WIDTH_40:
 				bandwidth = CHAN_BW_40MHZ;
 				break;
@@ -2996,7 +3003,7 @@ static int woal_uap_bss_ctrl_ioctl(struct net_device *dev, struct ifreq *req)
 		goto done;
 	}
 
-	ret = woal_uap_bss_ctrl(priv, MOAL_IOCTL_WAIT, data);
+	ret = woal_uap_bss_ctrl(priv, DEFAULT_LINK_IDX, MOAL_IOCTL_WAIT, data);
 
 done:
 	LEAVE();
@@ -3549,8 +3556,9 @@ static mlan_status woal_enable_wapi(moal_private *priv, t_u8 enable)
 		       status, req->status_code);
 	}
 	if (enable) {
-		if (woal_uap_bss_ctrl(priv, MOAL_IOCTL_WAIT, UAP_BSS_START))
-			PRINTM(MERROR, "%s: uap bss start failed\n", __func__);
+		if (woal_uap_bss_ctrl(priv, DEFAULT_LINK_IDX, MOAL_IOCTL_WAIT,
+				      UAP_BSS_START))
+			PRINTM(MERROR, "%s: uap bss start failed \n", __func__);
 	}
 done:
 	if (status != MLAN_STATUS_PENDING)
@@ -3582,8 +3590,9 @@ static int woal_uap_set_wapi_flag_ioctl(moal_private *priv, wapi_msg *msg)
 
 	ENTER();
 
-	if (woal_uap_bss_ctrl(priv, MOAL_IOCTL_WAIT, UAP_BSS_STOP)) {
-		PRINTM(MERROR, "%s: uap bss stop failed\n", __func__);
+	if (woal_uap_bss_ctrl(priv, DEFAULT_LINK_IDX, MOAL_IOCTL_WAIT,
+			      UAP_BSS_STOP)) {
+		PRINTM(MERROR, "%s: uap bss stop failed \n", __func__);
 		ret = -EFAULT;
 		goto done;
 	}
@@ -3780,6 +3789,7 @@ int woal_set_uap_ht_tx_cfg(moal_private *priv, Band_Config_t bandcfg,
 	       cfg_11n->param.tx_cfg.httxcap, cfg_11n->param.tx_cfg.misc_cfg);
 	/* Update 11n tx parameters in MLAN */
 	ioctl_req->action = MLAN_ACT_SET;
+	ioctl_req->link_idx = priv->link_idx;
 	status = woal_request_ioctl(priv, ioctl_req, MOAL_IOCTL_WAIT);
 	if (status != MLAN_STATUS_SUCCESS) {
 		ret = -EFAULT;
@@ -3881,6 +3891,7 @@ int woal_uap_set_11ac_status(moal_private *priv, t_u8 action, t_u8 band,
 	cfg_11ac->sub_command = MLAN_OID_11AC_VHT_CFG;
 	req->req_id = MLAN_IOCTL_11AC_CFG;
 	req->action = MLAN_ACT_SET;
+	req->link_idx = priv->link_idx;
 
 	cfg_11ac->param.vht_cfg.band = BAND_SELECT_A;
 	cfg_11ac->param.vht_cfg.txrx = MLAN_RADIO_TXRX;
@@ -3898,7 +3909,6 @@ int woal_uap_set_11ac_status(moal_private *priv, t_u8 action, t_u8 band,
 	} else {
 		cfg_11ac->param.vht_cfg.vht_cap_info =
 			fw_info.usr_dot_11ac_dev_cap_a;
-		cfg_11ac->param.vht_cfg.vht_cap_info &= ~(MBIT(0) | MBIT(1));
 	}
 	if (action == MLAN_ACT_DISABLE) {
 		cfg_11ac->param.vht_cfg.bwcfg = MFALSE;
@@ -3941,14 +3951,15 @@ done:
  *  @brief Get/Set 11ax cfg
  *
  *  @param priv     A pointer to moal_private structure
+ *  @param link_idx Link index
  *  @param action   MLAN_ACT_SET or MLAN_ACT_GET
  *  @param he_cfg   a pointer to mlan_ds_11ax_he_cfg
  *  @param wait_option  wait_option
  *
  *  @return         0--success, otherwise failure
  */
-int woal_11ax_cfg(moal_private *priv, t_u8 action, mlan_ds_11ax_he_cfg *he_cfg,
-		  t_u8 wait_option)
+int woal_11ax_cfg(moal_private *priv, t_u8 link_idx, t_u8 action,
+		  mlan_ds_11ax_he_cfg *he_cfg, t_u8 wait_option)
 {
 	int ret = 0;
 	mlan_status status = MLAN_STATUS_SUCCESS;
@@ -3964,6 +3975,7 @@ int woal_11ax_cfg(moal_private *priv, t_u8 action, mlan_ds_11ax_he_cfg *he_cfg,
 	cfg_11ax->sub_command = MLAN_OID_11AX_HE_CFG;
 	req->req_id = MLAN_IOCTL_11AX_CFG;
 	req->action = action;
+	req->link_idx = link_idx;
 	moal_memcpy_ext(priv->phandle, &cfg_11ax->param.he_cfg, he_cfg,
 			sizeof(mlan_ds_11ax_he_cfg),
 			sizeof(mlan_ds_11ax_he_cfg));
@@ -3996,6 +4008,7 @@ int woal_uap_set_11ax_status(moal_private *priv, t_u8 action, t_u8 band,
 	mlan_fw_info fw_info;
 	int ret = 0;
 	mlan_ds_11ax_he_cfg he_cfg;
+	t_u8 link_idx = priv->link_idx;
 
 	ENTER();
 
@@ -4024,7 +4037,8 @@ int woal_uap_set_11ax_status(moal_private *priv, t_u8 action, t_u8 band,
 		ret = -EFAULT;
 		goto done;
 	}
-	if (woal_11ax_cfg(priv, MLAN_ACT_GET, &he_cfg, MOAL_IOCTL_WAIT)) {
+	if (woal_11ax_cfg(priv, link_idx, MLAN_ACT_GET, &he_cfg,
+			  MOAL_IOCTL_WAIT)) {
 		PRINTM(MERROR, "Fail to get 11ax cfg!\n");
 		ret = -EFAULT;
 		goto done;
@@ -4053,7 +4067,8 @@ int woal_uap_set_11ax_status(moal_private *priv, t_u8 action, t_u8 band,
 		}
 	}
 	DBG_HEXDUMP(MCMD_D, "HE_CFG ", (t_u8 *)&he_cfg, sizeof(he_cfg));
-	ret = woal_11ax_cfg(priv, MLAN_ACT_SET, &he_cfg, MOAL_IOCTL_WAIT);
+	ret = woal_11ax_cfg(priv, link_idx, MLAN_ACT_SET, &he_cfg,
+			    MOAL_IOCTL_WAIT);
 done:
 	LEAVE();
 	return ret;
@@ -4124,7 +4139,7 @@ static int woal_uap_ap_cfg_parse_data(moal_private *priv,
 				}
 				ap_cfg->ssid.ssid_len = strlen(value);
 				moal_strncpy((char *)ap_cfg->ssid.ssid, value,
-					MLAN_MAX_SSID_LENGTH - 1);
+					     MLAN_MAX_SSID_LENGTH - 1);
 				ap_cfg->ssid.ssid[MLAN_MAX_SSID_LENGTH - 1] =
 					'\0';
 				PRINTM(MINFO, "ssid=%s, len=%d\n",
@@ -4347,12 +4362,13 @@ done:
  *  @brief Set AP configuration
  *
  *  @param priv     A pointer to moal_private structure
+ *  @param link_idx Link index
  *  @param data     A pointer to user data
  *  @param len      Length of buf
  *
  *  @return         0 --success, otherwise fail
  */
-int woal_uap_set_ap_cfg(moal_private *priv, t_u8 *data, int len)
+int woal_uap_set_ap_cfg(moal_private *priv, t_u8 link_idx, t_u8 *data, int len)
 {
 	int ret = 0;
 	static char buf[MAX_BUF_LEN];
@@ -4388,10 +4404,10 @@ int woal_uap_set_ap_cfg(moal_private *priv, t_u8 *data, int len)
 		goto done;
 
 	/* If BSS already started stop it first and restart
-	 * after changing the setting
-	 */
-	if (priv->bss_started == MTRUE) {
-		ret = woal_uap_bss_ctrl(priv, MOAL_IOCTL_WAIT, UAP_BSS_STOP);
+	 * after changing the setting */
+	if (priv->links[link_idx].bss_started == MTRUE) {
+		ret = woal_uap_bss_ctrl(priv, link_idx, MOAL_IOCTL_WAIT,
+					UAP_BSS_STOP);
 		if (ret)
 			goto done;
 		restart = 1;
@@ -4418,15 +4434,17 @@ int woal_uap_set_ap_cfg(moal_private *priv, t_u8 *data, int len)
 		}
 	}
 
-	if (woal_set_get_sys_config(priv, MLAN_ACT_SET, MOAL_IOCTL_WAIT,
-				    sys_config) != MLAN_STATUS_SUCCESS) {
+	if (MLAN_STATUS_SUCCESS !=
+	    woal_set_get_sys_config(priv, link_idx, MLAN_ACT_SET,
+				    MOAL_IOCTL_WAIT, sys_config)) {
 		ret = -EFAULT;
 		goto done;
 	}
 
 	/* Start the BSS after successful configuration */
 	if (restart)
-		ret = woal_uap_bss_ctrl(priv, MOAL_IOCTL_WAIT, UAP_BSS_START);
+		ret = woal_uap_bss_ctrl(priv, link_idx, MOAL_IOCTL_WAIT,
+					UAP_BSS_START);
 
 done:
 	kfree(sys_config);
@@ -4438,13 +4456,14 @@ done:
  *  @brief Set/Get ap scan channel list
  *
  *  @param priv             A pointer to moal_private structure
+ *  @param link_idx         Link index
  *  @param action           MLAN_ACT_SET or MLAN_ACT_GET
  *  @param scan_channels    A pointer to mlan_uap_scan_channels structure
  *
  *  @return                 MLAN_STATUS_SUCCESS or MLAN_STATUS_FAILURE
  */
 static mlan_status
-woal_set_get_ap_scan_channels(moal_private *priv, t_u16 action,
+woal_set_get_ap_scan_channels(moal_private *priv, t_u8 link_idx, t_u16 action,
 			      mlan_uap_scan_channels *scan_channels)
 {
 	mlan_status ret = MLAN_STATUS_SUCCESS;
@@ -4463,6 +4482,7 @@ woal_set_get_ap_scan_channels(moal_private *priv, t_u16 action,
 	bss->sub_command = MLAN_OID_UAP_SCAN_CHANNELS;
 	req->req_id = MLAN_IOCTL_BSS;
 	req->action = action;
+	req->link_idx = link_idx;
 
 	moal_memcpy_ext(priv->phandle, &bss->param.ap_scan_channels,
 			scan_channels, sizeof(mlan_uap_scan_channels),
@@ -4488,14 +4508,15 @@ done:
  *  @brief Set/Get uap channel
  *
  *  @param priv             A pointer to moal_private structure
+ *  @param link_idx         Link index
  *  @param action           MLAN_ACT_SET or MLAN_ACT_GET
  *  @param wait_option      wait option
  *  @param uap_channel      A pointer to mlan_uap_channel structure
  *
  *  @return                 MLAN_STATUS_SUCCESS or MLAN_STATUS_FAILURE
  */
-mlan_status woal_set_get_ap_channel(moal_private *priv, t_u16 action,
-				    t_u8 wait_option,
+mlan_status woal_set_get_ap_channel(moal_private *priv, t_u8 link_idx,
+				    t_u16 action, t_u8 wait_option,
 				    chan_band_info *uap_channel)
 {
 	mlan_status ret = MLAN_STATUS_SUCCESS;
@@ -4514,6 +4535,7 @@ mlan_status woal_set_get_ap_channel(moal_private *priv, t_u16 action,
 	bss->sub_command = MLAN_OID_UAP_CHANNEL;
 	req->req_id = MLAN_IOCTL_BSS;
 	req->action = action;
+	req->link_idx = link_idx;
 
 	moal_memcpy_ext(priv->phandle, &bss->param.ap_channel, uap_channel,
 			sizeof(chan_band_info), sizeof(bss->param.ap_channel));
@@ -4536,11 +4558,12 @@ done:
  *  @brief start ACS scan
  *
  *  @param priv             A pointer to moal_private structure
+ *  @param link_idx         Link index
  *  @param action           MLAN_ACT_SET or MLAN_ACT_GET
  *
  *  @return                 MLAN_STATUS_SUCCESS or MLAN_STATUS_FAILURE
  */
-static mlan_status woal_start_acs_scan(moal_private *priv)
+static mlan_status woal_start_acs_scan(moal_private *priv, t_u8 link_idx)
 {
 	mlan_status ret = MLAN_STATUS_SUCCESS;
 	mlan_ds_bss *bss = NULL;
@@ -4558,13 +4581,15 @@ static mlan_status woal_start_acs_scan(moal_private *priv)
 	bss->sub_command = MLAN_OID_UAP_ACS_SCAN;
 	req->req_id = MLAN_IOCTL_BSS;
 	req->action = MLAN_ACT_SET;
+	req->link_idx = link_idx;
 
 	ret = woal_request_ioctl(priv, req, MOAL_IOCTL_WAIT);
 	if (ret != MLAN_STATUS_SUCCESS)
 		goto done;
 	PRINTM(MIOCTL,
-	       "ACS scan done: bandcfg:[chanBand=0x%x chanWidth=0x%x bw_ext=%d chan2Offset=0x%x scanMode=0x%x], channel=%d\n",
-	       bss->param.ap_acs_scan.bandcfg.chanBand,
+	       "ACS scan done[%d]: chanBand=0x%x chanWidth=0x%x bw_ext=%d"
+	       " chan2Offset=0x%x scanMode=0x%x, channel=%d\n",
+	       link_idx, bss->param.ap_acs_scan.bandcfg.chanBand,
 	       bss->param.ap_acs_scan.bandcfg.chanWidth,
 	       bss->param.ap_acs_scan.bandcfg.chanWidthExt,
 	       bss->param.ap_acs_scan.bandcfg.chan2Offset,
@@ -4581,10 +4606,11 @@ done:
  *  @brie check if we need do ACS scan
  *
  *  @param priv             A pointer to moal_private structure
+ *  @param link_idx         Link index
  *
  *  @return                 MLAN_STATUS_SUCCESS or MLAN_STATUS_FAILURE
  */
-static mlan_status woal_do_acs_check(moal_private *priv)
+static mlan_status woal_do_acs_check(moal_private *priv, t_u8 link_idx)
 {
 	mlan_status ret = MLAN_STATUS_SUCCESS;
 	mlan_uap_bss_param *sys_config = NULL;
@@ -4599,8 +4625,9 @@ static mlan_status woal_do_acs_check(moal_private *priv)
 		return MLAN_STATUS_FAILURE;
 	}
 
-	if (woal_set_get_sys_config(priv, MLAN_ACT_GET, MOAL_IOCTL_WAIT,
-				    sys_config) != MLAN_STATUS_SUCCESS) {
+	if (MLAN_STATUS_SUCCESS !=
+	    woal_set_get_sys_config(priv, link_idx, MLAN_ACT_GET,
+				    MOAL_IOCTL_WAIT, sys_config)) {
 		PRINTM(MERROR, "Fail to get sys config data\n");
 		kfree(sys_config);
 		LEAVE();
@@ -4619,8 +4646,9 @@ static mlan_status woal_do_acs_check(moal_private *priv)
 		return MLAN_STATUS_FAILURE;
 	}
 	scan_channels->remove_nop_channel = MTRUE;
-	if (woal_set_get_ap_scan_channels(priv, MLAN_ACT_GET, scan_channels) !=
-	    MLAN_STATUS_SUCCESS) {
+	if (MLAN_STATUS_SUCCESS !=
+	    woal_set_get_ap_scan_channels(priv, link_idx, MLAN_ACT_GET,
+					  scan_channels)) {
 		PRINTM(MERROR, "Fail to get scan channels\n");
 		goto done;
 	}
@@ -4628,15 +4656,15 @@ static mlan_status woal_do_acs_check(moal_private *priv)
 	if (scan_channels->num_remvoed_channel && scan_channels->num_of_chan) {
 		scan_channels->remove_nop_channel = 0;
 		/** set back new channel list after remove nop channels */
-		if (woal_set_get_ap_scan_channels(priv, MLAN_ACT_SET,
-						  scan_channels) !=
-		    MLAN_STATUS_SUCCESS) {
+		if (MLAN_STATUS_SUCCESS !=
+		    woal_set_get_ap_scan_channels(priv, link_idx, MLAN_ACT_SET,
+						  scan_channels)) {
 			PRINTM(MERROR, "Fail to get scan channels\n");
 			goto done;
 		}
 	}
 	if (scan_channels->num_of_chan)
-		ret = woal_start_acs_scan(priv);
+		ret = woal_start_acs_scan(priv, link_idx);
 	else
 		ret = MLAN_STATUS_FAILURE;
 	/** set to default channel 6 when 5G ACS is configured */
@@ -4645,7 +4673,7 @@ static mlan_status woal_do_acs_check(moal_private *priv)
 		memset(&uap_channel, 0, sizeof(uap_channel));
 		uap_channel.bandcfg.chanBand = DEFAULT_UAP_BAND;
 		uap_channel.channel = DEFAULT_UAP_CHANNEL;
-		ret = woal_set_get_ap_channel(priv, MLAN_ACT_SET,
+		ret = woal_set_get_ap_channel(priv, link_idx, MLAN_ACT_SET,
 					      MOAL_IOCTL_WAIT, &uap_channel);
 	}
 done:
@@ -4814,11 +4842,13 @@ done:
  *  @brief uap BSS control ioctl handler
  *
  *  @param priv             A pointer to moal_private structure
+ *  @param link_idx         Link index
  *  @param wait_option      Wait option
  *  @param data             BSS control type
  *  @return                 0 --success, otherwise fail
  */
-int woal_uap_bss_ctrl(moal_private *priv, t_u8 wait_option, int data)
+int woal_uap_bss_ctrl(moal_private *priv, t_u8 link_idx, t_u8 wait_option,
+		      int data)
 {
 	mlan_ioctl_req *req = NULL;
 	mlan_ds_bss *bss = NULL;
@@ -4827,7 +4857,7 @@ int woal_uap_bss_ctrl(moal_private *priv, t_u8 wait_option, int data)
 
 	ENTER();
 
-	PRINTM(MIOCTL, "ioctl bss ctrl=%d\n", data);
+	PRINTM(MIOCTL, "wlan[%d]: ioctl bss ctrl=%d\n", link_idx, data);
 
 	req = woal_alloc_mlan_ioctl_req(sizeof(mlan_ds_bss));
 	if (req == NULL) {
@@ -4837,7 +4867,7 @@ int woal_uap_bss_ctrl(moal_private *priv, t_u8 wait_option, int data)
 	bss = (mlan_ds_bss *)req->pbuf;
 	switch (data) {
 	case UAP_BSS_START:
-		if (priv->bss_started == MTRUE) {
+		if (priv->links[link_idx].bss_started == MTRUE) {
 			PRINTM(MWARN, "Warning: BSS already started!\n");
 			/* goto done; */
 		} else if (!priv->uap_host_based
@@ -4845,11 +4875,11 @@ int woal_uap_bss_ctrl(moal_private *priv, t_u8 wait_option, int data)
 			   || moal_extflg_isset(priv->phandle, EXT_DFS_OFFLOAD)
 #endif
 		) {
-			status = woal_do_acs_check(priv);
+			status = woal_do_acs_check(priv, link_idx);
 			if (status)
 				PRINTM(MMSG, "woal_do_acs_check fails\n");
 			/* about to start bss: issue channel check */
-			status = woal_11h_channel_check_ioctl(priv,
+			status = woal_11h_channel_check_ioctl(priv, link_idx,
 							      MOAL_IOCTL_WAIT);
 			if (status) {
 				PRINTM(MMSG, "11h channel check fails\n");
@@ -4879,7 +4909,7 @@ int woal_uap_bss_ctrl(moal_private *priv, t_u8 wait_option, int data)
 		}
 		break;
 	case UAP_BSS_STOP:
-		if (priv->bss_started == MFALSE) {
+		if (priv->links[link_idx].bss_started == MFALSE) {
 			PRINTM(MWARN, "Warning: BSS already stopped!\n");
 			/* This is a situation where CAC it started and BSS
 			 * start is dealyed and before CAC timer expires BSS
@@ -4905,6 +4935,7 @@ int woal_uap_bss_ctrl(moal_private *priv, t_u8 wait_option, int data)
 	}
 	req->req_id = MLAN_IOCTL_BSS;
 	req->action = MLAN_ACT_SET;
+	req->link_idx = link_idx;
 
 	status = woal_request_ioctl(priv, req, wait_option);
 	if (status == MLAN_STATUS_FAILURE) {
@@ -4912,7 +4943,7 @@ int woal_uap_bss_ctrl(moal_private *priv, t_u8 wait_option, int data)
 		goto done;
 	}
 	if (data == UAP_BSS_STOP || data == UAP_BSS_RESET) {
-		priv->bss_started = MFALSE;
+		priv->links[link_idx].bss_started = MFALSE;
 		woal_stop_queue(priv->netdev);
 		if (netif_carrier_ok(priv->netdev))
 			netif_carrier_off(priv->netdev);
@@ -5138,16 +5169,17 @@ mlan_status woal_uap_get_stats(moal_private *priv, t_u8 wait_option,
 }
 
 /**
- *  @brief Set/Get system configuration parameters
+ *  @brief Set/Get uAP wmm parameters
  *
  *  @param priv             A pointer to moal_private structure
+ *  @param link_idx         Link index
  *  @param action           MLAN_ACT_SET or MLAN_ACT_GET
  *  @param ap_wmm_para      A pointer to wmm_parameter_t structure
  *
  *  @return                 MLAN_STATUS_SUCCESS or MLAN_STATUS_FAILURE
  */
-mlan_status woal_set_get_ap_wmm_para(moal_private *priv, t_u16 action,
-				     wmm_parameter_t *ap_wmm_para)
+mlan_status woal_set_get_ap_wmm_para(moal_private *priv, t_u8 link_idx,
+				     t_u16 action, wmm_parameter_t *ap_wmm_para)
 {
 	mlan_status ret = MLAN_STATUS_SUCCESS;
 	mlan_ds_bss *bss = NULL;
@@ -5165,6 +5197,7 @@ mlan_status woal_set_get_ap_wmm_para(moal_private *priv, t_u16 action,
 	bss->sub_command = MLAN_OID_UAP_CFG_WMM_PARAM;
 	req->req_id = MLAN_IOCTL_BSS;
 	req->action = action;
+	req->link_idx = link_idx;
 
 	if (action == MLAN_ACT_SET)
 		moal_memcpy_ext(priv->phandle, &bss->param.ap_wmm_para,
@@ -5195,14 +5228,15 @@ done:
  *  @brief Set/Get system configuration parameters
  *
  *  @param priv             A pointer to moal_private structure
+ *  @param link_idx         Link index
  *  @param action           MLAN_ACT_SET or MLAN_ACT_GET
  *  @param wait_option      Wait option
  *  @param sys_cfg          A pointer to mlan_uap_bss_param structure
  *
  *  @return                 MLAN_STATUS_SUCCESS or MLAN_STATUS_FAILURE
  */
-mlan_status woal_set_get_sys_config(moal_private *priv, t_u16 action,
-				    t_u8 wait_option,
+mlan_status woal_set_get_sys_config(moal_private *priv, t_u8 link_idx,
+				    t_u16 action, t_u8 wait_option,
 				    mlan_uap_bss_param *sys_cfg)
 {
 	mlan_status ret = MLAN_STATUS_SUCCESS;
@@ -5221,6 +5255,7 @@ mlan_status woal_set_get_sys_config(moal_private *priv, t_u16 action,
 	bss->sub_command = MLAN_OID_UAP_BSS_CONFIG;
 	req->req_id = MLAN_IOCTL_BSS;
 	req->action = action;
+	req->link_idx = link_idx;
 
 	if (action == MLAN_ACT_SET)
 		moal_memcpy_ext(priv->phandle, &bss->param.bss_config, sys_cfg,
@@ -5241,6 +5276,61 @@ done:
 		kfree(req);
 	LEAVE();
 	return ret;
+}
+
+/**
+ * @brief Get station info per link
+ *
+ * @param priv            A pointer to moal private structure
+ * @param link_idx        link index
+ * @param sta_list        A pointer to mlan_ds_sta_list structure
+ *
+ * @return                MLAN_STATUS_SUCCESS or MLAN_STATUS_FAILURE
+ */
+mlan_status woal_uap_get_link_station(moal_private *priv, t_u8 link_idx,
+				      mlan_ds_sta_list *sta_list)
+{
+	mlan_ds_get_info *info = NULL;
+	mlan_ioctl_req *req = NULL;
+	mlan_status status = MLAN_STATUS_SUCCESS;
+
+	ENTER();
+
+	if (priv->links[link_idx].media_connected == MFALSE) {
+		PRINTM(MINFO, "cfg80211[%d]: Media not connected!\n", link_idx);
+		LEAVE();
+		return MLAN_STATUS_FAILURE;
+	}
+
+	/* Allocate an IOCTL request buffer */
+	req = woal_alloc_mlan_ioctl_req(
+		sizeof(mlan_ds_get_info) +
+		(MAX_STA_LIST_IE_SIZE * MAX_NUM_CLIENTS));
+	if (req == NULL) {
+		LEAVE();
+		return MLAN_STATUS_FAILURE;
+	}
+
+	info = (mlan_ds_get_info *)req->pbuf;
+	info->sub_command = MLAN_OID_UAP_STA_LIST;
+	req->req_id = MLAN_IOCTL_GET_INFO;
+	req->action = MLAN_ACT_GET;
+	req->link_idx = link_idx;
+
+	/* Send IOCTL request to MLAN */
+	status = woal_request_ioctl(priv, req, MOAL_IOCTL_WAIT);
+	if (status == MLAN_STATUS_SUCCESS) {
+		if (sta_list)
+			moal_memcpy_ext(priv->phandle, sta_list,
+					&info->param.sta_list,
+					sizeof(mlan_ds_sta_list),
+					sizeof(mlan_ds_sta_list));
+	}
+
+	if (status != MLAN_STATUS_PENDING)
+		kfree(req);
+	LEAVE();
+	return status;
 }
 
 /**

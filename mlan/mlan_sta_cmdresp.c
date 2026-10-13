@@ -23,10 +23,9 @@
  */
 
 /******************************************************
- * * Change log:
- * *   10/21/2008: initial version
- ******************************************************
- */
+ * Change log:
+ *    10/21/2008: initial version
+ ******************************************************/
 
 #include "mlan.h"
 #include "mlan_join.h"
@@ -44,19 +43,17 @@
 #endif
 
 /********************************************************
- * *			Local Variables
- ********************************************************
- */
+ *			Local Variables
+ ********************************************************/
 
 /********************************************************
- * *			Global Variables
- ********************************************************
- */
+ *			Global Variables
+ ********************************************************/
 
 /********************************************************
- * *			Local Functions
- ********************************************************
- */
+ *			Local Functions
+ ********************************************************/
+
 /**
  *  @brief This function handles the command response error for TDLS operation
  *
@@ -143,12 +140,14 @@ wlan_process_cmdreps_error_tdls_operation(mlan_private *pmpriv,
  *  @brief This function handles the command response error
  *
  *  @param pmpriv       A pointer to mlan_private structure
+ *  @param link_idx     Link index
  *  @param resp         A pointer to HostCmd_DS_COMMAND
  *  @param pioctl_buf   A pointer to command buffer
  *
  *  @return             N/A
  */
 static mlan_status wlan_process_cmdresp_error(mlan_private *pmpriv,
+					      t_u8 link_idx,
 					      HostCmd_DS_COMMAND *resp,
 					      mlan_ioctl_req *pioctl_buf)
 {
@@ -207,7 +206,8 @@ static mlan_status wlan_process_cmdresp_error(mlan_private *pmpriv,
 				MLAN_STATUS_SUCCESS);
 		}
 		wlan_release_cmd_lock(pmadapter);
-		wlan_recv_event(pmpriv, MLAN_EVENT_ID_DRV_SCAN_REPORT, MNULL);
+		wlan_recv_event(pmpriv, link_idx, MLAN_EVENT_ID_DRV_SCAN_REPORT,
+				MNULL);
 		break;
 
 	case HostCmd_CMD_MAC_CONTROL:
@@ -267,7 +267,7 @@ static mlan_status wlan_process_cmdresp_error(mlan_private *pmpriv,
 	case HostCmd_CMD_802_11_ASSOCIATE:
 		if (resp->result == HostCmd_RESULT_BUSY)
 			pmadapter->dbg.num_assoc_err++;
-		wlan_reset_connect_state(pmpriv, MTRUE);
+		wlan_reset_connect_state(pmpriv, link_idx, MTRUE);
 		break;
 #if defined(PCIE)
 	case HostCmd_CMD_VDLL_ENTRYS_DETAILS:
@@ -317,6 +317,10 @@ static mlan_status wlan_process_cmdresp_error(mlan_private *pmpriv,
 					cptr->mgmt_subtype_mask);
 				cptr->ie_length =
 					wlan_le16_to_cpu(cptr->ie_length);
+				if (resp_len <
+				    (cptr->ie_length + sizeof(custom_ie) -
+				     MAX_IE_SIZE))
+					break;
 				travel_len += cptr->ie_length +
 					      sizeof(custom_ie) - MAX_IE_SIZE;
 				resp_len -= cptr->ie_length +
@@ -345,6 +349,9 @@ static mlan_status wlan_process_cmdresp_error(mlan_private *pmpriv,
 	case HostCmd_CMD_REGION_POWER_CFG:
 		ret = MLAN_STATUS_SUCCESS;
 		PRINTM(MCMND, "FW don't support region power cfg command!\n");
+		break;
+	case HostCmd_CMD_11N_ADDBA_REQ:
+		wlan_ret_11n_addba_req_error(pmpriv, resp);
 		break;
 	default:
 		break;
@@ -471,12 +478,14 @@ static mlan_status wlan_ret_802_11_rssi_info_ext(pmlan_private pmpriv,
  *  @brief This function handles the command response of RSSI info
  *
  *  @param pmpriv       A pointer to mlan_private structure
+ *  @param link_idx     Link index
  *  @param resp         A pointer to HostCmd_DS_COMMAND
  *  @param pioctl_buf   A pointer to mlan_ioctl_req structure
  *
  *  @return             MLAN_STATUS_SUCCESS
  */
 static mlan_status wlan_ret_802_11_rssi_info(pmlan_private pmpriv,
+					     t_u8 link_idx,
 					     HostCmd_DS_COMMAND *resp,
 					     mlan_ioctl_req *pioctl_buf)
 {
@@ -502,7 +511,7 @@ static mlan_status wlan_ret_802_11_rssi_info(pmlan_private pmpriv,
 	pmpriv->bcn_nf_avg = wlan_le16_to_cpu(prssi_info_rsp->bcn_nf_avg);
 
 	/* Get current BSS info */
-	pbss_desc = &pmpriv->curr_bss_params.bss_descriptor;
+	pbss_desc = &pmpriv->links[link_idx].curr_bss_params.bss_descriptor;
 	pbss_desc->rssi = -pmpriv->bcn_rssi_avg;
 	tbl_idx = wlan_find_ssid_in_list(pmpriv, &pbss_desc->ssid,
 					 pbss_desc->mac_address,
@@ -1317,12 +1326,14 @@ static mlan_status wlan_ret_mac_multicast_adr(pmlan_private pmpriv,
  *  @brief This function handles the command response of deauthenticate
  *
  *  @param pmpriv       A pointer to mlan_private structure
+ *  @param link_idx     Link index
  *  @param resp         A pointer to HostCmd_DS_COMMAND
  *  @param pioctl_buf   A pointer to mlan_ioctl_req structure
  *
  *  @return             MLAN_STATUS_SUCCESS
  */
 static mlan_status wlan_ret_802_11_deauthenticate(pmlan_private pmpriv,
+						  t_u8 link_idx,
 						  HostCmd_DS_COMMAND *resp,
 						  mlan_ioctl_req *pioctl_buf)
 {
@@ -1334,9 +1345,10 @@ static mlan_status wlan_ret_802_11_deauthenticate(pmlan_private pmpriv,
 	pmadapter->dbg.num_cmd_deauth++;
 
 	if (!memcmp(pmadapter, resp->params.deauth.mac_addr,
-		    &pmpriv->curr_bss_params.bss_descriptor.mac_address,
+		    &pmpriv->links[link_idx]
+			     .curr_bss_params.bss_descriptor.mac_address,
 		    sizeof(resp->params.deauth.mac_addr))) {
-		wlan_reset_connect_state(pmpriv, MTRUE);
+		wlan_reset_connect_state(pmpriv, link_idx, MTRUE);
 	}
 	if (pmpriv->adapter->state_rdh.stage == RDH_STOP_INTFS)
 		wlan_11h_radar_detected_callback((t_void *)pmpriv);
@@ -1347,7 +1359,8 @@ static mlan_status wlan_ret_802_11_deauthenticate(pmlan_private pmpriv,
 	memcpy_ext(pmpriv->adapter, (t_u8 *)pevent->event_buf,
 		   &resp->params.deauth.reason_code, pevent->event_len,
 		   pevent->event_len);
-	wlan_recv_event(pmpriv, MLAN_EVENT_ID_DRV_DISCONNECT_LOGGER, pevent);
+	wlan_recv_event(pmpriv, link_idx, MLAN_EVENT_ID_DRV_DISCONNECT_LOGGER,
+			pevent);
 
 	LEAVE();
 	return MLAN_STATUS_SUCCESS;
@@ -1357,12 +1370,14 @@ static mlan_status wlan_ret_802_11_deauthenticate(pmlan_private pmpriv,
  *  @brief This function handles the command response of key_material
  *
  *  @param pmpriv       A pointer to mlan_private structure
+ *  @param link_idx     Link index
  *  @param resp         A pointer to HostCmd_DS_COMMAND
  *  @param pioctl_buf   A pointer to mlan_ioctl_req structure
  *
  *  @return        MLAN_STATUS_SUCCESS
  */
 static mlan_status wlan_ret_802_11_key_material(pmlan_private pmpriv,
+						t_u8 link_idx,
 						HostCmd_DS_COMMAND *resp,
 						mlan_ioctl_req *pioctl_buf)
 {
@@ -1381,14 +1396,14 @@ static mlan_status wlan_ret_802_11_key_material(pmlan_private pmpriv,
 				/* GTK is set, open the port */
 				PRINTM(MINFO,
 				       "GTK_SET: Open port: WPA/WPA2 h-supp mode\n");
-				pmpriv->port_open = MTRUE;
+				pmpriv->links[link_idx].port_open = MTRUE;
 			}
 			if (memcmp(pmpriv->adapter, pmpriv->gtk_rekey.kek,
 				   zero_kek, sizeof(zero_kek)) != 0) {
 				mlan_status ret = MLAN_STATUS_SUCCESS;
 
 				ret = wlan_prepare_cmd(
-					pmpriv,
+					pmpriv, DEFAULT_LINK_IDX,
 					HostCmd_CMD_GTK_REKEY_OFFLOAD_CFG,
 					HostCmd_ACT_GEN_SET, 0, MNULL,
 					&pmpriv->gtk_rekey);
@@ -1593,12 +1608,14 @@ wlan_ret_802_11_supplicant_profile(pmlan_private pmpriv,
  *  @brief This function handles the command response of rf_channel
  *
  *  @param pmpriv       A pointer to mlan_private structure
+ *  @param link_idx     Link index
  *  @param resp         A pointer to HostCmd_DS_COMMAND
  *  @param pioctl_buf   A pointer to mlan_ioctl_req structure
  *
  *  @return             MLAN_STATUS_SUCCESS
  */
 static mlan_status wlan_ret_802_11_rf_channel(pmlan_private pmpriv,
+					      t_u8 link_idx,
 					      HostCmd_DS_COMMAND *resp,
 					      mlan_ioctl_req *pioctl_buf)
 {
@@ -1607,12 +1624,15 @@ static mlan_status wlan_ret_802_11_rf_channel(pmlan_private pmpriv,
 	mlan_ds_bss *bss = MNULL;
 
 	ENTER();
-	if (pmpriv->curr_bss_params.bss_descriptor.channel != new_channel) {
+	if (pmpriv->links[link_idx].curr_bss_params.bss_descriptor.channel !=
+	    new_channel) {
 		PRINTM(MINFO, "Channel Switch: %d to %d\n",
-		       pmpriv->curr_bss_params.bss_descriptor.channel,
+		       pmpriv->links[link_idx]
+			       .curr_bss_params.bss_descriptor.channel,
 		       new_channel);
 		/* Update the channel again */
-		pmpriv->curr_bss_params.bss_descriptor.channel = new_channel;
+		pmpriv->links[link_idx].curr_bss_params.bss_descriptor.channel =
+			new_channel;
 	}
 	if (pioctl_buf) {
 		bss = (mlan_ds_bss *)pioctl_buf->pbuf;
@@ -1674,6 +1694,9 @@ static mlan_status wlan_ret_mgmt_ie_list(pmlan_private pmpriv,
 			cptr->mgmt_subtype_mask =
 				wlan_le16_to_cpu(cptr->mgmt_subtype_mask);
 			cptr->ie_length = wlan_le16_to_cpu(cptr->ie_length);
+			if (resp_len <
+			    (cptr->ie_length + sizeof(custom_ie) - MAX_IE_SIZE))
+				break;
 			travel_len += cptr->ie_length + sizeof(custom_ie) -
 				      MAX_IE_SIZE;
 			resp_len -= cptr->ie_length + sizeof(custom_ie) -
@@ -2483,7 +2506,10 @@ wlan_ret_packet_aggr_over_host_interface(pmlan_private pmpriv,
 					sizeof(MrvlIEtypesHeader_t));
 			break;
 		default:
-			break;
+			ptlv_buffer += sizeof(MrvlIEtypesHeader_t) + head->len;
+			tlv_buf_len -=
+				(sizeof(MrvlIEtypesHeader_t) + head->len);
+			continue;
 		}
 	}
 
@@ -2690,7 +2716,9 @@ static mlan_status wlan_ret_sta_config(pmlan_private pmpriv,
 				bss->param.sta_channel.is_11n_enabled =
 					(tlv_band_channel->channel == 14) ?
 						0 :
-						IS_11N_ENABLED(pmpriv);
+						IS_11N_ENABLED(
+							pmpriv,
+							pioctl_buf->link_idx);
 				bw = BANDCFG_GET_CHANWIDTH(
 					bandcfg->chanWidthExt,
 					bandcfg->chanWidth);
@@ -2731,6 +2759,7 @@ static mlan_status wlan_ret_sta_config(pmlan_private pmpriv,
  *
  *  @return             MLAN_STATUS_SUCCESS
  */
+// coverity[HIS_CCM:SUPPRESS]
 static mlan_status wlan_ret_auto_tx(pmlan_private pmpriv,
 				    HostCmd_DS_COMMAND *resp,
 				    mlan_ioctl_req *pioctl_buf)
@@ -2788,6 +2817,11 @@ static mlan_status wlan_ret_auto_tx(pmlan_private pmpriv,
 							 keep_alive_tlv->tlv;
 					header->type =
 						wlan_le16_to_cpu(header->type);
+					if (wlan_le16_to_cpu(header->len) <
+					    sizeof(Eth803Hdr_t)) {
+						LEAVE();
+						return MLAN_STATUS_FAILURE;
+					}
 					len = wlan_le16_to_cpu(header->len) -
 					      sizeof(Eth803Hdr_t);
 					if (header->type ==
@@ -2843,6 +2877,11 @@ static mlan_status wlan_ret_auto_tx(pmlan_private pmpriv,
 						keep_alive_Rx_tlv;
 					header->type =
 						wlan_le16_to_cpu(header->type);
+					if (wlan_le16_to_cpu(header->len) <
+					    sizeof(Eth803Hdr_t)) {
+						LEAVE();
+						return MLAN_STATUS_FAILURE;
+					}
 					len = wlan_le16_to_cpu(header->len) -
 					      sizeof(Eth803Hdr_t);
 					if (header->type ==
@@ -3434,18 +3473,45 @@ mlan_status wlan_ret_auth_assoc_timeout_cfg(pmlan_private pmpriv,
 	return MLAN_STATUS_SUCCESS;
 }
 
+mlan_status wlan_ret_hshl_ctrl(pmlan_private pmpriv, HostCmd_DS_COMMAND *resp,
+			       mlan_ioctl_req *pioctl_buf)
+{
+	HostCmd_HSHL_CTRL_t *hshl_ctrl_cmd =
+		(HostCmd_HSHL_CTRL_t *)&resp->params.hshl_ctrl_cmd;
+	mlan_ds_misc_cfg *misc_cfg = MNULL;
+
+	ENTER();
+
+	if (pioctl_buf) {
+		misc_cfg = (mlan_ds_misc_cfg *)pioctl_buf->pbuf;
+		misc_cfg->param.hshl_ctrl_cfg.mode =
+			(hshl_ctrl_cmd->ci_mode_cfg.mode);
+		misc_cfg->param.hshl_ctrl_cfg.timer_if_dyn = wlan_le16_to_cpu(
+			hshl_ctrl_cmd->ci_mode_cfg.timer_if_dyn);
+		misc_cfg->param.hshl_ctrl_cfg.threshold_hl1 = wlan_le16_to_cpu(
+			hshl_ctrl_cmd->ci_mode_cfg.threshold_hl1);
+		misc_cfg->param.hshl_ctrl_cfg.threshold_hl2 = wlan_le16_to_cpu(
+			hshl_ctrl_cmd->ci_mode_cfg.threshold_hl2);
+		misc_cfg->param.hshl_ctrl_cfg.threshold_hl3 = wlan_le16_to_cpu(
+			hshl_ctrl_cmd->ci_mode_cfg.threshold_hl3);
+	}
+	return MLAN_STATUS_SUCCESS;
+}
+
 /**
  *  @brief This function handles the station command response
  *
- *  @param priv             A pointer to mlan_private structure
- *  @param cmdresp_no       cmd no
- *  @param pcmd_buf         cmdresp buf
- *  @param pioctl           A pointer to ioctl buf
+ *  @param priv         A pointer to mlan_private structure
+ *  @param link_idx     Link index
+ *  @param cmdresp_no   cmd no
+ *  @param pcmd_buf     cmdresp buf
+ *  @param pioctl       A pointer to ioctl buf
  *
  *  @return             MLAN_STATUS_SUCCESS or MLAN_STATUS_FAILURE
  */
-mlan_status wlan_ops_sta_process_cmdresp(t_void *priv, t_u16 cmdresp_no,
-					 t_void *pcmd_buf, t_void *pioctl)
+mlan_status wlan_ops_sta_process_cmdresp(t_void *priv, t_u8 link_idx,
+					 t_u16 cmdresp_no, t_void *pcmd_buf,
+					 t_void *pioctl)
 {
 	mlan_status ret = MLAN_STATUS_SUCCESS;
 	mlan_private *pmpriv = (mlan_private *)priv;
@@ -3461,7 +3527,8 @@ mlan_status wlan_ops_sta_process_cmdresp(t_void *priv, t_u16 cmdresp_no,
 
 	/* If the command is not successful, cleanup and return failure */
 	if ((resp->result != HostCmd_RESULT_OK)) {
-		ret = wlan_process_cmdresp_error(pmpriv, resp, pioctl_buf);
+		ret = wlan_process_cmdresp_error(pmpriv, link_idx, resp,
+						 pioctl_buf);
 		LEAVE();
 		return ret;
 	}
@@ -3476,13 +3543,14 @@ mlan_status wlan_ops_sta_process_cmdresp(t_void *priv, t_u16 cmdresp_no,
 		break;
 #endif
 	case HostCmd_CMD_CFG_DATA:
-		ret = wlan_ret_cfg_data(pmpriv, resp, pioctl_buf);
+		ret = wlan_ret_cfg_data(pmpriv, link_idx, resp, pioctl_buf);
 		break;
 	case HostCmd_CMD_MAC_CONTROL:
 		ret = wlan_ret_mac_control(pmpriv, resp, pioctl_buf);
 		break;
 	case HostCmd_CMD_802_11_MAC_ADDRESS:
-		ret = wlan_ret_802_11_mac_address(pmpriv, resp, pioctl_buf);
+		ret = wlan_ret_802_11_mac_address(pmpriv, link_idx, resp,
+						  pioctl_buf);
 		break;
 	case HostCmd_CMD_MAC_MULTICAST_ADR:
 		ret = wlan_ret_mac_multicast_adr(pmpriv, resp, pioctl_buf);
@@ -3491,7 +3559,7 @@ mlan_status wlan_ops_sta_process_cmdresp(t_void *priv, t_u16 cmdresp_no,
 		ret = wlan_ret_tx_rate_cfg(pmpriv, resp, pioctl_buf);
 		break;
 	case HostCmd_CMD_802_11_SCAN:
-		ret = wlan_ret_802_11_scan(pmpriv, resp, pioctl_buf);
+		ret = wlan_ret_802_11_scan(pmpriv, link_idx, resp, pioctl_buf);
 		pioctl_buf = MNULL;
 		pmadapter->curr_cmd->pioctl_buf = MNULL;
 		break;
@@ -3504,8 +3572,10 @@ mlan_status wlan_ops_sta_process_cmdresp(t_void *priv, t_u16 cmdresp_no,
 		ret = wlan_ret_bgscan_config(pmpriv, resp, pioctl_buf);
 		break;
 	case HostCmd_CMD_802_11_BG_SCAN_QUERY:
-		ret = wlan_ret_802_11_bgscan_query(pmpriv, resp, pioctl_buf);
-		wlan_recv_event(pmpriv, MLAN_EVENT_ID_DRV_BGSCAN_RESULT, MNULL);
+		ret = wlan_ret_802_11_bgscan_query(pmpriv, link_idx, resp,
+						   pioctl_buf);
+		wlan_recv_event(pmpriv, link_idx,
+				MLAN_EVENT_ID_DRV_BGSCAN_RESULT, MNULL);
 		PRINTM(MINFO, "CMD_RESP: BG_SCAN result is ready!\n");
 		break;
 	case HostCmd_CMD_TXPWR_CFG:
@@ -3555,11 +3625,13 @@ mlan_status wlan_ops_sta_process_cmdresp(t_void *priv, t_u16 cmdresp_no,
 		}
 		break;
 	case HostCmd_CMD_802_11_ASSOCIATE:
-		ret = wlan_ret_802_11_associate(pmpriv, resp, pioctl_buf);
+		ret = wlan_ret_802_11_associate(pmpriv, link_idx, resp,
+						pioctl_buf);
 		break;
 	case HostCmd_CMD_802_11_DEAUTHENTICATE:
 	case HostCmd_CMD_802_11_DISASSOCIATE:
-		ret = wlan_ret_802_11_deauthenticate(pmpriv, resp, pioctl_buf);
+		ret = wlan_ret_802_11_deauthenticate(pmpriv, link_idx, resp,
+						     pioctl_buf);
 		break;
 	case HostCmd_CMD_802_11_GET_LOG:
 		ret = wlan_ret_get_log(pmpriv, resp, pioctl_buf);
@@ -3575,7 +3647,8 @@ mlan_status wlan_ops_sta_process_cmdresp(t_void *priv, t_u16 cmdresp_no,
 		ret = wlan_ret_802_11_rssi_info_ext(pmpriv, resp, pioctl_buf);
 		break;
 	case HostCmd_CMD_RSSI_INFO:
-		ret = wlan_ret_802_11_rssi_info(pmpriv, resp, pioctl_buf);
+		ret = wlan_ret_802_11_rssi_info(pmpriv, link_idx, resp,
+						pioctl_buf);
 		break;
 	case HostCmd_CMD_802_11_SNMP_MIB:
 		ret = wlan_ret_802_11_snmp_mib(pmpriv, resp, pioctl_buf);
@@ -3587,7 +3660,8 @@ mlan_status wlan_ops_sta_process_cmdresp(t_void *priv, t_u16 cmdresp_no,
 		ret = wlan_ret_802_11_tx_rate_query(pmpriv, resp, pioctl_buf);
 		break;
 	case HostCmd_CMD_802_11_RF_CHANNEL:
-		ret = wlan_ret_802_11_rf_channel(pmpriv, resp, pioctl_buf);
+		ret = wlan_ret_802_11_rf_channel(pmpriv, link_idx, resp,
+						 pioctl_buf);
 		break;
 	case HostCmd_CMD_802_11_RF_ANTENNA:
 		ret = wlan_ret_802_11_rf_antenna(pmpriv, resp, pioctl_buf);
@@ -3606,7 +3680,8 @@ mlan_status wlan_ops_sta_process_cmdresp(t_void *priv, t_u16 cmdresp_no,
 		break;
 #endif
 	case HostCmd_CMD_802_11_KEY_MATERIAL:
-		ret = wlan_ret_802_11_key_material(pmpriv, resp, pioctl_buf);
+		ret = wlan_ret_802_11_key_material(pmpriv, link_idx, resp,
+						   pioctl_buf);
 		break;
 	case HostCmd_CMD_GTK_REKEY_OFFLOAD_CFG:
 		break;
@@ -3633,10 +3708,10 @@ mlan_status wlan_ops_sta_process_cmdresp(t_void *priv, t_u16 cmdresp_no,
 	case HostCmd_CMD_802_11_TPC_INFO:
 	case HostCmd_CMD_802_11_CHAN_SW_ANN:
 	case HostCmd_CMD_CHAN_REPORT_REQUEST:
-		ret = wlan_11h_cmdresp_process(pmpriv, resp);
+		ret = wlan_11h_cmdresp_process(pmpriv, link_idx, resp);
 		break;
 	case HostCmd_CMD_11N_ADDBA_REQ:
-		ret = wlan_ret_11n_addba_req(pmpriv, resp);
+		ret = wlan_ret_11n_addba_req(pmpriv, link_idx, resp);
 		break;
 	case HostCmd_CMD_11N_DELBA:
 		ret = wlan_ret_11n_delba(pmpriv, resp);
@@ -3694,7 +3769,7 @@ mlan_status wlan_ops_sta_process_cmdresp(t_void *priv, t_u16 cmdresp_no,
 	case HostCmd_CMD_WMM_GET_STATUS:
 		if (resp->size > S_DS_GEN)
 			ret = wlan_ret_wmm_get_status(
-				pmpriv,
+				pmpriv, link_idx,
 				resp->params.get_wmm_status.queue_status_tlv,
 				resp->size - S_DS_GEN);
 		else
@@ -3704,7 +3779,8 @@ mlan_status wlan_ops_sta_process_cmdresp(t_void *priv, t_u16 cmdresp_no,
 		ret = wlan_ret_wmm_addts_req(pmpriv, resp, pioctl_buf);
 		break;
 	case HostCmd_CMD_WMM_DELTS_REQ:
-		ret = wlan_ret_wmm_delts_req(pmpriv, resp, pioctl_buf);
+		ret = wlan_ret_wmm_delts_req(pmpriv, link_idx, resp,
+					     pioctl_buf);
 		break;
 	case HostCmd_CMD_WMM_HOST_ADDTS_REQ:
 	case HostCmd_CMD_WMM_HOST_DELTS_REQ:
@@ -3776,7 +3852,7 @@ mlan_status wlan_ops_sta_process_cmdresp(t_void *priv, t_u16 cmdresp_no,
 		break;
 	case HostCmd_CMD_MEASUREMENT_REQUEST:
 	case HostCmd_CMD_MEASUREMENT_REPORT:
-		ret = wlan_meas_cmdresp_process(pmpriv, resp);
+		ret = wlan_meas_cmdresp_process(pmpriv, link_idx, resp);
 		break;
 	case HostCmd_CMD_802_11_NET_MONITOR:
 		ret = wlan_ret_net_monitor(pmpriv, resp, pioctl_buf);
@@ -3988,6 +4064,9 @@ mlan_status wlan_ops_sta_process_cmdresp(t_void *priv, t_u16 cmdresp_no,
 #endif
 	case HostCmd_CMD_FTM_SESSION_CFG:
 	case HostCmd_CMD_FTM_SESSION_CTRL:
+		break;
+	case HostCmd_CMD_HSHL_CTRL:
+		ret = wlan_ret_hshl_ctrl(pmpriv, resp, pioctl_buf);
 		break;
 	default:
 		PRINTM(MERROR, "CMD_RESP: Unknown command response %#x\n",

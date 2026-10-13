@@ -1825,26 +1825,29 @@ t_u8 wlan_data_rate_to_index(pmlan_adapter pmadapter, t_u32 rate)
  *  @brief Get active data rates
  *
  *  @param pmpriv           A pointer to mlan_private structure
+ *  @param link_idx         Link index
  *  @param bss_mode         The specified BSS mode (Infra/IBSS)
  *  @param config_bands     The specified band configuration
  *  @param rates            The buf to return the active rates
  *
  *  @return                 The number of Rates
  */
-t_u32 wlan_get_active_data_rates(mlan_private *pmpriv, t_u32 bss_mode,
-				 t_u16 config_bands, WLAN_802_11_RATES rates)
+t_u32 wlan_get_active_data_rates(mlan_private *pmpriv, t_u8 link_idx,
+				 t_u32 bss_mode, t_u16 config_bands,
+				 WLAN_802_11_RATES rates)
 {
 	t_u32 k;
 
 	ENTER();
 
-	if (pmpriv->media_connected != MTRUE) {
+	if (pmpriv->links[link_idx].media_connected != MTRUE) {
 		k = wlan_get_supported_rates(pmpriv, bss_mode, config_bands,
 					     rates);
 	} else {
-		k = wlan_copy_rates(rates, 0,
-				    pmpriv->curr_bss_params.data_rates,
-				    pmpriv->curr_bss_params.num_of_rates);
+		k = wlan_copy_rates(
+			rates, 0,
+			pmpriv->links[link_idx].curr_bss_params.data_rates,
+			pmpriv->links[link_idx].curr_bss_params.num_of_rates);
 	}
 
 	LEAVE();
@@ -2541,7 +2544,15 @@ mlan_status wlan_check_operclass_validation(mlan_private *pmpriv, t_u8 channel,
 		LEAVE();
 		return MLAN_STATUS_FAILURE;
 	}
-	if (oper_class == 131 || oper_class == 132 || oper_class == 133) {
+	if (oper_class == 134 && bandwidth != CHAN_BW_160MHZ) {
+		PRINTM(MERROR, "Invalid operclass=%d channel=%d bw=%d\n",
+		       oper_class, channel, bandwidth);
+		LEAVE();
+		return MLAN_STATUS_FAILURE;
+	}
+
+	if (oper_class == 131 || oper_class == 132 || oper_class == 133 ||
+	    oper_class == 134) {
 		LEAVE();
 		return MLAN_STATUS_SUCCESS;
 	}
@@ -2681,14 +2692,16 @@ mlan_status wlan_get_curr_oper_class(mlan_private *pmpriv, t_u8 channel,
 int wlan_add_supported_oper_class_ie(mlan_private *pmpriv, t_u8 **pptlv_out,
 				     t_u8 curr_oper_class)
 {
-	t_u8 oper_class_us[] = {115, 118, 124, 121, 125, 81,  116,
-				119, 122, 126, 126, 117, 120, 123,
-				127, 127, 83,  84,  128, 129, 130};
-	t_u8 oper_class_eu[] = {115, 118, 121, 81, 116, 119, 122, 117,
-				120, 123, 83,  84, 125, 128, 129, 130};
+	t_u8 oper_class_us[] = {115, 118, 124, 121, 125, 81,  116, 119, 122,
+				126, 126, 117, 120, 123, 127, 127, 83,	84,
+				128, 129, 130, 131, 132, 133, 134, 135, 136};
+	t_u8 oper_class_eu[] = {115, 118, 121, 81,  116, 119, 122, 117,
+				120, 123, 83,  84,  125, 128, 129, 130,
+				131, 132, 133, 134, 135, 136};
 	t_u8 oper_class_jp[] = {115, 81,  82,  118, 118, 121, 121, 116,
 				119, 119, 122, 122, 117, 120, 120, 123,
-				123, 83,  84,  121, 128, 129, 130};
+				123, 83,  84,  121, 128, 129, 130, 131,
+				132, 133, 134, 135, 136};
 	t_u8 oper_class_cn[] = {115, 118, 125, 116, 119, 126,
 				81,  83,  84,  128, 129, 130};
 	t_u8 country_code[][COUNTRY_CODE_LEN] = {"US", "JP", "CN"};
@@ -3259,15 +3272,16 @@ t_void wlan_reset_all_chan_dfs_state(mlan_private *priv, t_u16 band,
 /**
  *  @brief Convert rateid in IEEE format to MRVL format
  *
- *  @param priv     Private driver information structure
+ *  @param priv         Private driver information structure
+ *  @param link_idx     Link index
  *  @param IeeeMacRate  Rate in terms of IEEE format
- *  @param pmbuf     A pointer to packet buffer
+ *  @param pmbuf        A pointer to packet buffer
  *
  *  @return
  *    Rate ID in terms of MRVL format
  */
-t_u8 wlan_ieee_rateid_to_mrvl_rateid(mlan_private *priv, t_u16 IeeeMacRate,
-				     t_u8 *dst_mac)
+t_u8 wlan_ieee_rateid_to_mrvl_rateid(mlan_private *priv, t_u8 link_idx,
+				     t_u16 IeeeMacRate, t_u8 *dst_mac)
 {
 	/* Set default rate ID to RATEID_DBPSK1Mbps */
 	t_u8 mrvlRATEID = 0;
@@ -3314,7 +3328,8 @@ t_u8 wlan_ieee_rateid_to_mrvl_rateid(mlan_private *priv, t_u16 IeeeMacRate,
 #endif
 #ifdef STA_SUPPORT
 	if (priv->bss_role == MLAN_BSS_ROLE_STA)
-		htcap = priv->curr_bss_params.bss_descriptor.pht_cap;
+		htcap = priv->links[link_idx]
+				.curr_bss_params.bss_descriptor.pht_cap;
 #endif
 	if (htcap) {
 		/* If user configure tx to 2x2 and peer device rx is 2x2 */
@@ -3603,6 +3618,40 @@ table_a:
 }
 
 /**
+ *  @brief	Fetch region code based on country string
+ *
+ *  @param pmadapter	A pointer to mlan_adapter structure
+ *  @param country_code	A pointer to country string
+ *
+ *  @return region code
+ */
+static t_u8 wlan_country_string_2_region_code(mlan_adapter *pmadapter,
+					      t_u8 *country_code)
+{
+	t_u16 idx = 0;
+	t_bool found = MFALSE;
+
+	for (idx = 0; idx < NELEMENTS(country_code_mapping); idx++) {
+		if (country_code[0] != 0 &&
+		    !memcmp(pmadapter, country_code,
+			    country_code_mapping[idx].country_code,
+			    COUNTRY_CODE_LEN - 1)) {
+			found = MTRUE;
+			break;
+		}
+	}
+
+	if (found) {
+		if (country_code_mapping[idx].cfp_code_a)
+			return country_code_mapping[idx].cfp_code_a;
+		else if (country_code_mapping[idx].cfp_code_bg)
+			return country_code_mapping[idx].cfp_code_bg;
+	}
+
+	return 0;
+}
+
+/**
  *  @brief	Update CFP tables and power tables from FW
  *
  *  @param priv		Private driver information structure
@@ -3685,6 +3734,22 @@ void wlan_add_fw_cfp_tables(pmlan_private pmpriv, t_u8 *buf, t_u16 buf_left)
 				   sizeof(otp_region_info_t),
 				   sizeof(otp_region_info_t));
 			data += sizeof(otp_region_info_t);
+
+			/* If region_code is 0, derive it from country_code */
+			if (pmadapter->otp_region->region_code == 0) {
+				pmadapter->otp_region->region_code =
+					wlan_country_string_2_region_code(
+						pmadapter,
+						pmadapter->otp_region
+							->country_code);
+				PRINTM(MCMND,
+				       "OTP region_code is 0, derived from"
+				       " country_code %c%c: 0x%x\n",
+				       pmadapter->otp_region->country_code[0],
+				       pmadapter->otp_region->country_code[1],
+				       pmadapter->otp_region->region_code);
+			}
+
 			/* Get pre-defined cfp tables corresponding to the
 			 * region code in OTP
 			 */
@@ -3930,16 +3995,32 @@ void wlan_add_fw_cfp_tables(pmlan_private pmpriv, t_u8 *buf, t_u16 buf_left)
 		case TLV_TYPE_POWER_TABLE_ATTR:
 			pmadapter->tx_power_table_bg_rows =
 				((power_table_attr_t *)data)->rows_2g;
+			if (pmadapter->tx_power_table_bg_rows >
+			    FW_CFP_TABLE_MAX_ROWS_BG)
+				pmadapter->tx_power_table_bg_rows =
+					FW_CFP_TABLE_MAX_ROWS_BG;
 			pmadapter->tx_power_table_bg_cols =
 				((power_table_attr_t *)data)->cols_2g;
+			if (pmadapter->tx_power_table_bg_cols >
+			    FW_CFP_TABLE_MAX_COLS_BG)
+				pmadapter->tx_power_table_bg_cols =
+					FW_CFP_TABLE_MAX_COLS_BG;
 			PRINTM(MCMD_D, "OTP region: bg_row=%d,bg_cols=%d\n",
 			       pmadapter->tx_power_table_bg_rows,
 			       pmadapter->tx_power_table_bg_cols);
 			if (pmadapter->fw_bands & BAND_A) {
 				pmadapter->tx_power_table_a_rows =
 					((power_table_attr_t *)data)->rows_5g;
+				if (pmadapter->tx_power_table_a_rows >
+				    FW_CFP_TABLE_MAX_ROWS_A)
+					pmadapter->tx_power_table_a_rows =
+						FW_CFP_TABLE_MAX_ROWS_A;
 				pmadapter->tx_power_table_a_cols =
 					((power_table_attr_t *)data)->cols_5g;
+				if (pmadapter->tx_power_table_a_cols >
+				    FW_CFP_TABLE_MAX_COLS_A)
+					pmadapter->tx_power_table_a_cols =
+						FW_CFP_TABLE_MAX_COLS_A;
 				PRINTM(MCMD_D,
 				       "OTP region: a_row=%d, a_cols=%d\n",
 				       pmadapter->tx_power_table_a_rows,
@@ -4047,8 +4128,16 @@ void wlan_add_fw_6g_cfp_tables(pmlan_private pmpriv, t_u8 *buf, t_u16 buf_left)
 		case TLV_TYPE_POWER_TABLE_ATTR:
 			pmadapter->tx_power_table_6g_rows =
 				((power_table_attr_t *)data)->rows_6g;
+			if (pmadapter->tx_power_table_6g_rows >
+			    FW_CFP_TABLE_MAX_ROWS_6G)
+				pmadapter->tx_power_table_6g_rows =
+					FW_CFP_TABLE_MAX_ROWS_6G;
 			pmadapter->tx_power_table_6g_cols =
 				((power_table_attr_t *)data)->cols_6g;
+			if (pmadapter->tx_power_table_6g_cols >
+			    FW_CFP_TABLE_MAX_COLS_6G)
+				pmadapter->tx_power_table_6g_cols =
+					FW_CFP_TABLE_MAX_COLS_6G;
 			PRINTM(MCMD_D, "OTP region: 6g_row=%d,6g_cols=%d\n",
 			       pmadapter->tx_power_table_6g_rows,
 			       pmadapter->tx_power_table_6g_cols);
@@ -4443,50 +4532,17 @@ mlan_status wlan_get_cfpinfo(pmlan_adapter pmadapter,
 		len += size;
 	}
 	/* copy power tables */
-	if (pmadapter->tx_power_table_bg && cfp_bg) {
-		t_u8 *src_row;
-		t_u8 *dst = req_buf + len;
-		t_u32 i, j;
-		t_u8 cols = c.cols_2g;
-
-		for (i = 0; i < c.rows_2g; i++) {
-			t_u8 chan = (t_u8)cfp_bg[i].channel;
-
-			for (j = 0; j < pmadapter->tx_power_table_bg_rows;
-			     j++) {
-				src_row =
-					pmadapter->tx_power_table_bg + j * cols;
-				if (src_row[0] == chan) {
-					memcpy_ext(pmadapter, dst, src_row,
-						   cols, cols);
-					break;
-				}
-			}
-			dst += cols;
-		}
-		len += (c.rows_2g * cols);
+	if (pmadapter->tx_power_table_bg) {
+		memcpy_ext(pmadapter, req_buf + len,
+			   pmadapter->tx_power_table_bg,
+			   (c.rows_2g * c.cols_2g), (c.rows_2g * c.cols_2g));
+		len += (c.rows_2g * c.cols_2g);
 	}
-	if (pmadapter->tx_power_table_a && cfp_a) {
-		t_u8 *src_row;
-		t_u8 *dst = req_buf + len;
-		t_u32 i, j;
-		t_u8 cols = c.cols_5g;
-
-		for (i = 0; i < c.rows_5g; i++) {
-			t_u8 chan = (t_u8)cfp_a[i].channel;
-
-			for (j = 0; j < pmadapter->tx_power_table_a_rows; j++) {
-				src_row =
-					pmadapter->tx_power_table_a + j * cols;
-				if (src_row[0] == chan) {
-					memcpy_ext(pmadapter, dst, src_row,
-						   cols, cols);
-					break;
-				}
-			}
-			dst += cols;
-		}
-		len += (c.rows_5g * cols);
+	if (pmadapter->tx_power_table_a) {
+		memcpy_ext(pmadapter, req_buf + len,
+			   pmadapter->tx_power_table_a, (c.rows_5g * c.cols_5g),
+			   (c.rows_5g * c.cols_5g));
+		len += (c.rows_5g * c.cols_5g);
 	}
 out:
 	if (pioctl_req)

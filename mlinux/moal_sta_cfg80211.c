@@ -29,6 +29,7 @@
 #include "moal_uap_cfg80211.h"
 #endif
 #include <linux/sort.h>
+#include <linux/limits.h>
 
 #if defined(STA_CFG80211) || defined(UAP_CFG80211)
 #if CFG80211_VERSION_CODE >= KERNEL_VERSION(3, 14, 0)
@@ -51,7 +52,7 @@ static const u32 cfg80211_cipher_suites[] = {
 	WLAN_CIPHER_SUITE_GCMP_256,
 #endif
 #if CFG80211_VERSION_CODE >= KERNEL_VERSION(4, 0, 0)
-	WLAN_CIPHER_SUITE_CCMP_256,
+	WLAN_CIPHER_SUITE_CCMP_256,	WLAN_CIPHER_SUITE_BIP_CMAC_256,
 #endif
 };
 
@@ -87,14 +88,14 @@ static const u32 cfg80211_akm_suites[] = {
 };
 #endif
 
-#define AP_MODE_IND 0
-#define AP_MODE_SP 1
-#define AP_MODE_VLP 2
+#define AP_MODE_IND HE_6G_REG_MODE_IND
+#define AP_MODE_SP HE_6G_REG_MODE_SP
+#define AP_MODE_VLP HE_6G_REG_MODE_VLP
 
-#define CHAN_6G_1 1
-#define CHAN_6G_29 29
+#define CHAN_6G_1 VLP_CHAN_6G_FIRST
+#define CHAN_6G_29 VLP_CHAN_6G_LAST
 
-#define HE_OPER_CTRL_MASK 0x38
+#define HE_OPER_CTRL_MASK HE_OPER_6G_REG_MASK
 
 /**
  * @brief Band: 6G Region: US STA-Mode-PSD Table
@@ -392,15 +393,7 @@ static int woal_cfg80211_authenticate(struct wiphy *wiphy,
 
 static int woal_cfg80211_associate(struct wiphy *wiphy, struct net_device *dev,
 				   struct cfg80211_assoc_request *req);
-#ifdef UAP_SUPPORT
-int woal_cfg80211_uap_add_station(struct wiphy *wiphy, struct net_device *dev,
-#if CFG80211_VERSION_CODE >= KERNEL_VERSION(3, 16, 0)
-				  const u8 *mac,
-#else
-				  u8 *mac,
-#endif
-				  struct station_parameters *params);
-#endif
+
 #endif
 
 #if CFG80211_VERSION_CODE >= KERNEL_VERSION(3, 2, 0)
@@ -1345,6 +1338,8 @@ static int woal_testmode_cmd(struct wiphy *wiphy, void *data, int len)
 			err = -EFAULT;
 			goto error;
 		}
+		if (misc_cfg->param.hostcmd.len > MRVDRV_SIZE_OF_CMD_BUFFER)
+			misc_cfg->param.hostcmd.len = MRVDRV_SIZE_OF_CMD_BUFFER;
 		/* process hostcmd response*/
 		skb = cfg80211_testmode_alloc_reply_skb(
 			wiphy, misc_cfg->param.hostcmd.len);
@@ -1955,12 +1950,16 @@ mlan_status woal_reset_wifi(moal_private *priv, t_u8 cnt, char *reason)
 	t_u64 diff;
 	moal_handle *ref_handle;
 	moal_handle *handle = priv->phandle;
+	t_u8 link_idx;
 
 	/* Disconnect interface */
-	if (woal_disconnect(priv, MOAL_IOCTL_WAIT, NULL,
-			    DEF_DEAUTH_REASON_CODE))
-		PRINTM(MERROR, "woal_disconnect failed\n");
-
+	for (link_idx = 0; link_idx < MLAN_MAX_LINK_NUM; link_idx++) {
+		if (priv->links[link_idx].media_connected == MTRUE) {
+			if (woal_disconnect(priv, link_idx, MOAL_IOCTL_WAIT,
+					    NULL, DEF_DEAUTH_REASON_CODE))
+				PRINTM(MERROR, "woal_disconnect failed\n");
+		}
+	}
 #define MAX_WIFI_RESET_INTERVAL 15 * 60 * 1000000 // 15 minute
 	woal_get_monotonic_time(&ts);
 	diff = (t_u64)(timeval_to_usec(ts) - timeval_to_usec(reset_time));
@@ -2137,7 +2136,7 @@ done:
 }
 
 /**
- * @brief Process country IE before assoicate
+ * @brief Process country IE before associate
  *
  * @param priv            A pointer to moal_private structure
  * @param bss             A pointer to cfg80211_bss structure
@@ -2445,26 +2444,41 @@ static t_u8 is_scan_band_allowed(moal_private *priv,
  *
  * @param priv            A pointer to moal_private
  * @param req             A pointer to cfg80211_assoc_request structure
+ * @param ssid_bssid      A point to mlan_ssid_bssid structure
  */
 static void woal_save_assoc_params(moal_private *priv,
 				   struct cfg80211_assoc_request *req,
 				   mlan_ssid_bssid *ssid_bssid)
 {
+	struct cfg80211_bss *req_bss = req->bss;
+	struct cfg80211_bss *tmp_bss = req->bss;
+	int link_id = UNDEFINED_LINK_ID;
+	t_u8 i = 0;
 	t_u8 *pIe = NULL;
 
 	ENTER();
 
-	priv->assoc_bss = req->bss;
-	if (req->bss->channel) {
+	priv->assoc_link_idx = priv->link_idx;
+	priv->assoc_bss_num = priv->link_num;
+
+	for (i = 0; i < priv->link_num && i < MLAN_MAX_LINK_NUM; i++) {
+		link_id = priv->links[i].link_id;
+		if (!tmp_bss)
+			continue;
+		priv->links[i].assoc_bss = tmp_bss;
+		if (i == priv->assoc_link_idx)
+			req_bss = tmp_bss;
+	}
+
+	if (req_bss->channel) {
 		priv->sme_current.channel = &priv->conn_chan;
 		moal_memcpy_ext(priv->phandle, priv->sme_current.channel,
-				req->bss->channel,
+				req_bss->channel,
 				sizeof(struct ieee80211_channel),
 				sizeof(struct ieee80211_channel));
 	}
-	moal_memcpy_ext(priv->phandle, (void *)priv->conn_bssid,
-			req->bss->bssid, MLAN_MAC_ADDR_LENGTH,
-			MLAN_MAC_ADDR_LENGTH);
+	moal_memcpy_ext(priv->phandle, (void *)priv->conn_bssid, req_bss->bssid,
+			MLAN_MAC_ADDR_LENGTH, MLAN_MAC_ADDR_LENGTH);
 	priv->sme_current.bssid = priv->conn_bssid;
 	if (req->ie && req->ie_len) {
 		pIe = kzalloc(req->ie_len, GFP_ATOMIC);
@@ -2523,9 +2537,13 @@ static void woal_save_assoc_params(moal_private *priv,
 static void woal_save_auth_params(moal_private *priv,
 				  struct cfg80211_auth_request *req)
 {
+	t_u8 link_idx = priv->link_idx;
+
 	ENTER();
 	woal_clear_conn_params(priv);
-	priv->assoc_bss = req->bss;
+	priv->links[link_idx].assoc_bss = req->bss;
+	priv->assoc_link_idx = link_idx;
+	priv->assoc_bss_num = 1;
 	priv->sme_current.auth_type = req->auth_type;
 	priv->sme_current.key_idx = req->key_idx;
 	priv->sme_current.key_len = req->key_len;
@@ -2796,6 +2814,148 @@ static mlan_status woal_get_common_rates(struct net_device *dev,
 }
 
 /**
+ * @brief Configure link information based on auth_request parameter
+ *
+ * @param priv            A pointer to moal_private structure
+ *
+ * @return                0 -- success, otherwise fail
+ */
+static mlan_status woal_cfg80211_auth_link_cfg(moal_private *priv)
+{
+	mlan_ioctl_req *ioctl_req = NULL;
+	mlan_ds_bss *bss = NULL;
+	mlan_ds_link_cfg *link_cfg = NULL;
+	mlan_ds_link_info *link_info = NULL;
+	mlan_status status = MLAN_STATUS_SUCCESS;
+	t_u8 link_idx = priv->link_idx;
+
+	ENTER();
+
+	/* Allocate an IOCTL request buffer */
+	ioctl_req = woal_alloc_mlan_ioctl_req(sizeof(mlan_ds_bss));
+	if (ioctl_req == NULL) {
+		status = MLAN_STATUS_FAILURE;
+		goto done;
+	}
+
+	/* Fill request buffer */
+	bss = (mlan_ds_bss *)ioctl_req->pbuf;
+	bss->sub_command = MLAN_OID_BSS_LINK_INFO;
+	ioctl_req->req_id = MLAN_IOCTL_BSS;
+	ioctl_req->action = MLAN_ACT_SET;
+	ioctl_req->link_idx = link_idx;
+
+	link_cfg = &bss->param.link_cfg;
+	link_cfg->link_num = priv->link_num;
+	/* Fill mlan_ds_link_info in mlan_ds_link_cfg for link configuration to
+	 * MLAN */
+	link_info = &link_cfg->links[link_idx];
+	link_info->link_id = priv->links[link_idx].link_id;
+	moal_memcpy_ext(priv->phandle, &link_info->mac_addr,
+			priv->links[link_idx].mac_addr, ETH_ALEN,
+			sizeof(mlan_802_11_mac_addr));
+
+	/* Send IOCTL request to MLAN */
+	status = woal_request_ioctl(priv, ioctl_req, MOAL_IOCTL_WAIT);
+
+done:
+	if (ioctl_req && (status != MLAN_STATUS_PENDING))
+		kfree(ioctl_req);
+
+	LEAVE();
+	return status;
+}
+
+/**
+ * @brief Configure link information based on assoc_request parameter
+ *
+ * @param priv            A pointer to moal_private structure
+ * @param req             A pointer to cfg80211_assoc_request structure
+ * @param ssid_bssid      A point to mlan_ssid_bssid structure
+ *
+ * @return                0 -- success, otherwise fail
+ */
+static mlan_status
+woal_cfg80211_assoc_link_cfg(moal_private *priv,
+			     struct cfg80211_assoc_request *req,
+			     mlan_ssid_bssid *ssid_bssid)
+{
+	struct cfg80211_bss *req_bss = NULL;
+	mlan_ds_assoc_link_info *assoc_link_info = NULL;
+	mlan_ioctl_req *ioctl_req = NULL;
+	mlan_ds_bss *bss = NULL;
+	mlan_ds_link_cfg *link_cfg = NULL;
+	mlan_ds_link_info *link_info = NULL;
+	mlan_status status = MLAN_STATUS_SUCCESS;
+	int link_id = UNDEFINED_LINK_ID;
+	t_u8 link_idx = priv->link_idx;
+
+	ENTER();
+
+	/* Allocate an IOCTL request buffer */
+	ioctl_req = woal_alloc_mlan_ioctl_req(sizeof(mlan_ds_bss));
+	if (ioctl_req == NULL) {
+		status = MLAN_STATUS_FAILURE;
+		goto done;
+	}
+
+	/* Fill request buffer */
+	bss = (mlan_ds_bss *)ioctl_req->pbuf;
+	bss->sub_command = MLAN_OID_BSS_LINK_INFO;
+	ioctl_req->req_id = MLAN_IOCTL_BSS;
+	ioctl_req->action = MLAN_ACT_SET;
+	ioctl_req->link_idx = link_idx;
+
+	link_cfg = &bss->param.link_cfg;
+	ssid_bssid->assoc_link_idx = link_idx;
+	link_cfg->link_num = priv->link_num;
+	for (link_idx = 0; link_idx < link_cfg->link_num; link_idx++) {
+		req_bss = req->bss;
+		link_id = priv->links[link_idx].link_id;
+		if (!req_bss)
+			continue;
+
+		/* Fill mlan_ds_assoc_link_info in mlan_ssid_bssid for bss start
+		 */
+		assoc_link_info = &ssid_bssid->links[link_idx];
+		moal_memcpy_ext(priv->phandle, &assoc_link_info->bssid,
+				req_bss->bssid, ETH_ALEN,
+				sizeof(mlan_802_11_mac_addr));
+		assoc_link_info->elems = NULL;
+		assoc_link_info->elems_len = 0;
+		if (req_bss->channel) {
+			assoc_link_info->channel_flags =
+				req_bss->channel->flags;
+			assoc_link_info->channel_flags |= CHAN_FLAGS_MAX;
+		}
+
+		/* Fill mlan_ds_link_info in mlan_ds_link_cfg for link
+		 * configuration to MLAN */
+		link_info = &link_cfg->links[link_idx];
+		link_info->link_id = link_id;
+		moal_memcpy_ext(priv->phandle, &link_info->mac_addr,
+				priv->links[link_idx].mac_addr, ETH_ALEN,
+				sizeof(mlan_802_11_mac_addr));
+
+		PRINTM(MCMND,
+		       "STA Link - index %d ID %d elem_len %d mac addr " MACSTR
+		       " associate to bssid " MACSTR "\n",
+		       link_idx, link_info->link_id, assoc_link_info->elems_len,
+		       MAC2STR(link_info->mac_addr),
+		       MAC2STR(assoc_link_info->bssid));
+	}
+
+	/* Send IOCTL request to MLAN */
+	status = woal_request_ioctl(priv, ioctl_req, MOAL_IOCTL_WAIT);
+
+done:
+	if (ioctl_req && (status != MLAN_STATUS_PENDING))
+		kfree(ioctl_req);
+	LEAVE();
+	return status;
+}
+
+/**
  *  @brief This function is authentication handler when host MLME
  *          enable.
  *          In this case driver will prepare and send Auth Req.
@@ -2832,8 +2992,9 @@ static int woal_cfg80211_authenticate(struct wiphy *wiphy,
 	unsigned long flags;
 	t_u32 buf_flags = 0;
 	t_u8 tx_seq_num = 0;
-	mlan_ssid_bssid *ssid_bssid;
+	mlan_ssid_bssid *ssid_bssid = NULL;
 	int i;
+	t_u8 link_idx = DEFAULT_LINK_IDX;
 
 	ENTER();
 
@@ -2841,6 +3002,14 @@ static int woal_cfg80211_authenticate(struct wiphy *wiphy,
 		LEAVE();
 		return -EFAULT;
 	}
+
+	if (!woal_cfg80211_setup_sta_link_info(
+		    priv, (t_u8 *)req, IEEE80211_STYPE_AUTH, &link_idx)) {
+		PRINTM(MERROR, "Fail to setup link information\n");
+		LEAVE();
+		return -EINVAL;
+	}
+	priv->link_idx = link_idx;
 #ifdef REASSOCIATION
 	// disable reassoc_on
 	handle->reassoc_on &= ~MBIT(priv->bss_index);
@@ -2857,8 +3026,8 @@ static int woal_cfg80211_authenticate(struct wiphy *wiphy,
 #ifdef UAP_CFG80211
 	if (GET_BSS_ROLE(priv) == MLAN_BSS_ROLE_UAP) {
 		PRINTM(MERROR, "ERR: Role is AP\n");
-		LEAVE();
-		return -EFAULT;
+		ret = -EFAULT;
+		goto done;
 	}
 #endif
 	if (priv->wdev->iftype != NL80211_IFTYPE_STATION
@@ -2869,8 +3038,8 @@ static int woal_cfg80211_authenticate(struct wiphy *wiphy,
 	) {
 		PRINTM(MERROR,
 		       "Received infra auth request when interface not in infra mode\n");
-		LEAVE();
-		return -EINVAL;
+		ret = -EINVAL;
+		goto done;
 	}
 
 	/** cancel pending scan */
@@ -2879,8 +3048,8 @@ static int woal_cfg80211_authenticate(struct wiphy *wiphy,
 	ssid_bssid = kzalloc(sizeof(mlan_ssid_bssid), GFP_ATOMIC);
 	if (!ssid_bssid) {
 		PRINTM(MERROR, "Fail to allocate ssid_bssid buffer\n");
-		LEAVE();
-		return -ENOMEM;
+		ret = -ENOMEM;
+		goto done;
 	}
 	moal_memcpy_ext(priv->phandle, ssid_bssid->bssid, req->bss->bssid,
 			ETH_ALEN, sizeof(ssid_bssid->bssid));
@@ -2894,8 +3063,8 @@ static int woal_cfg80211_authenticate(struct wiphy *wiphy,
 			       "\n",
 			       MAC2STR(handle->priv[i]->cfg_bssid));
 			kfree(ssid_bssid);
-			LEAVE();
-			return -EINVAL;
+			ret = -EINVAL;
+			goto done;
 		}
 	}
 	if (woal_find_bssid(priv, req->bss->bssid) != MLAN_STATUS_SUCCESS) {
@@ -2904,26 +3073,25 @@ static int woal_cfg80211_authenticate(struct wiphy *wiphy,
 		    MLAN_STATUS_SUCCESS) {
 			PRINTM(MMSG, "bssid not found in scan list\n");
 			kfree(ssid_bssid);
-			LEAVE();
 			/* Supplicannt has provision to retry Auth,
 			 * if error is returned as ENOENT.
 			 * it does Auth scan on specific channel
 			 * to sync cfg80211 and DRV scan table entry
 			 */
-			return -ENOENT;
+			ret = -ENOENT;
+			goto done;
 		}
 	}
 	kfree(ssid_bssid);
 
-	if (woal_get_common_rates(dev, req, &tx_control) !=
-	    MLAN_STATUS_SUCCESS) {
+	if (MLAN_STATUS_SUCCESS != woal_get_common_rates(dev, req, &tx_control))
 		tx_control = 0;
-	}
+
 	if ((priv->auth_alg != WLAN_AUTH_SAE) &&
 	    (priv->auth_flag & HOST_MLME_AUTH_PENDING)) {
 		PRINTM(MERROR, "pending auth on going\n");
-		LEAVE();
-		return -EBUSY;
+		ret = -EBUSY;
+		goto done;
 	}
 #ifdef WIFI_DIRECT_SUPPORT
 	if (priv->bss_type == MLAN_BSS_TYPE_WIFIDIRECT &&
@@ -2942,8 +3110,7 @@ static int woal_cfg80211_authenticate(struct wiphy *wiphy,
 			PRINTM(MERROR,
 			       "Init p2p client for wpa_supplicant failed.\n");
 			ret = -EFAULT;
-			LEAVE();
-			return ret;
+			goto done;
 		}
 	}
 	if (priv->bss_type == MLAN_BSS_TYPE_WIFIDIRECT) {
@@ -2954,14 +3121,18 @@ static int woal_cfg80211_authenticate(struct wiphy *wiphy,
 
 	/*enable auth register frame*/
 	if (priv->auth_flag == 0) {
-		woal_mgmt_frame_register(priv, IEEE80211_STYPE_AUTH, MTRUE);
-		woal_mgmt_frame_register(priv, IEEE80211_STYPE_DEAUTH, MTRUE);
-		woal_mgmt_frame_register(priv, IEEE80211_STYPE_DISASSOC, MTRUE);
+		woal_mgmt_frame_register(priv, link_idx, IEEE80211_STYPE_AUTH,
+					 MTRUE);
+		woal_mgmt_frame_register(priv, link_idx, IEEE80211_STYPE_DEAUTH,
+					 MTRUE);
+		woal_mgmt_frame_register(priv, link_idx,
+					 IEEE80211_STYPE_DISASSOC, MTRUE);
 	}
 
-	if (woal_cfg80211_set_key(priv, 0, 0, NULL, 0, NULL, 0,
+	if (MLAN_STATUS_SUCCESS !=
+	    woal_cfg80211_set_key(priv, link_idx, 0, 0, NULL, 0, NULL, 0,
 				  KEY_INDEX_CLEAR_ALL, NULL, 1, 0,
-				  MOAL_IOCTL_WAIT) != MLAN_STATUS_SUCCESS) {
+				  MOAL_IOCTL_WAIT)) {
 		/* Disable keys and clear all previous security settings */
 		PRINTM(MERROR, "Fail to clear previous keys\n");
 		ret = -EFAULT;
@@ -3003,18 +3174,19 @@ static int woal_cfg80211_authenticate(struct wiphy *wiphy,
 		PRINTM(MMSG, "Setting wep encryption with key len %d\n",
 		       req->key_len);
 		/* Set the WEP key */
-		if (woal_cfg80211_set_wep_keys(priv, req->key, req->key_len,
-					       req->key_idx, MOAL_IOCTL_WAIT) !=
-		    MLAN_STATUS_SUCCESS) {
+		if (MLAN_STATUS_SUCCESS !=
+		    woal_cfg80211_set_wep_keys(priv, link_idx, req->key,
+					       req->key_len, req->key_idx,
+					       MOAL_IOCTL_WAIT)) {
 			PRINTM(MERROR, "Fail to set wep key idx %d\n",
 			       req->key_idx);
 			ret = -EFAULT;
 			goto done;
 		}
 		/* Enable the WEP key by key index */
-		if (woal_cfg80211_set_wep_keys(priv, NULL, 0, req->key_idx,
-					       MOAL_IOCTL_WAIT) !=
-		    MLAN_STATUS_SUCCESS) {
+		if (MLAN_STATUS_SUCCESS !=
+		    woal_cfg80211_set_wep_keys(priv, link_idx, NULL, 0,
+					       req->key_idx, MOAL_IOCTL_WAIT)) {
 			PRINTM(MERROR, "Fail to enable wep key idx %d\n",
 			       req->key_idx);
 			ret = -EFAULT;
@@ -3104,6 +3276,7 @@ static int woal_cfg80211_authenticate(struct wiphy *wiphy,
 		misc->sub_command = MLAN_OID_MISC_TX_FRAME;
 		ioctl_req->req_id = MLAN_IOCTL_MISC_CFG;
 		ioctl_req->action = MLAN_ACT_SET;
+		ioctl_req->link_idx = link_idx;
 		misc->param.tx_frame.bandcfg.chanBand =
 			woal_ieee_band_to_radio_type(req->bss->channel->band);
 		misc->param.tx_frame.channel = req->bss->channel->hw_value;
@@ -3137,8 +3310,8 @@ static int woal_cfg80211_authenticate(struct wiphy *wiphy,
 	moal_memcpy_ext(priv->phandle, mgmt->da, req->bss->bssid, ETH_ALEN,
 			sizeof(mgmt->da));
 	/**Authentication Frame: Source Address*/
-	moal_memcpy_ext(priv->phandle, mgmt->sa, priv->current_addr, ETH_ALEN,
-			sizeof(mgmt->sa));
+	moal_memcpy_ext(priv->phandle, mgmt->sa, priv->links[link_idx].mac_addr,
+			ETH_ALEN, sizeof(mgmt->sa));
 	/**Authentication Frame: BSSID*/
 	moal_memcpy_ext(priv->phandle, mgmt->bssid, req->bss->bssid, ETH_ALEN,
 			sizeof(mgmt->bssid));
@@ -3192,11 +3365,16 @@ static int woal_cfg80211_authenticate(struct wiphy *wiphy,
 			varptr = (t_u8 *)&mgmt->u.auth.variable;
 		moal_memcpy_ext(priv->phandle, (t_u8 *)varptr, req->ie,
 				req->ie_len, req->ie_len);
+		varptr += req->ie_len;
 	}
 
 	priv->host_mlme = MTRUE;
 	priv->auth_flag = HOST_MLME_AUTH_PENDING;
 	priv->auth_alg = woal_cpu_to_le16(auth_alg);
+	if (!priv->links[link_idx].assoc_bss) {
+		if (MLAN_STATUS_SUCCESS != woal_cfg80211_auth_link_cfg(priv))
+			PRINTM(MERROR, "Fail to configure auth link\n");
+	}
 	woal_save_auth_params(priv, req);
 	woal_request_set_host_mlme(priv, req->bss->bssid);
 	if (drvdbg & MDAT_D) {
@@ -3227,9 +3405,9 @@ static int woal_cfg80211_authenticate(struct wiphy *wiphy,
 		}
 	}
 
-	PRINTM(MMSG, "wlan: HostMlme %s send auth to bssid " MACSTR "\n",
-	       dev->name, MAC2STR(req->bss->bssid));
-	DBG_HEXDUMP(MDAT_D, "Auth:", pbuf,
+	PRINTM(MMSG, "wlan[%d]: HostMlme %s send auth to bssid " MACSTR "\n",
+	       link_idx, dev->name, MAC2STR(req->bss->bssid));
+	DBG_HEXDUMP(MDAT_D, "Auth", pbuf,
 		    HEADER_SIZE + packet_len + sizeof(packet_len));
 	if (priv->phandle->cmd_tx_data) {
 		misc->param.tx_frame.data_len =
@@ -3258,6 +3436,8 @@ static int woal_cfg80211_authenticate(struct wiphy *wiphy,
 		pmbuf->data_len = HEADER_SIZE + packet_len + sizeof(packet_len);
 		pmbuf->buf_type = MLAN_BUF_TYPE_RAW_DATA;
 		pmbuf->bss_index = priv->bss_index;
+		pmbuf->link_idx = link_idx;
+		pmbuf->flags |= MLAN_BUF_FLAG_LINK_IDX;
 		pmbuf->priority = 7;
 		if (drvdbg & MDAT_D) {
 			pmbuf->flags = buf_flags;
@@ -3307,7 +3487,8 @@ done:
 			kfree(ioctl_req);
 	}
 	if (ret) {
-		woal_mgmt_frame_register(priv, IEEE80211_STYPE_AUTH, MFALSE);
+		woal_mgmt_frame_register(priv, link_idx, IEEE80211_STYPE_AUTH,
+					 MFALSE);
 		if (priv->phandle->remain_on_channel) {
 			if (woal_cfg80211_remain_on_channel_cfg(
 				    priv, MOAL_IOCTL_WAIT, MTRUE,
@@ -3317,6 +3498,7 @@ done:
 			}
 			priv->phandle->remain_on_channel = MFALSE;
 		}
+		woal_cfg80211_clear_link_info(priv, link_idx);
 	}
 	LEAVE();
 	/* tx_info is freed in moal_recv_event - MLAN_EVENT_ID_FW_TX_STATUS,
@@ -3346,8 +3528,8 @@ void woal_host_mlme_work_queue(struct work_struct *work)
 	if (priv) {
 		if (priv->auth_flag & HOST_MLME_AUTH_DONE) {
 			priv->auth_flag = 0;
-			woal_mgmt_frame_register(priv, IEEE80211_STYPE_AUTH,
-						 MFALSE);
+			woal_mgmt_frame_register(priv, priv->assoc_link_idx,
+						 IEEE80211_STYPE_AUTH, MFALSE);
 
 			if (priv->phandle->remain_on_channel) {
 				if (woal_cfg80211_remain_on_channel_cfg(
@@ -3360,8 +3542,8 @@ void woal_host_mlme_work_queue(struct work_struct *work)
 						MFALSE;
 				}
 			}
-			PRINTM(MCMND, "wlan: HostMlme %s auth success\n",
-			       priv->netdev->name);
+			PRINTM(MCMND, "wlan[%d]: HostMlme %s auth success\n",
+			       priv->assoc_link_idx, priv->netdev->name);
 		}
 	}
 }
@@ -3392,7 +3574,8 @@ static mlan_status woal_host_mlme_fallback_to_prev_ap(moal_private *priv)
 	woal_get_prev_assoc_info(priv, assoc_info, MOAL_IOCTL_WAIT);
 
 	/* Fallback to prior AP */
-	if (priv->media_connected && priv->phandle->params.make_before_break &&
+	if (moal_is_link_media_connected(priv) &&
+	    priv->phandle->params.make_before_break &&
 	    priv->sme_current.auth_type != NL80211_AUTHTYPE_SHARED_KEY &&
 	    priv->sme_current.auth_type != NL80211_AUTHTYPE_FT &&
 	    assoc_info->assoc_req_len && assoc_info->assoc_resp_len) {
@@ -3439,18 +3622,20 @@ static mlan_status woal_host_mlme_fallback_to_prev_ap(moal_private *priv)
 				assoc_info->bssid, MLAN_MAC_ADDR_LENGTH,
 				MLAN_MAC_ADDR_LENGTH);
 
-		if (woal_get_sta_channel(priv, MOAL_IOCTL_WAIT, &channel) !=
-		    MLAN_STATUS_SUCCESS) {
+		if (woal_get_sta_channel(priv, priv->link_idx, MOAL_IOCTL_WAIT,
+					 &channel) != MLAN_STATUS_SUCCESS) {
 			PRINTM(MERROR,
 			       "Assoc timeout:get sta channel failed\n");
 		} else {
-			if (woal_chandef_create(priv, &priv->chan, &channel) ==
-			    MLAN_STATUS_FAILURE) {
+			if (woal_chandef_create(
+				    priv, &priv->links[priv->link_idx].chan,
+				    &channel) == MLAN_STATUS_FAILURE) {
 				PRINTM(MERROR,
 				       "Assoc timeout:create chandef failed\n");
 			}
-			priv->channel = channel.channel;
-			priv->bandwidth = channel.bandcfg.chanWidth;
+			priv->links[priv->link_idx].channel = channel.channel;
+			priv->links[priv->link_idx].bandwidth =
+				channel.bandcfg.chanWidth;
 		}
 
 		PRINTM(MMSG, "wlan: HostMlme fallback to AP " MACSTR "\n",
@@ -3574,11 +3759,18 @@ void woal_host_mlme_process_assoc_resp(moal_private *priv,
 		.uapsd_queues = -1,
 	};
 #endif
+	t_u8 link_idx = DEFAULT_LINK_IDX;
+#if ((CFG80211_VERSION_CODE >= KERNEL_VERSION(6, 0, 0)) ||                     \
+     (defined(ANDROID_SDK_VERSION) && ANDROID_SDK_VERSION >= 34))
+	int link_id = UNDEFINED_LINK_ID;
+	t_u8 i = 0;
+#endif
 
 	if (priv) {
+		link_idx = priv->assoc_link_idx;
 		if (priv->auth_flag & HOST_MLME_ASSOC_DONE) {
 			priv->auth_flag = 0;
-			bss = priv->assoc_bss;
+			bss = priv->links[link_idx].assoc_bss;
 			if (!bss) {
 				PRINTM(MERROR,
 				       "HostMlme %s:assoc_bss is null\n",
@@ -3614,6 +3806,7 @@ void woal_host_mlme_process_assoc_resp(moal_private *priv,
 						memset(priv->cfg_bssid, 0,
 						       ETH_ALEN);
 						woal_clear_conn_params(priv);
+						woal_clear_all_links_info(priv);
 					} else {
 						priv->cfg_disconnect = MFALSE;
 					}
@@ -3643,9 +3836,50 @@ void woal_host_mlme_process_assoc_resp(moal_private *priv,
 						}
 					}
 
-#if ((KERNEL_VERSION(6, 0, 0) <= CFG80211_VERSION_CODE) ||                     \
+#if ((CFG80211_VERSION_CODE >= KERNEL_VERSION(6, 0, 0)) ||                     \
      (defined(ANDROID_SDK_VERSION) && ANDROID_SDK_VERSION >= 34))
-					resp.links[0].bss = bss;
+					for (i = 0; i < priv->assoc_bss_num &&
+						    i < MLAN_MAX_LINK_NUM;
+					     i++) {
+						bss = priv->links[i].assoc_bss;
+						if (!bss) {
+							PRINTM(MERROR,
+							       "HostMlme %s:assoc_bss is null\n",
+							       priv->netdev
+								       ->name);
+							continue;
+						}
+						link_id =
+							(priv->links[i].link_id >
+							 UNDEFINED_LINK_ID) ?
+								priv->links[i]
+									.link_id :
+								0;
+						resp.links[link_id].bss = bss;
+#if CFG80211_VERSION_CODE >= KERNEL_VERSION(6, 5, 0)
+						moal_memcpy_ext(
+							priv->phandle,
+							(t_u8 *)resp
+								.links[link_id]
+								.addr,
+							priv->links[i].mac_addr,
+							ETH_ALEN, ETH_ALEN);
+#else
+						resp.links[link_id].addr =
+							(const t_u8 *)priv
+								->links[i]
+								.mac_addr;
+#endif
+						PRINTM(MCMND,
+						       "Link - link index %d ID %d mac addr " MACSTR
+						       "\n",
+						       i, link_id,
+						       MAC2STR(resp.links[link_id]
+								       .addr));
+						/* TODO(MLO): set
+						 * resp.links[link_id].status
+						 * after Kernel v6.2.0 */
+					}
 					resp.buf = assoc_info->assoc_resp_buf;
 					resp.len = assoc_info->assoc_resp_len;
 					resp.req_ies = assoc_req_buf;
@@ -3731,7 +3965,7 @@ void woal_host_mlme_process_assoc_resp(moal_private *priv,
  */
 
 static void woal_assoc_timeout_event(moal_private *priv,
-				     struct cfg80211_assoc_request *req)
+				     struct cfg80211_bss *assoc_bss)
 {
 	struct woal_event *evt;
 	unsigned long flags;
@@ -3741,7 +3975,7 @@ static void woal_assoc_timeout_event(moal_private *priv,
 	if (evt) {
 		evt->priv = priv;
 		evt->type = WOAL_EVENT_ASSOC_TIMEOUT;
-		evt->assoc_bss = req->bss;
+		evt->assoc_bss = assoc_bss;
 		INIT_LIST_HEAD(&evt->link);
 		spin_lock_irqsave(&handle->evt_lock, flags);
 		list_add_tail(&evt->link, &handle->evt_queue);
@@ -3894,6 +4128,7 @@ static int woal_cfg80211_associate(struct wiphy *wiphy, struct net_device *dev,
 				   struct cfg80211_assoc_request *req)
 {
 	moal_private *priv = (moal_private *)woal_get_netdev_priv(dev);
+	struct cfg80211_bss *req_bss = NULL;
 	int ret = 0;
 	int ie_len;
 	mlan_ssid_bssid *ssid_bssid = NULL;
@@ -3902,6 +4137,7 @@ static int woal_cfg80211_associate(struct wiphy *wiphy, struct net_device *dev,
 	int wpa_enabled = 0, group_enc_mode = 0, pairwise_enc_mode = 0;
 	mlan_bss_info bss_info;
 	mlan_status status = MLAN_STATUS_SUCCESS;
+	t_u8 link_idx = DEFAULT_LINK_IDX;
 #if CFG80211_VERSION_CODE >= KERNEL_VERSION(5, 8, 0)
 	struct cfg80211_bss *assoc_bss = NULL;
 	const IEEEtypes_HeOp_t *heoper_ie = NULL;
@@ -3916,7 +4152,24 @@ static int woal_cfg80211_associate(struct wiphy *wiphy, struct net_device *dev,
 		LEAVE();
 		return -EFAULT;
 	}
+	if (!req) {
+		LEAVE();
+		return -EINVAL;
+	}
+	req_bss = req->bss;
+	if (!req_bss) {
+		PRINTM(MERROR, "Invalid BSS to associate with - aborting\n");
+		LEAVE();
+		return -EINVAL;
+	}
 
+	if (!woal_cfg80211_setup_sta_link_info(
+		    priv, (t_u8 *)req, IEEE80211_STYPE_ASSOC_REQ, &link_idx)) {
+		PRINTM(MERROR, "Fail to setup link information\n");
+		LEAVE();
+		return -EINVAL;
+	}
+	priv->link_idx = link_idx;
 	priv->cfg_disconnect = MFALSE;
 
 	ssid_bssid = kmalloc(sizeof(mlan_ssid_bssid), GFP_KERNEL);
@@ -3928,9 +4181,11 @@ static int woal_cfg80211_associate(struct wiphy *wiphy, struct net_device *dev,
 	if (priv->auth_alg == WLAN_AUTH_SAE) {
 		priv->auth_flag = HOST_MLME_AUTH_DONE;
 
-		woal_mgmt_frame_register(priv, IEEE80211_STYPE_AUTH, MFALSE);
-		PRINTM(MINFO, "wlan: HostMlme %s auth exchange successful\n",
-		       priv->netdev->name);
+		woal_mgmt_frame_register(priv, link_idx, IEEE80211_STYPE_AUTH,
+					 MFALSE);
+		PRINTM(MINFO,
+		       "wlan[%d]: HostMlme %s auth exchange successful\n",
+		       link_idx, priv->netdev->name);
 
 		if (priv->phandle->remain_on_channel) {
 			if (woal_cfg80211_remain_on_channel_cfg(
@@ -3951,11 +4206,6 @@ static int woal_cfg80211_associate(struct wiphy *wiphy, struct net_device *dev,
 		return -EBUSY;
 	}
 
-	if (!req || !req->bss) {
-		ret = -EINVAL;
-		goto done;
-	}
-
 	/** cancel pending scan */
 	woal_cancel_scan(priv, MOAL_IOCTL_WAIT);
 
@@ -3965,9 +4215,8 @@ static int woal_cfg80211_associate(struct wiphy *wiphy, struct net_device *dev,
 
 	memset(ssid_bssid, 0, sizeof(mlan_ssid_bssid));
 	rcu_read_lock();
-
-	ssid_ie = ieee80211_bss_get_ie(req->bss, WLAN_EID_SSID);
-	moal_memcpy_ext(priv->phandle, ssid_bssid->bssid, req->bss->bssid,
+	ssid_ie = ieee80211_bss_get_ie(req_bss, WLAN_EID_SSID);
+	moal_memcpy_ext(priv->phandle, ssid_bssid->bssid, req_bss->bssid,
 			ETH_ALEN, sizeof(ssid_bssid->bssid));
 
 	if (!ssid_ie) {
@@ -3996,10 +4245,11 @@ static int woal_cfg80211_associate(struct wiphy *wiphy, struct net_device *dev,
 	/* Spectrum prioritization for 6E STA in US-FCC region:
 	 * For BSSs operating in VLP mode and on frequencies below 6.105GHz,
 	 * don't send out the Assoc Request */
-	if (priv->phandle->dfs_region == NXP_DFS_FCC) {
+	if (priv->phandle->dfs_region == NXP_DFS_FCC && req_bss->channel &&
+	    req_bss->channel->band == NL80211_BAND_6GHZ) {
 		/* Fetch a BSS reference */
 		assoc_bss = cfg80211_get_bss(
-			priv->wdev->wiphy, req->bss->channel, ssid_bssid->bssid,
+			priv->wdev->wiphy, req_bss->channel, ssid_bssid->bssid,
 			ssid_bssid->ssid.ssid, ssid_bssid->ssid.ssid_len,
 			IEEE80211_BSS_TYPE_ESS, IEEE80211_PRIVACY_ANY);
 
@@ -4048,7 +4298,7 @@ static int woal_cfg80211_associate(struct wiphy *wiphy, struct net_device *dev,
 		}
 	}
 #endif
-	if (req->bss) {
+	if (req_bss) {
 		if ((!priv->phandle->params.reg_alpha2 ||
 		     strncmp(priv->phandle->params.reg_alpha2, "99",
 			     strlen("99")))
@@ -4058,7 +4308,7 @@ static int woal_cfg80211_associate(struct wiphy *wiphy, struct net_device *dev,
 #endif
 		) {
 			woal_reset_peer_country_info(priv);
-			woal_process_country_ie(priv, req->bss);
+			woal_process_country_ie(priv, req_bss);
 		}
 	}
 
@@ -4099,6 +4349,10 @@ static int woal_cfg80211_associate(struct wiphy *wiphy, struct net_device *dev,
 		}
 	}
 
+	if (MLAN_STATUS_SUCCESS !=
+	    woal_cfg80211_assoc_link_cfg(priv, req, ssid_bssid))
+		PRINTM(MERROR, "Fail to configure assoc link\n");
+
 	if (req->crypto.n_ciphers_pairwise) {
 		pairwise_enc_mode = woal_cfg80211_get_encryption_mode(
 			req->crypto.ciphers_pairwise[0], &wpa_enabled);
@@ -4118,10 +4372,10 @@ static int woal_cfg80211_associate(struct wiphy *wiphy, struct net_device *dev,
 	}
 	ssid_bssid->host_mlme = priv->host_mlme;
 
-	if (req->bss->channel) {
-		ssid_bssid->channel_flags = req->bss->channel->flags;
+	if (req_bss->channel) {
+		ssid_bssid->channel_flags = req_bss->channel->flags;
 		ssid_bssid->channel_flags |= CHAN_FLAGS_MAX;
-		PRINTM(MCMND, "channel flags=0x%x\n", req->bss->channel->flags);
+		PRINTM(MCMND, "channel flags=0x%x\n", req_bss->channel->flags);
 	}
 	if (req->prev_bssid) {
 		moal_memcpy_ext(priv->phandle, ssid_bssid->prev_bssid,
@@ -4129,12 +4383,14 @@ static int woal_cfg80211_associate(struct wiphy *wiphy, struct net_device *dev,
 				sizeof(ssid_bssid->prev_bssid));
 	}
 
-	PRINTM(MCMND, "wlan: HostMlme %s send assoicate to bssid " MACSTR "\n",
-	       priv->netdev->name, MAC2STR(req->bss->bssid));
-	if (woal_bss_start(priv, MOAL_IOCTL_WAIT_TIMEOUT, ssid_bssid) !=
-	    MLAN_STATUS_SUCCESS) {
-		PRINTM(MERROR, "HostMlme %s: bss_start Fails\n",
-		       priv->netdev->name);
+	PRINTM(MCMND,
+	       "wlan[%d]: HostMlme %s send associate to bssid " MACSTR "\n",
+	       link_idx, priv->netdev->name, MAC2STR(req_bss->bssid));
+	if (MLAN_STATUS_SUCCESS != woal_bss_start(priv, link_idx,
+						  MOAL_IOCTL_WAIT_TIMEOUT,
+						  ssid_bssid)) {
+		PRINTM(MERROR, "wlan[%d]: HostMlme %s: bss_start Fails\n",
+		       link_idx, priv->netdev->name);
 		ret = -EFAULT;
 	}
 
@@ -4153,10 +4409,11 @@ done:
 
 		memset(&bss_info, 0, sizeof(bss_info));
 		if (woal_get_bss_info(priv, MOAL_IOCTL_WAIT, &bss_info) !=
-		    MLAN_STATUS_SUCCESS)
+		    MLAN_STATUS_SUCCESS) {
 			PRINTM(MERROR,
 			       "woal_get_bss_info Fails to get bss info\n");
-		priv->channel = bss_info.bss_chan;
+		}
+		priv->links[link_idx].channel = bss_info.bss_chan;
 	} else {
 		/* clear the encryption mode */
 		if (woal_cfg80211_set_auth(priv, MLAN_ENCRYPTION_MODE_NONE,
@@ -4177,11 +4434,11 @@ done:
 
 	spin_lock_irqsave(&priv->connect_lock, flags);
 	priv->cfg_connect = MFALSE;
-	if (!ret && priv->media_connected) {
+	if (!ret && priv->links[link_idx].media_connected) {
 		PRINTM(MMSG,
-		       "wlan: HostMlme %s Connected to bssid " MACSTR
+		       "wlan[%d]: HostMlme %s Connected to bssid " MACSTR
 		       " successfully\n",
-		       priv->netdev->name, MAC2STR(priv->cfg_bssid));
+		       link_idx, priv->netdev->name, MAC2STR(priv->cfg_bssid));
 		spin_unlock_irqrestore(&priv->connect_lock, flags);
 #if CFG80211_VERSION_CODE >= KERNEL_VERSION(5, 8, 0)
 		if (ssid_bssid->assoc_rsp.assoc_resp_len) {
@@ -4210,9 +4467,9 @@ done:
 #endif
 	} else {
 		PRINTM(MERROR,
-		       "wlan: HostMlme %s Failed to connect to bssid " MACSTR
+		       "wlan[%d]: HostMlme %s Failed to connect to bssid " MACSTR
 		       "\n",
-		       priv->netdev->name, MAC2STR(req->bss->bssid));
+		       link_idx, priv->netdev->name, MAC2STR(req_bss->bssid));
 		if (ssid_bssid->assoc_rsp.assoc_resp_len &&
 		    ssid_bssid->assoc_rsp.assoc_resp_len >
 			    (sizeof(IEEEtypes_MgmtHdr_t) +
@@ -4228,7 +4485,7 @@ done:
 		} else {
 			ssid_bssid->assoc_rsp.assoc_resp_len = 0;
 			ret = 0;
-			woal_assoc_timeout_event(priv, req);
+			woal_assoc_timeout_event(priv, req_bss);
 		}
 		spin_unlock_irqrestore(&priv->connect_lock, flags);
 	}
@@ -4276,6 +4533,7 @@ int woal_cfg80211_assoc(moal_private *priv, void *sme, t_u8 wait_option,
 	bool privacy;
 	struct cfg80211_bss *pub = NULL;
 	mlan_status status = MLAN_STATUS_SUCCESS;
+	t_u8 link_idx = DEFAULT_LINK_IDX;
 
 	ENTER();
 
@@ -4297,8 +4555,11 @@ int woal_cfg80211_assoc(moal_private *priv, void *sme, t_u8 wait_option,
 		ssid_len = conn_param->ssid_len;
 		bssid = (const t_u8 *)conn_param->bssid;
 		channel = conn_param->channel;
-		if (channel)
+		if (channel) {
 			priv->phandle->band = channel->band;
+			link_idx = moal_get_link_idx_by_ieeeband(priv,
+								 channel->band);
+		}
 		if (conn_param->ie_len)
 			ie = (const t_u8 *)conn_param->ie;
 		ie_len = conn_param->ie_len;
@@ -4387,9 +4648,10 @@ int woal_cfg80211_assoc(moal_private *priv, void *sme, t_u8 wait_option,
 			goto done;
 		}
 
-	if (woal_cfg80211_set_key(priv, 0, 0, NULL, 0, NULL, 0,
+	if (MLAN_STATUS_SUCCESS !=
+	    woal_cfg80211_set_key(priv, link_idx, 0, 0, NULL, 0, NULL, 0,
 				  KEY_INDEX_CLEAR_ALL, NULL, 1, 0,
-				  wait_option) != MLAN_STATUS_SUCCESS) {
+				  wait_option)) {
 		/* Disable keys and clear all previous security settings */
 		ret = -EFAULT;
 		goto done;
@@ -4486,19 +4748,19 @@ int woal_cfg80211_assoc(moal_private *priv, void *sme, t_u8 wait_option,
 				       "Setting wep encryption with key len %d\n",
 				       conn_param->key_len);
 				/* Set the WEP key */
-				if (woal_cfg80211_set_wep_keys(
-					    priv, conn_param->key,
+				if (MLAN_STATUS_SUCCESS !=
+				    woal_cfg80211_set_wep_keys(
+					    priv, link_idx, conn_param->key,
 					    conn_param->key_len,
-					    conn_param->key_idx, wait_option) !=
-				    MLAN_STATUS_SUCCESS) {
+					    conn_param->key_idx, wait_option)) {
 					ret = -EFAULT;
 					goto done;
 				}
 				/* Enable the WEP key by key index */
-				if (woal_cfg80211_set_wep_keys(
-					    priv, NULL, 0, conn_param->key_idx,
-					    wait_option) !=
-				    MLAN_STATUS_SUCCESS) {
+				if (MLAN_STATUS_SUCCESS !=
+				    woal_cfg80211_set_wep_keys(
+					    priv, link_idx, NULL, 0,
+					    conn_param->key_idx, wait_option)) {
 					ret = -EFAULT;
 					goto done;
 				}
@@ -4527,7 +4789,7 @@ int woal_cfg80211_assoc(moal_private *priv, void *sme, t_u8 wait_option,
 
 	/* Disconnect before try to associate */
 	if (mode == MLAN_BSS_MODE_IBSS)
-		woal_disconnect(priv, wait_option, NULL,
+		woal_disconnect(priv, link_idx, wait_option, NULL,
 				DEF_DEAUTH_REASON_CODE);
 
 	if (mode != MLAN_BSS_MODE_IBSS) {
@@ -4548,7 +4810,7 @@ int woal_cfg80211_assoc(moal_private *priv, void *sme, t_u8 wait_option,
 	} else if (woal_find_best_network(priv, wait_option, ssid_bssid) !=
 		   MLAN_STATUS_SUCCESS)
 		/* Adhoc start, Check the channel command */
-		woal_11h_channel_check_ioctl(priv, wait_option);
+		woal_11h_channel_check_ioctl(priv, link_idx, wait_option);
 
 	PRINTM(MINFO, "Trying to associate to %s and bssid " MACSTR "\n",
 	       (char *)req_ssid.ssid, MAC2STR(ssid_bssid->bssid));
@@ -4571,8 +4833,9 @@ int woal_cfg80211_assoc(moal_private *priv, void *sme, t_u8 wait_option,
 	}
 #endif
 
-	if (woal_bss_start(priv, MOAL_IOCTL_WAIT_TIMEOUT, ssid_bssid) !=
-	    MLAN_STATUS_SUCCESS) {
+	if (MLAN_STATUS_SUCCESS != woal_bss_start(priv, link_idx,
+						  MOAL_IOCTL_WAIT_TIMEOUT,
+						  ssid_bssid)) {
 		ret = -EFAULT;
 		goto done;
 	}
@@ -5494,7 +5757,8 @@ woal_cfg80211_reg_notifier(struct wiphy *wiphy,
 			if (handle->second_mac &&
 			    IS_CARDAW693(priv->phandle->card_type) &&
 			    wiphy->bands[IEEE80211_BAND_2GHZ]) {
-				moal_strncpy(handle->ru_string,
+				moal_strncpy(
+					handle->ru_string,
 					"subband_ru_power_cfg_mac2_2G",
 					strlen("subband_ru_power_cfg_mac2_2G") +
 						1);
@@ -5510,7 +5774,8 @@ woal_cfg80211_reg_notifier(struct wiphy *wiphy,
 				 * tables */
 				memset(handle->ru_string, 0,
 				       sizeof(handle->ru_string));
-				moal_strncpy(handle->ru_string,
+				moal_strncpy(
+					handle->ru_string,
 					"subband_ru_power_cfg_2G_5G",
 					strlen("subband_ru_power_cfg_2G_5G") +
 						1);
@@ -5527,8 +5792,9 @@ woal_cfg80211_reg_notifier(struct wiphy *wiphy,
 				memset(handle->ru_string, 0,
 				       sizeof(handle->ru_string));
 				moal_strncpy(handle->ru_string,
-					"subband_ru_power_cfg_6G",
-					strlen("subband_ru_power_cfg_6G") + 1);
+					     "subband_ru_power_cfg_6G",
+					     strlen("subband_ru_power_cfg_6G") +
+						     1);
 				if (MLAN_STATUS_SUCCESS !=
 				    woal_dnld_ru_power_table(priv, country_code,
 							     MOAL_IOCTL_WAIT)) {
@@ -5805,6 +6071,7 @@ static int woal_cfg80211_scan(struct wiphy *wiphy, struct net_device *dev,
 	unsigned long flags;
 	t_u16 max_gap = 0;
 	t_u16 total_scan_time = 0;
+	t_u8 link_idx = DEFAULT_LINK_IDX;
 
 	ENTER();
 
@@ -6082,11 +6349,12 @@ static int woal_cfg80211_scan(struct wiphy *wiphy, struct net_device *dev,
 			       "Notify firmware only keep probe response\n");
 			scan_req->proberesp_only = MTRUE;
 		}
-		if (woal_cfg80211_mgmt_frame_ie(
-			    priv, NULL, 0, NULL, 0, NULL, 0,
-			    (const t_u8 *)request->ie, request->ie_len,
-			    MGMT_MASK_PROBE_REQ,
-			    MOAL_IOCTL_WAIT) != MLAN_STATUS_SUCCESS) {
+		if (MLAN_STATUS_SUCCESS !=
+		    woal_cfg80211_mgmt_frame_ie(
+			    priv, link_idx, NULL, 0, NULL, 0, NULL, 0,
+			    (const t_u8 *)priv->phandle->scan_request->ie,
+			    priv->phandle->scan_request->ie_len,
+			    MGMT_MASK_PROBE_REQ, MOAL_IOCTL_WAIT)) {
 			PRINTM(MERROR, "Fail to set scan request IE\n");
 			ret = -EFAULT;
 			goto done;
@@ -6094,10 +6362,11 @@ static int woal_cfg80211_scan(struct wiphy *wiphy, struct net_device *dev,
 	} else {
 		/** Clear SCAN IE in Firmware */
 		if (priv->probereq_index != MLAN_CUSTOM_IE_AUTO_IDX_MASK) {
-			if (woal_cfg80211_mgmt_frame_ie(
-				    priv, NULL, 0, NULL, 0, NULL, 0, NULL, 0,
-				    MGMT_MASK_PROBE_REQ,
-				    MOAL_IOCTL_WAIT) != MLAN_STATUS_SUCCESS) {
+			if (MLAN_STATUS_SUCCESS !=
+			    woal_cfg80211_mgmt_frame_ie(priv, link_idx, NULL, 0,
+							NULL, 0, NULL, 0, NULL,
+							0, MGMT_MASK_PROBE_REQ,
+							MOAL_IOCTL_WAIT)) {
 				PRINTM(MERROR,
 				       "Fail to clear scan request IE\n");
 				ret = -EFAULT;
@@ -6455,7 +6724,8 @@ static int woal_connect_ft_over_air(moal_private *priv, t_u8 *bssid,
 	}
 
 	/*enable auth register frame*/
-	woal_mgmt_frame_register(priv, IEEE80211_STYPE_AUTH, MTRUE);
+	woal_mgmt_frame_register(priv, priv->assoc_link_idx,
+				 IEEE80211_STYPE_AUTH, MTRUE);
 
 #if CFG80211_VERSION_CODE >= KERNEL_VERSION(2, 6, 39)
 	if (woal_cfg80211_remain_on_channel_cfg(priv, wait_option, MFALSE,
@@ -6498,7 +6768,8 @@ static int woal_connect_ft_over_air(moal_private *priv, t_u8 *bssid,
 	}
 #endif
 
-	woal_mgmt_frame_register(priv, IEEE80211_STYPE_AUTH, MFALSE);
+	woal_mgmt_frame_register(priv, priv->assoc_link_idx,
+				 IEEE80211_STYPE_AUTH, MFALSE);
 
 	LEAVE();
 	return ret;
@@ -6522,10 +6793,14 @@ static int woal_connect_ft_over_ds(moal_private *priv, t_u8 *bssid,
 	t_u8 wait_option = MOAL_IOCTL_WAIT;
 	int ret = 0;
 	long timeout = 0;
+	t_u8 link_idx = DEFAULT_LINK_IDX;
 
 	ENTER();
 
-	if (priv->media_connected) {
+	if (pchan)
+		link_idx = moal_get_link_idx_by_ieeeband(priv, pchan->band);
+
+	if (priv->links[link_idx].media_connected) {
 #if CFG80211_VERSION_CODE >= KERNEL_VERSION(2, 6, 39)
 		if (woal_cfg80211_remain_on_channel_cfg(priv, wait_option,
 							MFALSE, &status, pchan,
@@ -6697,10 +6972,16 @@ static int woal_cfg80211_connect(struct wiphy *wiphy, struct net_device *dev,
 	mlan_ssid_bssid *ssid_bssid = NULL;
 	moal_handle *handle = priv->phandle;
 	int i;
+	t_u8 link_idx = DEFAULT_LINK_IDX;
 
 	ENTER();
 
-	PRINTM(MINFO, "Received association request on %s\n", dev->name);
+	if (sme->channel)
+		link_idx =
+			moal_get_link_idx_by_ieeeband(priv, sme->channel->band);
+
+	PRINTM(MINFO, "wlan[%d]: Received association request on %s\n",
+	       link_idx, dev->name);
 	priv->cfg_disconnect = MFALSE;
 #ifdef UAP_CFG80211
 	if (GET_BSS_ROLE(priv) == MLAN_BSS_ROLE_UAP) {
@@ -6781,7 +7062,7 @@ static int woal_cfg80211_connect(struct wiphy *wiphy, struct net_device *dev,
 #endif
 #endif
 	/*11r roaming triggered by supplicant */
-	if (priv->media_connected && priv->ft_ie_len &&
+	if (priv->links[link_idx].media_connected && priv->ft_ie_len &&
 	    !(priv->ft_cap & MBIT(0))) {
 		/** get current bss info */
 		memset(&bss_info, 0, sizeof(bss_info));
@@ -6836,7 +7117,7 @@ static int woal_cfg80211_connect(struct wiphy *wiphy, struct net_device *dev,
 		woal_save_conn_params(priv, sme);
 		memset(&bss_info, 0, sizeof(bss_info));
 		woal_get_bss_info(priv, MOAL_IOCTL_WAIT, &bss_info);
-		priv->channel = bss_info.bss_chan;
+		priv->links[link_idx].channel = bss_info.bss_chan;
 		if (!ssid_bssid->ft_md) {
 			priv->ft_ie_len = 0;
 			priv->ft_pre_connect = MFALSE;
@@ -6849,7 +7130,7 @@ static int woal_cfg80211_connect(struct wiphy *wiphy, struct net_device *dev,
 	}
 	spin_lock_irqsave(&priv->connect_lock, flags);
 	priv->cfg_connect = MFALSE;
-	if (!ret && priv->media_connected) {
+	if (!ret && priv->links[link_idx].media_connected) {
 		PRINTM(MMSG,
 		       "wlan: Connected to bssid " MACSTR " successfully\n",
 		       MAC2STR(priv->cfg_bssid));
@@ -6944,6 +7225,7 @@ static int woal_cfg80211_disconnect(struct wiphy *wiphy, struct net_device *dev,
 {
 	moal_private *priv = (moal_private *)woal_get_netdev_priv(dev);
 	mlan_status status = MLAN_STATUS_SUCCESS;
+	t_u8 i = 0;
 
 	ENTER();
 	PRINTM(MCMND, "<--- %s --->\n", __FUNCTION__);
@@ -6965,7 +7247,7 @@ static int woal_cfg80211_disconnect(struct wiphy *wiphy, struct net_device *dev,
 		return -EFAULT;
 	}
 
-	if (priv->media_connected == MFALSE) {
+	if (moal_is_link_media_connected(priv) == MFALSE) {
 		PRINTM(MMSG, " Already disconnected\n");
 #if CFG80211_VERSION_CODE >= KERNEL_VERSION(3, 11, 0)
 #if ((KERNEL_VERSION(5, 19, 2) <= CFG80211_VERSION_CODE) ||                    \
@@ -7016,9 +7298,19 @@ static int woal_cfg80211_disconnect(struct wiphy *wiphy, struct net_device *dev,
 	/** cancel pending scan */
 	woal_cancel_scan(priv, MOAL_IOCTL_WAIT);
 	priv->cfg_disconnect = MTRUE;
-	if (woal_disconnect(priv, MOAL_IOCTL_WAIT_TIMEOUT, priv->cfg_bssid,
-			    reason_code) != MLAN_STATUS_SUCCESS) {
-		priv->cfg_disconnect = MFALSE;
+	for (i = 0; i < MLAN_MAX_LINK_NUM; i++) {
+		if (priv->links[i].media_connected == MFALSE ||
+		    priv->links[i].assoc_bss == NULL)
+			continue;
+		if (MLAN_STATUS_SUCCESS !=
+		    woal_disconnect(priv, i, MOAL_IOCTL_WAIT_TIMEOUT,
+				    priv->links[i].assoc_bss->bssid,
+				    reason_code))
+			priv->cfg_disconnect = MFALSE;
+		else
+			priv->links[i].channel = 0;
+	}
+	if (priv->cfg_disconnect == MFALSE) {
 		LEAVE();
 		return -EFAULT;
 	}
@@ -7035,7 +7327,6 @@ static int woal_cfg80211_disconnect(struct wiphy *wiphy, struct net_device *dev,
 
 	memset(priv->cfg_bssid, 0, ETH_ALEN);
 	woal_clear_conn_params(priv);
-	priv->channel = 0;
 
 	LEAVE();
 	return 0;
@@ -7095,7 +7386,7 @@ static int woal_cfg80211_deauthenticate(struct wiphy *wiphy,
 	    priv->wdev->iftype == NL80211_IFTYPE_P2P_CLIENT)
 		cfg80211_disconnected(priv->netdev, 0, NULL, 0, GFP_KERNEL);
 #endif
-	if (priv->media_connected)
+	if (moal_is_link_media_connected(priv))
 		woal_send_disconnect_to_system(priv, DEF_DEAUTH_REASON_CODE);
 	return ret;
 }
@@ -7160,7 +7451,7 @@ static int woal_cfg80211_disassociate(struct wiphy *wiphy,
 	    priv->wdev->iftype == NL80211_IFTYPE_P2P_CLIENT)
 		cfg80211_disconnected(priv->netdev, 0, NULL, 0, GFP_KERNEL);
 #endif
-	if (priv->media_connected)
+	if (moal_is_link_media_connected(priv))
 		woal_send_disconnect_to_system(priv, DEF_DEAUTH_REASON_CODE);
 
 	return ret;
@@ -7208,7 +7499,7 @@ static int woal_cfg80211_get_station(struct wiphy *wiphy,
 		return woal_uap_cfg80211_get_station(wiphy, dev, mac, sinfo);
 	}
 #endif
-	if (priv->media_connected == MFALSE) {
+	if (moal_is_link_media_connected(priv) == MFALSE) {
 		PRINTM(MINFO, "cfg80211: Media not connected!\n");
 		LEAVE();
 		return -ENOENT;
@@ -7264,7 +7555,7 @@ static int woal_cfg80211_dump_station(struct wiphy *wiphy,
 	}
 #endif
 
-	if (!priv->media_connected || idx != 0) {
+	if (!moal_is_link_media_connected(priv) || idx != 0) {
 		PRINTM(MINFO,
 		       "cfg80211: Media not connected or not for this station!\n");
 		LEAVE();
@@ -7381,11 +7672,11 @@ static int woal_cfg80211_dump_survey(struct wiphy *wiphy,
 	survey->channel_time_busy = pchan_stats[idx].cca_busy_duration;
 #endif
 #endif
-
-	if (((priv->media_connected &&
+	if (((moal_is_link_media_connected(priv) &&
 	      (GET_BSS_ROLE(priv) == MLAN_BSS_ROLE_STA)) ||
-	     (priv->bss_started && (GET_BSS_ROLE(priv) == MLAN_BSS_ROLE_UAP))) &&
-	    pchan_stats[idx].chan_num == priv->channel) {
+	     (moal_is_link_bss_started(priv) &&
+	      (GET_BSS_ROLE(priv) == MLAN_BSS_ROLE_UAP))) &&
+	    pchan_stats[idx].chan_num == priv->links[priv->link_idx].channel) {
 		memset(&stats, 0, sizeof(mlan_ds_get_stats));
 		if (woal_get_stats_info(priv, MOAL_IOCTL_WAIT, &stats) ==
 		    MLAN_STATUS_SUCCESS) {
@@ -7473,6 +7764,7 @@ static int woal_cfg80211_get_channel(struct wiphy *wiphy,
 #ifdef UAP_SUPPORT
 	moal_handle *handle = (moal_handle *)woal_get_wiphy_priv(wiphy);
 #endif
+	t_u8 link_idx = DEFAULT_LINK_IDX;
 
 	memset(&channel, 0x00, sizeof(channel));
 
@@ -7489,10 +7781,11 @@ static int woal_cfg80211_get_channel(struct wiphy *wiphy,
 
 #ifdef UAP_SUPPORT
 	if (GET_BSS_ROLE(priv) == MLAN_BSS_ROLE_UAP) {
-		if (priv->bss_started == MTRUE) {
-			if (woal_set_get_ap_channel(
-				    priv, MLAN_ACT_GET, MOAL_IOCTL_WAIT,
-				    &channel) != MLAN_STATUS_SUCCESS) {
+		if (priv->links[link_idx].bss_started == MTRUE) {
+			if (MLAN_STATUS_SUCCESS !=
+			    woal_set_get_ap_channel(
+				    priv, link_idx, MLAN_ACT_GET,
+				    MOAL_IOCTL_WAIT, &channel)) {
 				PRINTM(MERROR, "Fail to get ap channel\n");
 				return -EFAULT;
 			}
@@ -7503,11 +7796,11 @@ static int woal_cfg80211_get_channel(struct wiphy *wiphy,
 	} else
 #endif
 		if (GET_BSS_ROLE(priv) == MLAN_BSS_ROLE_STA) {
-		if (priv->media_connected == MTRUE) {
-			if (woal_get_sta_channel(priv, MOAL_IOCTL_WAIT,
-						 &channel) !=
-			    MLAN_STATUS_SUCCESS) {
-				PRINTM(MERROR, "Fail to get sta channel\n");
+		if (priv->links[link_idx].media_connected == MTRUE) {
+			if (MLAN_STATUS_SUCCESS !=
+			    woal_get_sta_channel(priv, link_idx,
+						 MOAL_IOCTL_WAIT, &channel)) {
+				PRINTM(MERROR, "Fail to get sta channel \n");
 				return -EFAULT;
 			}
 		} else {
@@ -7520,7 +7813,7 @@ static int woal_cfg80211_get_channel(struct wiphy *wiphy,
 		return -EFAULT;
 	}
 
-	if (woal_chandef_create(priv, chandef, &channel) == MLAN_STATUS_FAILURE)
+	if (MLAN_STATUS_FAILURE == woal_chandef_create(priv, chandef, &channel))
 		return -EFAULT;
 	else
 		return 0;
@@ -7761,6 +8054,7 @@ int woal_cfg80211_remain_on_channel_cfg(moal_private *priv, t_u8 wait_option,
 {
 	mlan_ds_remain_chan chan_cfg;
 	int ret = 0;
+	t_u8 link_idx = DEFAULT_LINK_IDX;
 
 	ENTER();
 
@@ -7774,6 +8068,7 @@ int woal_cfg80211_remain_on_channel_cfg(moal_private *priv, t_u8 wait_option,
 	memset(&chan_cfg, 0, sizeof(mlan_ds_remain_chan));
 	if (remove) {
 		chan_cfg.remove = MTRUE;
+		link_idx = moal_get_link_idx_by_remain_on_channel(priv);
 	} else {
 #ifdef WIFI_DIRECT_SUPPORT
 		if (priv->phandle->is_go_timer_set) {
@@ -7785,6 +8080,7 @@ int woal_cfg80211_remain_on_channel_cfg(moal_private *priv, t_u8 wait_option,
 #endif
 		chan_cfg.bandcfg.chanBand =
 			woal_ieee_band_to_radio_type(chan->band);
+		link_idx = moal_get_link_idx_by_ieeeband(priv, chan->band);
 		switch (channel_type) {
 		case CHAN_HT40MINUS:
 			chan_cfg.bandcfg.chan2Offset = SEC_CHAN_BELOW;
@@ -7809,15 +8105,20 @@ int woal_cfg80211_remain_on_channel_cfg(moal_private *priv, t_u8 wait_option,
 			ieee80211_frequency_to_channel(chan->center_freq);
 		chan_cfg.remain_period = duration;
 		PRINTM(MCMND,
-		       "Remain on Channel: chan=%d, offset=%d width=%d, bw_ext=%d\n",
-		       chan_cfg.channel, chan_cfg.bandcfg.chan2Offset,
-		       chan_cfg.bandcfg.chanWidth,
-		       chan_cfg.bandcfg.chanWidthExt);
+		       "Remain on Channel[%d]: band=%d chan=%d, offset=%d width=%d\n",
+		       link_idx, chan_cfg.bandcfg.chanBand, chan_cfg.channel,
+		       chan_cfg.bandcfg.chan2Offset,
+		       chan_cfg.bandcfg.chanWidth);
 	}
-	if (woal_set_remain_channel_ioctl(priv, wait_option, &chan_cfg) ==
-	    MLAN_STATUS_SUCCESS)
+	if (MLAN_STATUS_SUCCESS == woal_set_remain_channel_ioctl(priv, link_idx,
+								 wait_option,
+								 &chan_cfg)) {
 		*status = chan_cfg.status;
-	else
+		if (remove)
+			priv->links[link_idx].remain_on_channel = MFALSE;
+		else
+			priv->links[link_idx].remain_on_channel = MTRUE;
+	} else
 		ret = -EFAULT;
 
 #if CFG80211_VERSION_CODE >= KERNEL_VERSION(3, 8, 0)
@@ -7826,11 +8127,13 @@ int woal_cfg80211_remain_on_channel_cfg(moal_private *priv, t_u8 wait_option,
 		    (priv->auth_flag & HOST_MLME_AUTH_PENDING)) {
 			/* abort the pending auth exchange */
 #if CFG80211_VERSION_CODE >= KERNEL_VERSION(3, 11, 0)
-			if (priv->assoc_bss) {
+			if (priv->links[link_idx].assoc_bss) {
 				PRINTM(MEVENT,
-				       "wlan: HostMlme auth remain on channel cancelled\n");
-				cfg80211_auth_timeout(priv->netdev,
-						      priv->assoc_bss->bssid);
+				       "wlan[%d]: HostMlme auth remain on channel cancelled\n",
+				       link_idx);
+				cfg80211_auth_timeout(
+					priv->netdev,
+					priv->links[link_idx].assoc_bss->bssid);
 			}
 #endif
 			priv->auth_flag = 0;
@@ -7932,7 +8235,8 @@ done:
  * @param duration              Duration for timer
  * @param cookie                A pointer to timer cookie
  * @param rx_addr               Receiver address (kernel >= 7.1.0 / Android SDK
- * >= 36)
+ >= 36)
+
  *
  * @return                  0 -- success, otherwise fail
  */
@@ -8225,7 +8529,7 @@ int woal_cfg80211_sched_scan_start(struct wiphy *wiphy, struct net_device *dev,
 	for (i = 0; i < request->n_ssids; i++) {
 		ssid = &request->ssids[i];
 		moal_strncpy(priv->scan_cfg.ssid_list[index].ssid, ssid->ssid,
-			ssid->ssid_len);
+			     ssid->ssid_len);
 		if (ssid->ssid_len) {
 			priv->scan_cfg.ssid_list[index].max_len = 0;
 			index++;
@@ -8244,7 +8548,7 @@ int woal_cfg80211_sched_scan_start(struct wiphy *wiphy, struct net_device *dev,
 		}
 		if (j == request->n_ssids) {
 			moal_strncpy(priv->scan_cfg.ssid_list[index].ssid,
-				match_ssid->ssid, match_ssid->ssid_len);
+				     match_ssid->ssid, match_ssid->ssid_len);
 			priv->scan_cfg.ssid_list[index].max_len =
 				match_ssid->ssid_len;
 			index++;
@@ -8281,11 +8585,11 @@ int woal_cfg80211_sched_scan_start(struct wiphy *wiphy, struct net_device *dev,
 
 	/** set scan request IES */
 	if (request->ie && request->ie_len) {
-		if (woal_cfg80211_mgmt_frame_ie(
+		if (MLAN_STATUS_SUCCESS !=
+		    woal_cfg80211_links_mgmt_frame_ie(
 			    priv, NULL, 0, NULL, 0, NULL, 0,
 			    (const t_u8 *)request->ie, request->ie_len,
-			    MGMT_MASK_PROBE_REQ,
-			    MOAL_IOCTL_WAIT) != MLAN_STATUS_SUCCESS) {
+			    MGMT_MASK_PROBE_REQ, MOAL_IOCTL_WAIT)) {
 			PRINTM(MERROR, "Fail to set sched scan IE\n");
 			ret = -EFAULT;
 			goto done;
@@ -8293,10 +8597,10 @@ int woal_cfg80211_sched_scan_start(struct wiphy *wiphy, struct net_device *dev,
 	} else {
 		/** Clear SCAN IE in Firmware */
 		if (priv->probereq_index != MLAN_CUSTOM_IE_AUTO_IDX_MASK) {
-			if (woal_cfg80211_mgmt_frame_ie(
+			if (MLAN_STATUS_SUCCESS !=
+			    woal_cfg80211_links_mgmt_frame_ie(
 				    priv, NULL, 0, NULL, 0, NULL, 0, NULL, 0,
-				    MGMT_MASK_PROBE_REQ,
-				    MOAL_IOCTL_WAIT) != MLAN_STATUS_SUCCESS) {
+				    MGMT_MASK_PROBE_REQ, MOAL_IOCTL_WAIT)) {
 				PRINTM(MERROR, "Fail to clear sched scan IE\n");
 				ret = -EFAULT;
 				goto done;
@@ -8678,8 +8982,9 @@ int woal_cfg80211_suspend(struct wiphy *wiphy, struct cfg80211_wowlan *wow)
 	}
 
 	if ((!priv || ((priv->bss_role == MLAN_BSS_ROLE_STA) &&
-		       !priv->media_connected)) ||
-	    ((priv->bss_role == MLAN_BSS_ROLE_UAP) && !priv->bss_started)) {
+		       !moal_is_link_media_connected(priv))) ||
+	    ((priv->bss_role == MLAN_BSS_ROLE_UAP) &&
+	     !moal_is_link_bss_started(priv))) {
 		PRINTM(MERROR,
 		       "Can not configure WOWLAN in disconnected state\n");
 		ret = 0;
@@ -10568,7 +10873,7 @@ static int woal_cfg80211_add_station(struct wiphy *wiphy,
 		goto done;
 	/* make sure we are in connected mode */
 	if ((priv->bss_type != MLAN_BSS_TYPE_STA) ||
-	    (priv->media_connected == MFALSE)) {
+	    (moal_is_link_media_connected(priv) == MFALSE)) {
 		ret = -ENOTSUPP;
 		goto done;
 	}
@@ -10605,6 +10910,7 @@ int woal_cfg80211_update_ft_ies(struct wiphy *wiphy, struct net_device *dev,
 #if CFG80211_VERSION_CODE >= KERNEL_VERSION(4, 12, 0)
 	struct cfg80211_roam_info roam_info = {};
 #endif
+	t_u8 link_idx = DEFAULT_LINK_IDX;
 
 	ENTER();
 
@@ -10747,7 +11053,7 @@ int woal_cfg80211_update_ft_ies(struct wiphy *wiphy, struct net_device *dev,
 
 			memset(&bss_info, 0, sizeof(bss_info));
 			woal_get_bss_info(priv, MOAL_IOCTL_WAIT, &bss_info);
-			priv->channel = bss_info.bss_chan;
+			priv->links[link_idx].channel = bss_info.bss_chan;
 		} else {
 			PRINTM(MMSG,
 			       "wlan: Failed to connect to bssid " MACSTR "\n",
@@ -10842,12 +11148,16 @@ void woal_save_conn_params(moal_private *priv,
  */
 void woal_clear_conn_params(moal_private *priv)
 {
+	t_u8 i = 0;
 	ENTER();
 	if (priv->sme_current.ie_len)
 		kfree(priv->sme_current.ie);
 	memset(&priv->sme_current, 0, sizeof(struct cfg80211_connect_params));
 	priv->roaming_required = MFALSE;
-	priv->assoc_bss = NULL;
+	for (i = 0; i < MLAN_MAX_LINK_NUM; i++)
+		priv->links[i].assoc_bss = NULL;
+	priv->assoc_bss_num = 0;
+	priv->assoc_link_idx = DEFAULT_LINK_IDX;
 	if (priv->sinfo) {
 		kfree(priv->sinfo);
 		priv->sinfo = NULL;
@@ -10930,13 +11240,38 @@ static int woal_update_okc_roaming_ie(moal_private *priv,
 			t_u16 pairwise_count, akm_count;
 			t_u8 *rsn_ie_len;
 			int rsn_offset;
+			const t_u8 *rsn_end, *ptr;
 
+			rsn_end = sme_pos + 2 + ie_len;
+			ptr = sme_pos + PAIRWISE_CIPHER_COUNT_OFFSET;
+			/* if 1: enough bytes to read pairwise_count */
+			if (ptr + 2 > rsn_end) {
+				PRINTM(MERROR,
+				       "RSN IE too short for pairwise_count\n");
+				ret = MLAN_STATUS_FAILURE;
+				goto done;
+			}
 			pairwise_count =
 				*(const t_u16 *)(sme_pos +
 						 PAIRWISE_CIPHER_COUNT_OFFSET);
+			ptr += 2 + (t_u32)pairwise_count * 4;
+			/* if 2: enough bytes to read akm_count */
+			if (ptr + 2 > rsn_end) {
+				PRINTM(MERROR, "RSN IE pairwise_count %d OOB\n",
+				       pairwise_count);
+				ret = MLAN_STATUS_FAILURE;
+				goto done;
+			}
 			akm_count = *(const t_u16 *)(sme_pos +
 						     AKM_SUITE_COUNT_OFFSET(
 							     pairwise_count));
+			/* if 3: akm suite list does not exceed IE */
+			if (ptr + 2 + (t_u32)akm_count * 4 > rsn_end) {
+				PRINTM(MERROR, "RSN IE akm_count %d OOB\n",
+				       akm_count);
+				ret = MLAN_STATUS_FAILURE;
+				goto done;
+			}
 			rsn_offset =
 				PMKID_COUNT_OFFSET(pairwise_count + akm_count);
 			sme_ptr = (const t_u8 *)(sme_pos + rsn_offset);
@@ -11036,7 +11371,8 @@ void woal_start_roaming(moal_private *priv)
 		woal_inform_bss_from_scan_result(priv, NULL, MOAL_IOCTL_WAIT);
 		PRINTM(MIOCTL, "Report bgscan result\n");
 	}
-	if (priv->media_connected == MFALSE || !priv->sme_current.ssid_len) {
+	if (moal_is_link_media_connected(priv) == MFALSE ||
+	    !priv->sme_current.ssid_len) {
 		PRINTM(MIOCTL, "Not connected, ignore roaming\n");
 		kfree(ssid_bssid);
 		LEAVE();
@@ -11210,8 +11546,8 @@ done:
  *
  * @param wiphy                 A pointer to wiphy structure
  * @param dev                   A pointer to net_device structure
- * @param mac                  A pointer to peer mac
- * @param params		station parameters
+ * @param mac                   A pointer to peer mac
+ * @param params           	    station parameters
  *
  * @return			0 -- success, otherwise fail
  */
@@ -11235,6 +11571,7 @@ int woal_cfg80211_uap_add_station(struct wiphy *wiphy, struct net_device *dev,
 #endif
 	mlan_status status;
 	int ret = 0;
+	t_u8 link_idx = DEFAULT_LINK_IDX;
 
 	ENTER();
 
@@ -11312,6 +11649,7 @@ int woal_cfg80211_uap_add_station(struct wiphy *wiphy, struct net_device *dev,
 	bss->sub_command = MLAN_OID_UAP_ADD_STATION;
 	req->req_id = MLAN_IOCTL_BSS;
 	req->action = MLAN_ACT_SET;
+	req->link_idx = link_idx;
 	bss->param.sta_info.listen_interval = params->listen_interval;
 	bss->param.sta_info.aid = params->aid;
 #if CFG80211_VERSION_CODE >= KERNEL_VERSION(3, 9, 0)
@@ -11324,8 +11662,8 @@ int woal_cfg80211_uap_add_station(struct wiphy *wiphy, struct net_device *dev,
 	moal_memcpy_ext(priv->phandle, bss->param.sta_info.peer_mac, mac,
 			MLAN_MAC_ADDR_LENGTH,
 			sizeof(bss->param.sta_info.peer_mac));
-	PRINTM(MMSG, "wlan: UAP/GO add peer station, address =" MACSTR "\n",
-	       MAC2STR(mac));
+	PRINTM(MMSG, "wlan[%d]: UAP/GO add peer station, address =" MACSTR "\n",
+	       link_idx, MAC2STR(mac));
 #if CFG80211_VERSION_CODE >= KERNEL_VERSION(3, 9, 0)
 	PRINTM(MCMND,
 	       "sta_flags=0x%x listen_interval=%d aid=%d cap_info=0x%x\n",
@@ -11539,7 +11877,6 @@ int woal_cfg80211_uap_add_station(struct wiphy *wiphy, struct net_device *dev,
 #if KERNEL_VERSION(3, 8, 0) <= CFG80211_VERSION_CODE
 	if (moal_extflg_isset(priv->phandle, EXT_HOST_MLME)) {
 		struct station_info *sinfo = NULL;
-
 		sinfo = kzalloc(sizeof(struct station_info), GFP_KERNEL);
 		if (sinfo) {
 #if (defined(ANDROID_SDK_VERSION) && (ANDROID_SDK_VERSION >= 36) &&            \
@@ -11597,7 +11934,7 @@ void woal_host_mlme_disconnect(moal_private *priv, u16 reason_code, u8 *sa)
 	t_u8 broadcast_addr[ETH_ALEN] = {0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
 	t_u8 frame_buf[100];
 	struct ieee80211_mgmt *mgmt = (struct ieee80211_mgmt *)frame_buf;
-
+	t_u8 link_idx = DEFAULT_LINK_IDX;
 	ENTER();
 
 	memset(frame_buf, 0, sizeof(frame_buf));
@@ -11606,6 +11943,7 @@ void woal_host_mlme_disconnect(moal_private *priv, u16 reason_code, u8 *sa)
 	mgmt->duration = 0;
 	mgmt->seq_ctrl = 0;
 	mgmt->u.deauth.reason_code = (__force __le16)cpu_to_le16(reason_code);
+
 	if (GET_BSS_ROLE(priv) == MLAN_BSS_ROLE_STA) {
 		moal_memcpy_ext(priv->phandle, mgmt->da, broadcast_addr,
 				ETH_ALEN, sizeof(mgmt->da));
@@ -11617,18 +11955,34 @@ void woal_host_mlme_disconnect(moal_private *priv, u16 reason_code, u8 *sa)
 		priv->host_mlme = MFALSE;
 		priv->auth_flag = 0;
 	} else {
-		moal_memcpy_ext(priv->phandle, mgmt->da, priv->current_addr,
-				ETH_ALEN, sizeof(mgmt->da));
-		moal_memcpy_ext(priv->phandle, mgmt->sa, sa, ETH_ALEN,
+		const t_u8 *da_addr = (const t_u8 *)priv->current_addr;
+		const t_u8 *sa_addr = (const t_u8 *)sa;
+		const t_u8 *bssid_addr = (const t_u8 *)priv->current_addr;
+		moal_memcpy_ext(priv->phandle, mgmt->da, da_addr, ETH_ALEN,
+				sizeof(mgmt->da));
+		moal_memcpy_ext(priv->phandle, mgmt->sa, sa_addr, ETH_ALEN,
 				sizeof(mgmt->sa));
-		moal_memcpy_ext(priv->phandle, mgmt->bssid, priv->current_addr,
+		moal_memcpy_ext(priv->phandle, mgmt->bssid, bssid_addr,
 				ETH_ALEN, sizeof(mgmt->bssid));
 		PRINTM(MMSG,
 		       "wlan: hostmlme notify deauth station " MACSTR "\n",
-		       MAC2STR(sa));
+		       MAC2STR(mgmt->sa));
 	}
 
 	if (GET_BSS_ROLE(priv) != MLAN_BSS_ROLE_UAP) {
+#if ((KERNEL_VERSION(5, 19, 2) <= CFG80211_VERSION_CODE) ||                    \
+     (defined(ANDROID_SDK_VERSION) && ANDROID_SDK_VERSION >= 31))
+		if (!priv->wdev->connected &&
+		    !priv->phandle->cfg80211_suspend) {
+#else
+		if (!priv->wdev->current_bss &&
+		    !priv->phandle->cfg80211_suspend) {
+#endif
+			PRINTM(MEVENT,
+			       "HostMlme: Drop disconnect notify, already disconnected\n");
+			LEAVE();
+			return;
+		}
 #if CFG80211_VERSION_CODE >= KERNEL_VERSION(6, 7, 0)
 		wiphy_lock(priv->wdev->wiphy);
 		cfg80211_rx_mlme_mgmt(priv->netdev, frame_buf, 26);
@@ -11638,16 +11992,17 @@ void woal_host_mlme_disconnect(moal_private *priv, u16 reason_code, u8 *sa)
 		cfg80211_rx_mlme_mgmt(priv->netdev, frame_buf, 26);
 		mutex_unlock(&priv->wdev->mtx);
 #else
-		cfg80211_send_deauth(priv->netdev, frame_buf, 26);
+	cfg80211_send_deauth(priv->netdev, frame_buf, 26);
 #endif
 
 	} else {
 		int freq = ieee80211_channel_to_frequency(
-			priv->channel
+			priv->links[link_idx].channel
 #if CFG80211_VERSION_CODE >= KERNEL_VERSION(2, 6, 39)
 			,
-			(priv->channel <= 14 ? IEEE80211_BAND_2GHZ :
-					       IEEE80211_BAND_5GHZ)
+			(priv->links[link_idx].channel <= 14 ?
+				 IEEE80211_BAND_2GHZ :
+				 IEEE80211_BAND_5GHZ)
 #endif
 		);
 #if CFG80211_VERSION_CODE >= KERNEL_VERSION(3, 4, 0)
@@ -11913,8 +12268,11 @@ static mlan_status woal_cfg80211_init_wiphy(moal_private *priv,
 			cfg_11n->param.supported_mcs_set,
 			fw_info->hw_mpdu_density);
 #if CFG80211_VERSION_CODE >= KERNEL_VERSION(3, 6, 0)
-		woal_cfg80211_setup_vht_cap(
-			priv, &wiphy->bands[IEEE80211_BAND_2GHZ]->vht_cap);
+		if (fw_info->fw_bands & BAND_GAC) {
+			woal_cfg80211_setup_vht_cap(
+				priv,
+				&wiphy->bands[IEEE80211_BAND_2GHZ]->vht_cap);
+		}
 #endif
 #if CFG80211_VERSION_CODE >= KERNEL_VERSION(4, 20, 0)
 		woal_cfg80211_setup_iftype_data(
@@ -11935,8 +12293,11 @@ static mlan_status woal_cfg80211_init_wiphy(moal_private *priv,
 			cfg_11n->param.supported_mcs_set,
 			fw_info->hw_mpdu_density);
 #if CFG80211_VERSION_CODE >= KERNEL_VERSION(3, 6, 0)
-		woal_cfg80211_setup_vht_cap(
-			priv, &wiphy->bands[IEEE80211_BAND_5GHZ]->vht_cap);
+		if (fw_info->fw_bands & BAND_AAC) {
+			woal_cfg80211_setup_vht_cap(
+				priv,
+				&wiphy->bands[IEEE80211_BAND_5GHZ]->vht_cap);
+		}
 #endif
 #if CFG80211_VERSION_CODE >= KERNEL_VERSION(4, 20, 0)
 		woal_cfg80211_setup_iftype_data(
@@ -12008,8 +12369,10 @@ static mlan_status woal_cfg80211_init_wiphy(moal_private *priv,
 			kfree(sys_cfg);
 			goto done;
 		}
-		if (woal_set_get_sys_config(priv, MLAN_ACT_GET, wait_option,
-					    sys_cfg) != MLAN_STATUS_SUCCESS) {
+		if (MLAN_STATUS_SUCCESS !=
+		    woal_set_get_sys_config(priv, DEFAULT_LINK_IDX,
+					    MLAN_ACT_GET, wait_option,
+					    sys_cfg)) {
 			ret = MLAN_STATUS_FAILURE;
 			kfree(sys_cfg);
 			goto done;
@@ -12054,7 +12417,8 @@ static mlan_status woal_cfg80211_init_wiphy(moal_private *priv,
 		if (priv->phandle->card_info->drcs &&
 		    moal_extflg_isset(priv->phandle, EXT_CFG80211_DRCS)) {
 			enable = 1;
-			ret = woal_mc_policy_cfg(priv, &enable, wait_option,
+			ret = woal_mc_policy_cfg(priv, DEFAULT_LINK_IDX,
+						 &enable, wait_option,
 						 MLAN_ACT_SET);
 		}
 	}
@@ -12264,7 +12628,7 @@ mlan_status woal_register_cfg80211(moal_private *priv)
 		woal_cfg80211_ops.disconnect = NULL;
 		woal_cfg80211_ops.connect = NULL;
 #ifdef UAP_SUPPORT
-#if CFG80211_VERSION_CODE >= KERNEL_VERSION(7, 2, 0)
+#if CFG80211_VERSION_CODE >= KERNEL_VERSION(7, 3, 0)
 		woal_cfg80211_ops.probe_peer = woal_cfg80211_probe_client;
 #else
 		woal_cfg80211_ops.probe_client = woal_cfg80211_probe_client;
@@ -12924,13 +13288,13 @@ void woal_dnld_sta_6e_psd_table(moal_private *priv, t_u8 *resp_buf,
 	case AP_MODE_IND: {
 		/* Copy the initial Reg power string */
 		moal_strncpy(priv->phandle->mode_psd_string,
-			"region_pwr_cfg_6G_PSD_",
-			strlen("region_pwr_cfg_6G_PSD_") + 1);
+			     "region_pwr_cfg_6G_PSD_",
+			     strlen("region_pwr_cfg_6G_PSD_") + 1);
 		moal_strncpy(priv->phandle->pwr_offset_string,
-			"region_pwr_offset_cfg_6G_PSD_",
-			strlen("region_pwr_offset_cfg_6G_PSD_") + 1);
+			     "region_pwr_offset_cfg_6G_PSD_",
+			     strlen("region_pwr_offset_cfg_6G_PSD_") + 1);
 		moal_strncpy(tmp, "subband_ru_power_cfg_6G_PSD_",
-			strlen("subband_ru_power_cfg_6G_PSD_") + 1);
+			     strlen("subband_ru_power_cfg_6G_PSD_") + 1);
 		/* Prepare the 6E operation mode/psd based string */
 		switch (priv->phandle->dfs_region) {
 		case NXP_DFS_FCC: {
@@ -12975,13 +13339,13 @@ void woal_dnld_sta_6e_psd_table(moal_private *priv, t_u8 *resp_buf,
 	case AP_MODE_SP: {
 		/* Copy the initial Reg power string */
 		moal_strncpy(priv->phandle->mode_psd_string,
-			"region_pwr_cfg_6G_PSD_",
-			strlen("region_pwr_cfg_6G_PSD_") + 1);
+			     "region_pwr_cfg_6G_PSD_",
+			     strlen("region_pwr_cfg_6G_PSD_") + 1);
 		moal_strncpy(priv->phandle->pwr_offset_string,
-			"region_pwr_offset_cfg_6G_PSD_",
-			strlen("region_pwr_offset_cfg_6G_PSD_") + 1);
+			     "region_pwr_offset_cfg_6G_PSD_",
+			     strlen("region_pwr_offset_cfg_6G_PSD_") + 1);
 		moal_strncpy(tmp, "subband_ru_power_cfg_6G_PSD_",
-			strlen("subband_ru_power_cfg_6G_PSD_") + 1);
+			     strlen("subband_ru_power_cfg_6G_PSD_") + 1);
 		/* Prepare the 6E operation mode/psd based string */
 		switch (priv->phandle->dfs_region) {
 		case NXP_DFS_FCC: {
@@ -13026,13 +13390,13 @@ void woal_dnld_sta_6e_psd_table(moal_private *priv, t_u8 *resp_buf,
 	case AP_MODE_VLP: {
 		/* Copy the initial Reg power string */
 		moal_strncpy(priv->phandle->mode_psd_string,
-			"region_pwr_cfg_6G_PSD_",
-			strlen("region_pwr_cfg_6G_PSD_") + 1);
+			     "region_pwr_cfg_6G_PSD_",
+			     strlen("region_pwr_cfg_6G_PSD_") + 1);
 		moal_strncpy(priv->phandle->pwr_offset_string,
-			"region_pwr_offset_cfg_6G_PSD_",
-			strlen("region_pwr_offset_cfg_6G_PSD_") + 1);
+			     "region_pwr_offset_cfg_6G_PSD_",
+			     strlen("region_pwr_offset_cfg_6G_PSD_") + 1);
 		moal_strncpy(tmp, "subband_ru_power_cfg_6G_PSD_",
-			strlen("subband_ru_power_cfg_6G_PSD_") + 1);
+			     strlen("subband_ru_power_cfg_6G_PSD_") + 1);
 		/* Prepare the 6E operation mode/psd based string */
 		switch (priv->phandle->dfs_region) {
 		case NXP_DFS_FCC: {
@@ -13101,7 +13465,7 @@ void woal_dnld_sta_6e_psd_table(moal_private *priv, t_u8 *resp_buf,
 
 	/* Download the ex-AP mode specific PSD RU table */
 	moal_strncpy(priv->phandle->ru_string, tmp,
-		sizeof(priv->phandle->ru_string) - 1);
+		     sizeof(priv->phandle->ru_string) - 1);
 	if (MLAN_STATUS_SUCCESS !=
 	    woal_dnld_ru_power_table(priv, country_code, MOAL_NO_WAIT)) {
 		PRINTM(MERROR, "Failed to get RU power table\n");
@@ -13138,9 +13502,10 @@ mlan_status woal_dnld_default_6e_psd_table(moal_private *priv)
 	memset(priv->phandle->ru_string, 0, sizeof(priv->phandle->ru_string));
 	/* Copy the initial Reg power string */
 	moal_strncpy(priv->phandle->mode_psd_string, "region_pwr_cfg_6G",
-		strlen("region_pwr_cfg_6G") + 1);
-	moal_strncpy(priv->phandle->pwr_offset_string, "region_pwr_offset_cfg_6G",
-		strlen("region_pwr_offset_cfg_6G") + 1);
+		     strlen("region_pwr_cfg_6G") + 1);
+	moal_strncpy(priv->phandle->pwr_offset_string,
+		     "region_pwr_offset_cfg_6G",
+		     strlen("region_pwr_offset_cfg_6G") + 1);
 
 	PRINTM(MMSG, "Opmode string = %s\n", priv->phandle->mode_psd_string);
 
@@ -13163,7 +13528,7 @@ mlan_status woal_dnld_default_6e_psd_table(moal_private *priv)
 	memset(priv->phandle->pwr_offset_string, 0,
 	       sizeof(priv->phandle->pwr_offset_string));
 	moal_strncpy(priv->phandle->ru_string, "subband_ru_power_cfg_6G",
-		strlen("subband_ru_power_cfg_6G") + 1);
+		     strlen("subband_ru_power_cfg_6G") + 1);
 
 	if (MLAN_STATUS_SUCCESS !=
 	    woal_dnld_ru_power_table(priv, country_code, MOAL_NO_WAIT)) {

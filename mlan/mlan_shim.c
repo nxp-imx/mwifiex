@@ -534,7 +534,7 @@ mlan_status mlan_register(pmlan_device pmdevice, t_void **ppmlan_adapter)
 	pmadapter->init_para.disable_11h_tpc = pmdevice->disable_11h_tpc;
 	pmadapter->init_para.tpe_ie_ignore = pmdevice->tpe_ie_ignore;
 	pmadapter->init_para.amsdu_disable = pmdevice->amsdu_disable;
-	pmadapter->rx_buf_size = pmdevice->amsdu_rx_size;
+	pmadapter->init_para.amsdu_rx_size = pmdevice->amsdu_rx_size;
 	pmadapter->priv_num = 0;
 	pmadapter->priv[0] = MNULL;
 
@@ -1140,6 +1140,7 @@ static t_void mlan_queue_main_work(mlan_adapter *pmadapter)
 		pcb->moal_spin_unlock(pmadapter->pmoal_handle,
 				      pmadapter->pmain_proc_lock);
 		wlan_recv_event(wlan_get_priv(pmadapter, MLAN_BSS_ROLE_ANY),
+				DEFAULT_LINK_IDX,
 				MLAN_EVENT_ID_DRV_DEFER_HANDLING, MNULL);
 	}
 	LEAVE();
@@ -1170,6 +1171,7 @@ static t_void mlan_queue_rx_work(mlan_adapter *pmadapter)
 		pcb->moal_spin_unlock(pmadapter->pmoal_handle,
 				      pmadapter->prx_proc_lock);
 		wlan_recv_event(wlan_get_priv(pmadapter, MLAN_BSS_ROLE_ANY),
+				DEFAULT_LINK_IDX,
 				MLAN_EVENT_ID_DRV_DEFER_RX_WORK, MNULL);
 	}
 	LEAVE();
@@ -1202,6 +1204,7 @@ void mlan_block_main_process(mlan_adapter *pmadapter, t_u8 block)
 			PRINTM(MEVENT, "wlan: wait main work done...\n");
 			wlan_recv_event(
 				wlan_get_priv(pmadapter, MLAN_BSS_ROLE_ANY),
+				DEFAULT_LINK_IDX,
 				MLAN_EVENT_ID_DRV_FLUSH_MAIN_WORK, MNULL);
 		} else {
 			pcb->moal_spin_unlock(pmadapter->pmoal_handle,
@@ -1235,6 +1238,7 @@ void mlan_block_rx_process(mlan_adapter *pmadapter, t_u8 block)
 			PRINTM(MEVENT, "wlan: wait rx work done...\n");
 			wlan_recv_event(wlan_get_priv(pmadapter,
 						      MLAN_BSS_ROLE_ANY),
+					DEFAULT_LINK_IDX,
 					MLAN_EVENT_ID_DRV_FLUSH_RX_WORK, MNULL);
 		} else {
 			pcb->moal_spin_unlock(pmadapter->pmoal_handle,
@@ -1336,6 +1340,7 @@ rx_process_start:
 			pmadapter->delay_rx_data_flag = MFALSE;
 			wlan_recv_event(wlan_get_priv(pmadapter,
 						      MLAN_BSS_ROLE_ANY),
+					DEFAULT_LINK_IDX,
 					MLAN_EVENT_ID_DRV_DEFER_RX_DATA, MNULL);
 		}
 #endif
@@ -1355,6 +1360,9 @@ rx_process_start:
 		goto rx_process_start;
 	}
 	pmadapter->mlan_rx_processing = MFALSE;
+	pcb->moal_tp_accounting_rx_param(pmadapter->pmoal_handle, 9, 0);
+	pcb->moal_tp_accounting_rx_param(pmadapter->pmoal_handle, 10,
+					 pmadapter->rx_pkts_queued);
 	pcb->moal_spin_unlock(pmadapter->pmoal_handle,
 			      pmadapter->prx_proc_lock);
 exit_rx_proc:
@@ -1485,7 +1493,9 @@ process_start:
 		if (pmadapter->pending_disconnect_priv) {
 			PRINTM(MEVENT, "Reset connect state\n");
 			wlan_reset_connect_state(
-				pmadapter->pending_disconnect_priv, MTRUE);
+				pmadapter->pending_disconnect_priv,
+				pmadapter->pending_disconnect_priv->link_idx,
+				MTRUE);
 			pmadapter->pending_disconnect_priv = MNULL;
 		}
 		if (pmadapter->pending_clean) {
@@ -1549,6 +1559,7 @@ process_start:
 				wlan_recv_event(
 					wlan_get_priv(pmadapter,
 						      MLAN_BSS_ROLE_ANY),
+					DEFAULT_LINK_IDX,
 					MLAN_EVENT_ID_DRV_DBG_DUMP, MNULL);
 			} else {
 				pmadapter->ops.wakeup_card(pmadapter, MTRUE);
@@ -1601,7 +1612,8 @@ process_start:
 				if (!pmadapter->cmd_sent &&
 				    !pmadapter->curr_cmd &&
 				    !pmadapter->vdll_ctrl.pending_block)
-					wlan_check_ps_cond(pmadapter);
+					wlan_check_ps_cond(pmadapter,
+							   DEFAULT_LINK_IDX);
 			if (pmadapter->ps_state != PS_STATE_AWAKE ||
 			    (pmadapter->tx_lock_flag == MTRUE))
 				break;
@@ -1669,7 +1681,7 @@ process_start:
 		if (pmadapter->ps_state == PS_STATE_PRE_SLEEP)
 			if (!pmadapter->cmd_sent && !pmadapter->curr_cmd &&
 			    !pmadapter->vdll_ctrl.pending_block)
-				wlan_check_ps_cond(pmadapter);
+				wlan_check_ps_cond(pmadapter, DEFAULT_LINK_IDX);
 
 		/*
 		 * The ps_state may have been changed during processing of
@@ -1762,6 +1774,7 @@ process_start:
 					wlan_recv_event(
 						wlan_get_priv(pmadapter,
 							      MLAN_BSS_ROLE_ANY),
+						DEFAULT_LINK_IDX,
 						MLAN_EVENT_ID_DRV_DELAY_TX_COMPLETE,
 						MNULL);
 				}
@@ -1792,33 +1805,29 @@ exit_main_proc:
 	return ret;
 }
 
+#if 0
 /**
- *  @brief Function to check if llde pkt type matches to defined pkt filter and
- * mark those pkts
+ *  @brief Function to check if llde pkt type matches to defined pkt filter and mark those pkts
  *
  *  @param padapter	A pointer to mlan_adapter structure
  *  @param pmbuf		A pointer to mlan_buffer structure
  *
  *  @return			void
  */
-static void mlan_check_llde_pkt_filter(mlan_adapter *pmadapter,
-				       pmlan_buffer pmbuf, t_u8 ip_protocol)
+static void mlan_check_llde_pkt_filter(mlan_adapter *pmadapter, pmlan_buffer pmbuf, t_u8 ip_protocol)
 {
 	t_u8 matched_filter = 0;
 	t_u8 i = 0;
 
 	if (!(pmadapter->llde_enabled &&
-	      (pmadapter->llde_mode == MLAN_11AXCMD_LLDE_MODE_EVENT_DRIVEN))) {
+				(pmadapter->llde_mode == MLAN_11AXCMD_LLDE_MODE_EVENT_DRIVEN)))
+	{
 		return;
 	}
 	/* match iphone mac addr */
 	if (pmadapter->llde_device_filter) {
 		for (i = 0; i < pmadapter->llde_totalIPhones; i++) {
-			if (memcmp(pmadapter,
-				   &pmadapter->llde_iphonefilters
-					    [i * MLAN_MAC_ADDR_LENGTH],
-				   (pmbuf->pbuf + pmbuf->data_offset),
-				   MLAN_MAC_ADDR_LENGTH) == 0) {
+			if (memcmp(pmadapter, &pmadapter->llde_iphonefilters[i * MLAN_MAC_ADDR_LENGTH], (pmbuf->pbuf + pmbuf->data_offset), MLAN_MAC_ADDR_LENGTH) == 0) {
 				matched_filter = 1;
 				break;
 			}
@@ -1826,6 +1835,101 @@ static void mlan_check_llde_pkt_filter(mlan_adapter *pmadapter,
 	}
 	if (matched_filter == 0) {
 		/* check mac filter if iphone device filter not matched */
+		for (i = 0; i < pmadapter->llde_totalMacFilters ; i++) {
+			if (memcmp(pmadapter, &pmadapter->llde_macfilters[i * MLAN_MAC_ADDR_LENGTH], (pmbuf->pbuf + pmbuf->data_offset), MLAN_MAC_ADDR_LENGTH) == 0) {
+				matched_filter = 1;
+				break;
+			}
+		}
+	}
+
+	/* device address is matched, check packet type to mark it as special llde packet */
+	if (matched_filter) {
+		if ((pmadapter->llde_packet_type == LLDE_FILTER_PKT_ALL) ||
+				((pmadapter->llde_packet_type & LLDE_FILTER_PKT_UDP) && (ip_protocol == MLAN_IP_PROTOCOL_UDP)))
+		{
+			pmbuf->flags |= MLAN_BUF_FLAG_LLDE_PKT_FILTER;
+		} else if ((pmadapter->llde_packet_type & (LLDE_FILTER_PKT_TCP_ACK | LLDE_FILTER_PKT_TCP_DATA)) && (ip_protocol == MLAN_IP_PROTOCOL_TCP)) {
+			/*TODO: identify TCP ACK and Data packets and set the MLAN_BUF_FLAG_LLDE_PKT_FILTER flag accordingly */
+			pmbuf->flags |= MLAN_BUF_FLAG_LLDE_PKT_FILTER;
+
+		} else if ((pmadapter->llde_packet_type & LLDE_FILTER_PKT_ICMP_PING) && (ip_protocol == MLAN_IP_PROTOCOL_ICMP)) {
+			pmbuf->flags |= MLAN_BUF_FLAG_LLDE_PKT_FILTER;
+		}
+	}
+
+	return;
+}
+#endif
+
+/**
+ *  @brief This function gets the link index for eapol packet
+ *
+ *  @param priv    A pointer to mlan_private structure
+ *  @param pmbuf   A pointer to mlan_buffer structure
+ *
+ *  @return        link_idx
+ */
+static t_u8 mlan_get_eapol_link_idx(mlan_private *pmpriv, pmlan_buffer pmbuf)
+{
+	t_u8 link_idx = DEFAULT_LINK_IDX;
+#ifdef UAP_SUPPORT
+	sta_node *sta_ptr = MNULL;
+#endif
+
+	ENTER();
+
+#ifdef UAP_SUPPORT
+	if (pmpriv->bss_role == MLAN_BSS_ROLE_UAP) {
+		sta_ptr = wlan_get_station_entry(
+			pmpriv, pmbuf->pbuf + pmbuf->data_offset);
+		if (sta_ptr)
+			link_idx = sta_ptr->assoc_link_idx;
+	}
+#endif
+
+#ifdef STA_SUPPORT
+	if (pmpriv->bss_role == MLAN_BSS_ROLE_STA)
+		link_idx = pmpriv->assoc_link_idx;
+#endif
+
+	LEAVE();
+	return link_idx;
+}
+
+#ifdef UAP_SUPPORT
+/**
+ *  @brief 		Marks buffer with LLDE if matches pre-requisite
+ *
+ *  @param padapter	A pointer to mlan_adapter structure
+ *  @param pmbuf	A pointer to mlan_buffer structure
+ *
+ *  @return		N/A
+ */
+static void mlan_apply_llde_pkt_filter(mlan_adapter *pmadapter,
+				       pmlan_buffer pmbuf, t_u8 protocol)
+{
+	mlan_private *pmpriv = pmadapter->priv[pmbuf->bss_index];
+	t_u8 matched_filter = 0;
+	t_u8 addr[MLAN_MAC_ADDR_LENGTH];
+	sta_node *sta_ptr = MNULL;
+	t_u8 i = 0;
+
+	if (!(pmadapter->llde_enabled))
+		return;
+
+	for (i = 0; i < pmadapter->llde_totalIPhones; i++) {
+		if (memcmp(pmadapter,
+			   &pmadapter->llde_iphonefilters[i *
+							  MLAN_MAC_ADDR_LENGTH],
+			   (pmbuf->pbuf + pmbuf->data_offset),
+			   MLAN_MAC_ADDR_LENGTH) == 0) {
+			matched_filter = 1;
+			break;
+		}
+	}
+
+	if (matched_filter == 0) {
 		for (i = 0; i < pmadapter->llde_totalMacFilters; i++) {
 			if (memcmp(pmadapter,
 				   &pmadapter->llde_macfilters
@@ -1838,30 +1942,26 @@ static void mlan_check_llde_pkt_filter(mlan_adapter *pmadapter,
 		}
 	}
 
-	/* device address is matched, check packet type to mark it as special
-	 * llde packet */
 	if (matched_filter) {
-		if ((pmadapter->llde_packet_type == LLDE_FILTER_PKT_ALL) ||
-		    ((pmadapter->llde_packet_type & LLDE_FILTER_PKT_UDP) &&
-		     (ip_protocol == MLAN_IP_PROTOCOL_UDP))) {
+		if (protocol == MLAN_IP_PROTOCOL_ICMP) {
 			pmbuf->flags |= MLAN_BUF_FLAG_LLDE_PKT_FILTER;
-		} else if ((pmadapter->llde_packet_type &
-			    (LLDE_FILTER_PKT_TCP_ACK |
-			     LLDE_FILTER_PKT_TCP_DATA)) &&
-			   (ip_protocol == MLAN_IP_PROTOCOL_TCP)) {
-			/*TODO: identify TCP ACK and Data packets and set the
-			 * MLAN_BUF_FLAG_LLDE_PKT_FILTER flag accordingly */
-			pmbuf->flags |= MLAN_BUF_FLAG_LLDE_PKT_FILTER;
-
-		} else if ((pmadapter->llde_packet_type &
-			    LLDE_FILTER_PKT_ICMP_PING) &&
-			   (ip_protocol == MLAN_IP_PROTOCOL_ICMP)) {
-			pmbuf->flags |= MLAN_BUF_FLAG_LLDE_PKT_FILTER;
+			return;
+		}
+		memcpy_ext(pmadapter, addr, pmbuf->pbuf + pmbuf->data_offset,
+			   MLAN_MAC_ADDR_LENGTH, MLAN_MAC_ADDR_LENGTH);
+		sta_ptr = wlan_get_station_entry(pmpriv, addr);
+		if (sta_ptr && sta_ptr->is_dyn_llde) {
+			if (pmbuf->flags & MLAN_BUF_FLAG_TCP_ACK) {
+				// PRINTM(MMSG, "debug-llde %s %d 0x%x 0x%x\n",
+				// __func__,__LINE__,addr[0], addr[1]);
+				pmbuf->flags |= MLAN_BUF_FLAG_LLDE_PKT_FILTER;
+			}
 		}
 	}
 
 	return;
 }
+#endif
 
 /**
  *  @brief Function to send packet
@@ -1880,6 +1980,7 @@ mlan_status mlan_send_packet(t_void *padapter, pmlan_buffer pmbuf)
 	t_u8 ip_protocol = 0;
 	t_u8 ra[MLAN_MAC_ADDR_LENGTH];
 	tdlsStatus_e tdls_status;
+	t_u8 msg_type = 0;
 
 	ENTER();
 	MASSERT(padapter && pmbuf);
@@ -1890,6 +1991,8 @@ mlan_status mlan_send_packet(t_void *padapter, pmlan_buffer pmbuf)
 	MASSERT(pmbuf->bss_index < pmadapter->priv_num);
 	pmbuf->flags |= MLAN_BUF_FLAG_MOAL_TX_BUF;
 	pmpriv = pmadapter->priv[pmbuf->bss_index];
+	if (!pmpriv)
+		return MLAN_STATUS_FAILURE;
 	if (pmbuf->data_offset > UINT32_MAX - MLAN_ETHER_PKT_TYPE_OFFSET)
 		return MLAN_STATUS_FAILURE;
 	eth_type = mlan_ntohs(read_u16_unaligned(
@@ -1902,44 +2005,76 @@ mlan_status mlan_send_packet(t_void *padapter, pmlan_buffer pmbuf)
 	/** Enable the ICMP_VIA_BYPASS_TXQ only if wacp_mode is enabled */
 	if ((pmadapter->init_para.wacp_mode) &&
 	    ((pmpriv->bss_role == MLAN_BSS_ROLE_UAP) &&
-	     pmpriv->uap_bss_started)) {
-		if (eth_type == MLAN_ETHER_PKT_TYPE_IP) {
+	     wlan_is_link_uap_bss_started(pmpriv))) {
+		if (eth_type == MLAN_ETHER_PKT_TYPE_IPV6) {
+			ip_protocol =
+				*((t_u8 *)(pmbuf->pbuf + pmbuf->data_offset +
+					   MLAN_ETHER_PKT_TYPE_OFFSET +
+					   MLAN_IPV6_PROTOCOL_OFFSET));
+		} else if (eth_type == MLAN_ETHER_PKT_TYPE_IP) {
 			ip_protocol =
 				*((t_u8 *)(pmbuf->pbuf + pmbuf->data_offset +
 					   MLAN_ETHER_PKT_TYPE_OFFSET +
 					   MLAN_IP_PROTOCOL_OFFSET));
+		}
+
+		if (eth_type == MLAN_ETHER_PKT_TYPE_IP ||
+		    eth_type == MLAN_ETHER_PKT_TYPE_IPV6) {
 			if (ip_protocol == MLAN_IP_PROTOCOL_ICMP) {
 				pmbuf->priority = WMM_HIGHEST_PRIORITY;
 				/** If LLDE Enabled, change the ICMP Prio to 6
 				 */
 				if (pmadapter->llde_enabled &&
 				    (pmadapter->llde_mode ==
-				     MLAN_11AXCMD_LLDE_MODE_EVENT_DRIVEN))
+				     MLAN_11AXCMD_LLDE_MODE_EVENT_DRIVEN)) {
 					pmbuf->priority =
 						WMM_SECOND_HIGHEST_PRIORITY;
+					// if (pmadapter->llde_packet_type &
+					// LLDE_FILTER_PKT_ICMP_PING)
+					//	pmbuf->flags |=
+					//MLAN_BUF_FLAG_LLDE_PKT_FILTER;
+				}
 			}
 
-			mlan_check_llde_pkt_filter(pmadapter, pmbuf,
+#ifdef UAP_SUPPORT
+			mlan_apply_llde_pkt_filter(pmadapter, pmbuf,
 						   ip_protocol);
+#endif
 		}
 	}
 #endif
+
+	if (pmbuf->flags & MLAN_BUF_FLAG_TCP_ACK) {
+		PRINTM(MINFO,
+		       "mclient: LLDE TCP ack, priority %u flags %x, mid %x\n",
+		       pmbuf->priority, pmbuf->flags,
+		       pmadapter->llde_packet_type);
+	}
 
 	if (eth_type == MLAN_ETHER_PKT_TYPE_TDLS_ACTION) {
 		memcpy_ext(pmadapter, ra, pmbuf->pbuf + pmbuf->data_offset,
 			   MLAN_MAC_ADDR_LENGTH, MLAN_MAC_ADDR_LENGTH);
 		tdls_status = wlan_get_tdls_link_status(pmpriv, ra);
 		if (wlan_is_tdls_link_setup(tdls_status) == MTRUE ||
-		    !pmpriv->media_connected)
+		    !wlan_is_link_media_connected(pmpriv))
 			pmbuf->flags |= MLAN_BUF_FLAG_TDLS;
 	}
 	if (eth_type == MLAN_ETHER_PKT_TYPE_EAPOL) {
 		pmbuf->priority = 7;
+		pmbuf->link_idx = mlan_get_eapol_link_idx(pmpriv, pmbuf);
+		pmbuf->flags |= MLAN_BUF_FLAG_LINK_IDX;
+		msg_type = mlan_get_eapol_msg_type(
+			pmbuf->pbuf + pmbuf->data_offset, pmbuf->data_len);
+		if (EAPOL_MSG_M4 == msg_type) {
+			pmbuf->flags |= MLAN_BUF_FLAG_EAPOL4_PKT;
+			wlan_recv_event(pmpriv, pmbuf->link_idx,
+					MLAN_EVENT_ID_DRV_TX_EAPOL_M4, MNULL);
+		}
 		PRINTM_NETINTF(MMSG, pmpriv);
-		PRINTM(MMSG, "wlan: Send EAPOL pkt to " MACSTR "\n",
+		PRINTM(MMSG, "wlan[%d]: Send EAPOL[%d] pkt to " MACSTR "\n",
+		       pmbuf->link_idx, msg_type,
 		       MAC2STR(pmbuf->pbuf + pmbuf->data_offset));
 	}
-
 	if (eth_type == MLAN_ETHER_PKT_TYPE_1905) {
 		pmbuf->priority = 7;
 		PRINTM_NETINTF(MINFO, pmpriv);
@@ -2277,12 +2412,13 @@ void mlan_process_deaggr_pkt(t_void *padapter, pmlan_buffer pmbuf, t_u8 *drop)
 		PRINTM(MEVENT, "Recevie AMSDU EAPOL frame\n");
 		if (pmpriv->sec_info.ewpa_enabled) {
 			*drop = MTRUE;
-			if (wlan_prepare_cmd(
-				    pmpriv, HostCmd_CMD_802_11_EAPOL_PKT, 0, 0,
-				    MNULL, pmbuf) == MLAN_STATUS_FAILURE) {
+			if (MLAN_STATUS_FAILURE ==
+			    wlan_prepare_cmd(pmpriv, DEFAULT_LINK_IDX,
+					     HostCmd_CMD_802_11_EAPOL_PKT, 0, 0,
+					     MNULL, pmbuf)) {
 				PRINTM(MERROR, "Preparing the CMD failed\n");
 			}
-			wlan_recv_event(pmpriv,
+			wlan_recv_event(pmpriv, DEFAULT_LINK_IDX,
 					MLAN_EVENT_ID_DRV_DEFER_HANDLING,
 					MNULL);
 		}
@@ -2338,6 +2474,117 @@ mlan_status mlan_interrupt(t_u16 msg_id, t_void *adapter)
 	return ret;
 }
 #endif
+
+/**
+ *  @brief This function check if nonce is all zero
+ *
+ *  @param buf      A pointer to EAPOL packet
+ *  @param buf_len  EAPOL packet length
+ *
+ *  @return         MTRUE/MFALSE
+ */
+static t_u8 is_zero_nonce(t_u8 *buf, t_u16 buf_len)
+{
+	t_u8 *nonce;
+	t_u8 i;
+	if (buf_len < (EAPOL_KEY_NONCE_OFF + EAPOL_KEY_NONCE_LEN))
+		return MFALSE;
+	nonce = buf + EAPOL_KEY_NONCE_OFF;
+	for (i = 0; i < EAPOL_KEY_NONCE_LEN; i++) {
+		if (nonce[i] != 0x00)
+			return MFALSE;
+	}
+	return MTRUE;
+}
+
+#ifdef UAP_SUPPORT
+/**
+ *  @brief This function validate is sta is apple sta
+ *
+ *  @param adapter	A pointer to mlan_adapter structure
+ *  @param addr		MAC address to be searched
+ *
+ *  @return		1 - if apple sta, 0 - otherwise
+ */
+t_u8 mlan_is_llde_sta(t_void *padapter, const t_u8 *addr)
+{
+	pmlan_private priv = wlan_get_priv(padapter, MLAN_BSS_ROLE_UAP);
+	sta_node *sta_ptr = MNULL;
+	t_u8 mac[MLAN_MAC_ADDR_LENGTH];
+
+	if (priv) {
+		memcpy_ext(priv->adapter, mac, addr, MLAN_MAC_ADDR_LENGTH,
+			   MLAN_MAC_ADDR_LENGTH);
+		sta_ptr = wlan_get_station_entry(priv, mac);
+		if (sta_ptr)
+			return sta_ptr->is_apple_sta;
+	}
+
+	return 0;
+}
+#endif
+
+/**
+ *  @brief This function gets msg_type from EAPOL packet
+ *
+ *  @param pkt      A pointer to EAPOL packet
+ *  @param pkt_len  packet length
+ *
+ *  @return        EAPOL msg_type
+ */
+t_u8 mlan_get_eapol_msg_type(t_u8 *pkt, t_u16 pkt_len)
+{
+	t_u16 key_info = 0;
+	t_u8 is_pairwise = 0;
+	t_u8 ack = 0;
+	t_u8 mic = 0;
+	t_u8 secure = 0;
+	t_u8 msg_type = EAPOL_MSG_NONE;
+	t_u8 nonce_zero = MFALSE;
+
+	if (!pkt || (pkt_len < (EAPOL_KEY_INFO_OFF + 2)))
+		return msg_type;
+
+	key_info = ((t_u16)pkt[EAPOL_KEY_INFO_OFF] << 8) |
+		   (t_u16)pkt[EAPOL_KEY_INFO_OFF + 1];
+
+	if (key_info & EAPOL_KEY_INFO_REQUEST)
+		return msg_type;
+
+	if (key_info & EAPOL_KEY_INFO_TYPE)
+		is_pairwise = MTRUE;
+	if (key_info & EAPOL_KEY_INFO_ACK)
+		ack = MTRUE;
+	if (key_info & EAPOL_KEY_INFO_MIC)
+		mic = MTRUE;
+	if (key_info & EAPOL_KEY_INFO_SECURE)
+		secure = MTRUE;
+
+	nonce_zero = is_zero_nonce(pkt, pkt_len);
+
+	if (is_pairwise) {
+		/* PTK 4-Way Handshake */
+		if (!mic && ack)
+			msg_type = EAPOL_MSG_M1;
+		else if (mic && !ack && !nonce_zero)
+			msg_type = EAPOL_MSG_M2;
+		else if (mic && ack && secure)
+			msg_type = EAPOL_MSG_M3;
+		else if (mic && !ack && secure && nonce_zero)
+			msg_type = EAPOL_MSG_M4;
+		else
+			msg_type = EAPOL_MSG_NONE;
+	} else {
+		/* Group Key Handshake */
+		if (ack && mic && secure)
+			msg_type = EAPOL_MSG_GTK_1;
+		else if (!ack && mic && secure)
+			msg_type = EAPOL_MSG_GTK_2;
+		else
+			msg_type = EAPOL_MSG_NONE;
+	}
+	return msg_type;
+}
 
 /**
  *  @brief This function wakeup firmware.
@@ -2465,12 +2712,14 @@ void mlan_process_pcie_interrupt_cb(t_void *padapter, int type)
 		break;
 	case TX_COMPLETE: // Tx data complete
 		wlan_recv_event(wlan_get_priv(pmadapter, MLAN_BSS_ROLE_ANY),
+				DEFAULT_LINK_IDX,
 				MLAN_EVENT_ID_DRV_DEFER_HANDLING, MNULL);
 		if (pmadapter->pcard_pcie->reg->use_adma) {
 			if (wlan_is_tx_pending(pmadapter))
 				wlan_recv_event(
 					wlan_get_priv(pmadapter,
 						      MLAN_BSS_ROLE_ANY),
+					DEFAULT_LINK_IDX,
 					MLAN_EVENT_ID_DRV_DELAY_TX_COMPLETE,
 					MNULL);
 		}

@@ -83,14 +83,14 @@ void woal_cfg80211_stop_iface(moal_handle *handle);
 #endif
 #endif
 
-mlan_status woal_cfg80211_set_key(moal_private *priv, t_u8 is_enable_wep,
-				  t_u32 cipher, const t_u8 *key, int key_len,
-				  const t_u8 *seq, int seq_len, t_u8 key_index,
-				  const t_u8 *addr, int disable, t_u8 pairwise,
-				  t_u8 wait_option);
+mlan_status woal_cfg80211_set_key(moal_private *priv, t_u8 link_idx,
+				  t_u8 is_enable_wep, t_u32 cipher,
+				  const t_u8 *key, int key_len, const t_u8 *seq,
+				  int seq_len, t_u8 key_index, const t_u8 *addr,
+				  int disable, t_u8 pairwise, t_u8 wait_option);
 
-mlan_status woal_cfg80211_set_wep_keys(moal_private *priv, const t_u8 *key,
-				       int key_len, t_u8 index,
+mlan_status woal_cfg80211_set_wep_keys(moal_private *priv, t_u8 link_idx,
+				       const t_u8 *key, int key_len, t_u8 index,
 				       t_u8 wait_option);
 
 t_u8 is_cfg80211_special_region_code(t_u8 *region_string);
@@ -313,7 +313,8 @@ int woal_cfg80211_set_rekey_data(struct wiphy *wiphy, struct net_device *dev,
 				 struct cfg80211_gtk_rekey_data *data);
 #endif
 #endif
-void woal_mgmt_frame_register(moal_private *priv, u16 frame_type, bool reg);
+void woal_mgmt_frame_register(moal_private *priv, t_u8 link_idx, u16 frame_type,
+			      bool reg);
 
 #if defined(STA_CFG80211) || defined(UAP_CFG80211)
 void woal_cfg80211_mgmt_frame_register(struct wiphy *wiphy,
@@ -478,6 +479,15 @@ int woal_cfg80211_remain_on_channel_cfg(moal_private *priv, t_u8 wait_option,
 #endif
 
 #ifdef UAP_CFG80211
+#ifdef UAP_SUPPORT
+int woal_cfg80211_uap_add_station(struct wiphy *wiphy, struct net_device *dev,
+#if CFG80211_VERSION_CODE >= KERNEL_VERSION(3, 16, 0)
+				  const u8 *mac,
+#else
+				  u8 *mac,
+#endif
+				  struct station_parameters *params);
+#endif
 int woal_uap_cfg80211_get_station(struct wiphy *wiphy, struct net_device *dev,
 #if KERNEL_VERSION(3, 16, 0) <= CFG80211_VERSION_CODE
 				  const u8 *mac,
@@ -636,16 +646,25 @@ void woal_cfg80211_free_bands(struct wiphy *wiphy);
 
 struct ieee80211_supported_band *woal_setup_wiphy_bands(t_u8 ieee_band);
 
-void woal_clear_all_mgmt_ies(moal_private *priv, t_u8 wait_option);
+void woal_clear_all_mgmt_ies(moal_private *priv, t_u8 link_idx,
+			     t_u8 wait_option);
+void woal_clear_links_all_mgmt_ies(moal_private *priv, t_u8 wait_option);
 int woal_cfg80211_mgmt_frame_ie(
+	moal_private *priv, t_u8 link_idx, const t_u8 *beacon_ies,
+	size_t beacon_ies_len, const t_u8 *proberesp_ies,
+	size_t proberesp_ies_len, const t_u8 *assocresp_ies,
+	size_t assocresp_ies_len, const t_u8 *probereq_ies,
+	size_t probereq_ies_len, t_u16 mask, t_u8 wait_option);
+int woal_cfg80211_links_mgmt_frame_ie(
 	moal_private *priv, const t_u8 *beacon_ies, size_t beacon_ies_len,
 	const t_u8 *proberesp_ies, size_t proberesp_ies_len,
 	const t_u8 *assocresp_ies, size_t assocresp_ies_len,
 	const t_u8 *probereq_ies, size_t probereq_ies_len, t_u16 mask,
 	t_u8 wait_option);
 
-int woal_get_active_intf_freq(moal_private *priv);
-int woal_get_rx_freq(moal_private *priv, t_u8 band_config, t_u8 chan_num);
+int woal_get_active_intf_freq(moal_private *priv, t_u8 link_idx);
+int woal_get_rx_freq(moal_private *priv, t_u8 link_idx, t_u8 band_config,
+		     t_u8 chan_num);
 
 #if defined(STA_CFG80211) || defined(UAP_CFG80211)
 void woal_cfg80211_setup_ht_cap(struct ieee80211_sta_ht_cap *ht_info,
@@ -669,6 +688,17 @@ int woal_get_wiphy_chan_dfs_state(struct wiphy *wiphy,
 mlan_status woal_reset_wifi(moal_private *priv, t_u8 cnt, char *reason);
 
 /* Handling for 6E Indoor/Outdoor Mode */
+
+/* 6GHz VLP spectrum prioritization channel range (FCC: ch 1-29 restricted) */
+#define VLP_CHAN_6G_FIRST 1
+#define VLP_CHAN_6G_LAST 29
+
+/* 6GHz regulatory modes from HE Operation IE */
+#define HE_6G_REG_MODE_IND 0
+#define HE_6G_REG_MODE_SP 1
+#define HE_6G_REG_MODE_VLP 2
+
+#define HE_OPER_6G_REG_MASK 0x38
 
 #define OP_MODE_LEN 8
 #define PSD_LEN 8
@@ -707,4 +737,20 @@ mlan_status woal_request_set_host_mlme(moal_private *priv, t_u8 *bssid);
 void process_wifi_channel_avoid_list_event(
 	moal_private *priv, wifi_chan_avoid_list_t *pwifi_chan_info);
 
+#ifdef UAP_CFG80211
+#if CFG80211_VERSION_CODE >= KERNEL_VERSION(3, 4, 0)
+t_u8 woal_cfg80211_setup_ap_link_info(moal_private *priv,
+				      struct cfg80211_ap_settings *params,
+				      t_u8 *link_idx);
+#else
+t_u8 woal_cfg80211_setup_ap_link_info(moal_private *priv,
+				      struct beacon_parameters *params,
+				      t_u8 *link_idx);
+#endif
+#endif /* UAP_CFG80211 */
+#ifdef STA_CFG80211
+t_u8 woal_cfg80211_setup_sta_link_info(moal_private *priv, t_u8 *req,
+				       t_u16 frame_type, t_u8 *link_idx);
+#endif /* STA_CFG80211 */
+void woal_cfg80211_clear_link_info(moal_private *priv, t_u8 link_idx);
 #endif /* _MOAL_CFG80211_H_ */

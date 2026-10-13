@@ -458,6 +458,50 @@ mlan_status wlan_allocate_adapter(pmlan_adapter pmadapter)
 }
 
 /**
+ *  @brief This function initializes the private link_info structure
+ *          and sets default values to the members of link_info.
+ *
+ *  @param priv           A pointer to mlan_private structure
+ *
+ *  @return               N/A
+ */
+void wlan_init_priv_link_info(pmlan_private priv)
+{
+	pmlan_adapter pmadapter = priv->adapter;
+	t_u8 i = 0;
+
+	ENTER();
+
+	for (i = 0; i < MLAN_MAX_LINK_NUM; i++) {
+		/* Set link_id as default */
+		priv->links[i].link_id = UNDEFINED_LINK_ID;
+		/* Set Link MAC address as default */
+		memset(pmadapter, priv->links[i].mac_addr, 0xff,
+		       MLAN_MAC_ADDR_LENGTH);
+		priv->links[i].media_connected = MFALSE;
+#ifdef UAP_SUPPORT
+		priv->links[i].uap_bss_started = MFALSE;
+		priv->links[i].uap_channel = 0;
+		priv->links[i].uap_bandwidth = BW_20MHZ;
+#endif
+		priv->links[i].port_open = MFALSE;
+		priv->links[i].pattempted_bss_desc = MNULL;
+		// coverity[NO_EFFECT:SUPPRESS]
+		// coverity[misra_c_2012_rule_21_18_violation:SUPPRESS]
+		memset(pmadapter, &priv->links[i].curr_bss_params,
+		       // coverity[misra_c_2012_rule_21_18_violation:SUPPRESS]
+		       0, sizeof(priv->links[i].curr_bss_params));
+	}
+	/* No link is used by default */
+	priv->link_num = 0;
+	/* Indicate one default links entry */
+	priv->link_idx = DEFAULT_LINK_IDX;
+
+	LEAVE();
+	return;
+}
+
+/**
  *  @brief This function initializes the private structure
  *          and sets default values to the members of mlan_private.
  *
@@ -476,7 +520,6 @@ mlan_status wlan_init_priv(pmlan_private priv)
 
 	ENTER();
 
-	priv->media_connected = MFALSE;
 	memset(pmadapter, priv->curr_addr, 0xff, MLAN_MAC_ADDR_LENGTH);
 
 #ifdef STA_SUPPORT
@@ -500,11 +543,8 @@ mlan_status wlan_init_priv(pmlan_private priv)
 				HostCmd_ACT_MAC_ETHERNETII_ENABLE;
 
 	priv->beacon_period = MLAN_BEACON_INTERVAL;
-	priv->pattempted_bss_desc = MNULL;
 	memset(pmadapter, &priv->gtk_rekey, 0,
 	       sizeof(mlan_ds_misc_gtk_rekey_data));
-	memset(pmadapter, &priv->curr_bss_params, 0,
-	       sizeof(priv->curr_bss_params));
 	priv->listen_interval = MLAN_DEFAULT_LISTEN_INTERVAL;
 
 	memset(pmadapter, &priv->assoc_rsp_buf, 0, sizeof(priv->assoc_rsp_buf));
@@ -526,7 +566,6 @@ mlan_status wlan_init_priv(pmlan_private priv)
 	priv->is_11n_enabled = MFALSE;
 	priv->is_11ac_enabled = MFALSE;
 	priv->is_11ax_enabled = MFALSE;
-	priv->uap_bss_started = MFALSE;
 	priv->uap_host_based = MFALSE;
 	memset(pmadapter, &priv->uap_state_chan_cb, 0,
 	       sizeof(priv->uap_state_chan_cb));
@@ -640,7 +679,6 @@ mlan_status wlan_init_priv(pmlan_private priv)
 	priv->user_rxwinsize = priv->add_ba_param.rx_win_size;
 	memset(pmadapter, priv->rx_seq, 0xff, sizeof(priv->rx_seq));
 	priv->port_ctrl_mode = MTRUE;
-	priv->port_open = MFALSE;
 	priv->prior_port_status = MFALSE;
 	priv->tx_pause = MFALSE;
 	priv->hotspot_cfg = 0;
@@ -661,6 +699,8 @@ mlan_status wlan_init_priv(pmlan_private priv)
 	}
 #endif
 	ret = wlan_add_bsspriotbl(priv);
+	wlan_init_priv_link_info(priv);
+
 	LEAVE();
 	return ret;
 }
@@ -864,6 +904,8 @@ t_void wlan_init_adapter(pmlan_adapter pmadapter)
 			(t_u16)pmadapter->init_para.max_tx_buf;
 	pmadapter->tx_buf_size = MLAN_TX_DATA_BUF_SIZE_2K;
 	pmadapter->curr_tx_buf_size = MLAN_TX_DATA_BUF_SIZE_2K;
+	/* init rx_buf_size to 4k */
+	pmadapter->rx_buf_size = MLAN_RX_DATA_BUF_SIZE;
 
 #ifdef USB
 	if (IS_USB(pmadapter->card_type)) {
@@ -1040,6 +1082,37 @@ t_void wlan_init_adapter(pmlan_adapter pmadapter)
 }
 
 /**
+ *  @brief This function intializes the private link lock variables
+ *  and the list heads for interface
+ *
+ *  @param priv       A pointer to mlan_private structure
+ *
+ *  @return           MLAN_STATUS_SUCCESS -- on success,
+ *                    otherwise MLAN_STATUS_FAILURE
+ *
+ */
+void wlan_init_priv_link_lock_list(pmlan_private priv)
+{
+	pmlan_adapter pmadapter = priv->adapter;
+	pmlan_callbacks pcb = &pmadapter->callbacks;
+	t_u8 i = 0;
+
+	ENTER();
+
+	for (i = 0; i < MLAN_MAX_LINK_NUM; i++) {
+		util_init_list_head(pmadapter->pmoal_handle,
+				    &priv->links[i].wmm.pending_stas, MTRUE,
+				    pmadapter->callbacks.moal_init_lock);
+		pcb->moal_get_host_time_ns(
+			&priv->links[i].wmm.next_rate_update);
+		priv->links[i].wmm.is_rate_update_pending = MFALSE;
+	}
+
+	LEAVE();
+	return;
+}
+
+/**
  *  @brief This function intializes the lock variables and
  *  the list heads for interface
  *
@@ -1105,10 +1178,6 @@ mlan_status wlan_init_priv_lock_list(pmlan_adapter pmadapter, t_u8 start_index)
 				MTRUE, pmadapter->callbacks.moal_init_lock);
 			util_init_list_head(
 				pmadapter->pmoal_handle,
-				&priv->wmm.pending_stas, MTRUE,
-				pmadapter->callbacks.moal_init_lock);
-			util_init_list_head(
-				pmadapter->pmoal_handle,
 				&priv->wmm.active_stas.list, MTRUE,
 				pmadapter->callbacks.moal_init_lock);
 			for (j = 0; j < NELEMENTS(priv->wmm.pending_txq); ++j) {
@@ -1120,8 +1189,6 @@ mlan_status wlan_init_priv_lock_list(pmlan_adapter pmadapter, t_u8 start_index)
 			priv->wmm.selected_ra_list = MNULL;
 			pcb->moal_get_host_time_ns(
 				&priv->wmm.active_stas.next_update);
-			pcb->moal_get_host_time_ns(&priv->wmm.next_rate_update);
-			priv->wmm.is_rate_update_pending = MFALSE;
 			util_init_list_head(
 				(t_void *)pmadapter->pmoal_handle,
 				&priv->tx_ba_stream_tbl_ptr, MTRUE,
@@ -1153,6 +1220,8 @@ mlan_status wlan_init_priv_lock_list(pmlan_adapter pmadapter, t_u8 start_index)
 				(t_void *)pmadapter->pmoal_handle,
 				&priv->bypass_txq, MTRUE,
 				pmadapter->callbacks.moal_init_lock);
+			/* Initialize private link lock variables */
+			wlan_init_priv_link_lock_list(priv);
 		}
 	}
 error:
@@ -1314,6 +1383,29 @@ error:
 }
 
 /**
+ *  @brief This function releases the link lock variables
+ *
+ *  @param priv       A pointer to mlan_private structure
+ *
+ *  @return           None
+ *
+ */
+t_void wlan_free_priv_link_lock_list(pmlan_private priv)
+{
+	t_u8 i = 0;
+	ENTER();
+
+	for (i = 0; i < MLAN_MAX_LINK_NUM; i++) {
+		util_free_list_head((t_void *)priv->adapter->pmoal_handle,
+				    &priv->links[i].wmm.pending_stas,
+				    priv->adapter->callbacks.moal_free_lock);
+	}
+
+	LEAVE();
+	return;
+}
+
+/**
  *  @brief This function releases the lock variables
  *
  *  @param pmadapter  A pointer to a mlan_adapter structure
@@ -1465,10 +1557,6 @@ t_void wlan_free_lock_list(pmlan_adapter pmadapter)
 				priv->adapter->callbacks.moal_free_lock);
 			util_free_list_head(
 				(t_void *)priv->adapter->pmoal_handle,
-				&priv->wmm.pending_stas,
-				priv->adapter->callbacks.moal_free_lock);
-			util_free_list_head(
-				(t_void *)priv->adapter->pmoal_handle,
 				&priv->wmm.active_stas.list,
 				priv->adapter->callbacks.moal_free_lock);
 			for (j = 0; j < NELEMENTS(priv->wmm.pending_txq); ++j) {
@@ -1493,6 +1581,7 @@ t_void wlan_free_lock_list(pmlan_adapter pmadapter)
 				(t_void *)priv->adapter->pmoal_handle,
 				&priv->wmm.highest_queued_prio,
 				priv->adapter->callbacks.moal_free_lock);
+			wlan_free_priv_link_lock_list(priv);
 		}
 	}
 
@@ -1636,7 +1725,8 @@ mlan_status wlan_init_fw(pmlan_adapter pmadapter)
 		    && (!pmadapter->shc_secure_host)
 #endif
 		) {
-			ret = wlan_prepare_cmd(priv, HostCmd_CMD_FUNC_INIT,
+			ret = wlan_prepare_cmd(priv, DEFAULT_LINK_IDX,
+					       HostCmd_CMD_FUNC_INIT,
 					       HostCmd_ACT_GEN_SET, 0, MNULL,
 					       MNULL);
 			if (ret) {
@@ -1662,7 +1752,8 @@ mlan_status wlan_init_fw(pmlan_adapter pmadapter)
 			PRINTM(MMSG,
 			       "MFG mode: queuing cal data cmd (%d bytes)\n",
 			       pmadapter->cal_data_len);
-			ret = wlan_prepare_cmd(cal_priv, HostCmd_CMD_CFG_DATA,
+			ret = wlan_prepare_cmd(cal_priv, DEFAULT_LINK_IDX,
+					       HostCmd_CMD_CFG_DATA,
 					       HostCmd_ACT_GEN_SET,
 					       OID_TYPE_CAL, MNULL, MNULL);
 			if (ret == MLAN_STATUS_SUCCESS) {
@@ -2267,6 +2358,7 @@ mlan_status wlan_get_hw_spec_complete(pmlan_adapter pmadapter)
 			memset(pmadapter, &info, 0, sizeof(info));
 			info.fw_cap = pmadapter->fw_cap_info;
 			info.fw_cap_ext = pmadapter->fw_cap_ext;
+			info.rx_buf_size = pmadapter->rx_buf_size;
 			memset(pmadapter, &bss_tbl, 0, sizeof(bss_tbl));
 			memcpy_ext(pmadapter, bss_tbl.bss_attr,
 				   pmadapter->bss_attr, sizeof(mlan_bss_tbl),
@@ -2318,7 +2410,7 @@ mlan_status wlan_init_fw_complete(pmlan_adapter pmadapter)
 		pmpriv = wlan_get_priv(pmadapter, MLAN_BSS_ROLE_STA);
 		if (pmpriv) {
 			status =
-				wlan_prepare_cmd(pmpriv,
+				wlan_prepare_cmd(pmpriv, DEFAULT_LINK_IDX,
 						 HostCmd_CMD_WMM_PARAM_CONFIG,
 						 HostCmd_ACT_GEN_SET_DEFAULT, 0,
 						 MNULL, &pmadapter->ac_params);

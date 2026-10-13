@@ -94,6 +94,7 @@ enum _mlan_ioctl_req_id {
 	MLAN_OID_ACTION_CHAN_SWITCH = 0x0002001E,
 #endif
 	MLAN_OID_BSS_HOST_MLME = 0x0002001F,
+	MLAN_OID_BSS_LINK_INFO = 0x00020020,
 
 	/* Radio Configuration Group */
 	MLAN_IOCTL_RADIO_CFG = 0x00030000,
@@ -131,6 +132,7 @@ enum _mlan_ioctl_req_id {
 	MLAN_OID_GET_SIGNAL_EXT = 0x00050008,
 	MLAN_OID_LINK_STATS = 0x00050009,
 	MLAN_OID_GET_UAP_STATS_LOG = 0x0005000A,
+	MLAN_OID_UAP_STA_LINK_INFO = 0x0005000B,
 	/* Security Configuration Group */
 	MLAN_IOCTL_SEC_CFG = 0x00060000,
 	MLAN_OID_SEC_CFG_AUTH_MODE = 0x00060001,
@@ -423,6 +425,9 @@ enum _mlan_ioctl_req_id {
 	MLAN_OID_MISC_FTM_SESSION_CFG = 0x002000A8,
 	MLAN_OID_MISC_FTM_SESSION_CTRL = 0x002000A9,
 
+#ifdef UAP_SUPPORT
+	MLAN_OID_MISC_PER_STA_LLDE = 0x002000AC,
+#endif
 };
 
 /** Sub command size */
@@ -828,6 +833,18 @@ typedef struct _mlan_ds_assoc_info {
 	t_u32 assoc_req_len;
 } mlan_ds_assoc_info, *pmlan_ds_assoc_info;
 
+/** Per-link associate information */
+typedef struct _mlan_ds_assoc_link_info {
+	/** BSSID */
+	mlan_802_11_mac_addr bssid;
+	/** channel flag */
+	t_u32 channel_flags;
+	/** extra elements for the per-STA profile for this link */
+	t_u8 *elems;
+	/** length of elems */
+	t_u32 elems_len;
+} mlan_ds_assoc_link_info, *pmlan_ds_assoc_link_info;
+
 /** mlan_ssid_bssid  data structure for
  *  MLAN_OID_BSS_START and MLAN_OID_BSS_FIND_BSS
  */
@@ -861,6 +878,10 @@ typedef struct _mlan_ssid_bssid {
 	mlan_802_11_ssid trans_ssid;
 	/** Transition BSSID */
 	mlan_802_11_mac_addr trans_bssid;
+	/** Per-link information */
+	mlan_ds_assoc_link_info links[MLAN_MAX_LINK_NUM];
+	/** Link index for association */
+	t_u8 assoc_link_idx;
 } mlan_ssid_bssid, *pmlan_ssid_bssid;
 
 /** Data structure of WMM ECW */
@@ -1410,6 +1431,26 @@ typedef struct inband_6e_frames_cmd_t {
 	t_u16 frameLen;
 } inband_6e_frames_cmd_t;
 
+#ifdef STA_SUPPORT
+/** Link information for STA BSS */
+typedef struct _mlan_ds_link_info {
+	/** Link ID */
+	int link_id;
+	/** MAC address of Link */
+	mlan_802_11_mac_addr mac_addr;
+} mlan_ds_link_info, *pmlan_ds_link_info;
+
+/** mlan_ds_link_cfg data structure for
+ *  MLAN_OID_BSS_LINK_INFO
+ */
+typedef struct _mlan_ds_link_cfg {
+	/** Link info */
+	mlan_ds_link_info links[MLAN_MAX_LINK_NUM];
+	/** Link info number */
+	t_u8 link_num;
+} mlan_ds_link_cfg, *pmlan_ds_link_cfg;
+#endif
+
 /** Type definition of mlan_ds_bss for MLAN_IOCTL_BSS */
 typedef struct _mlan_ds_bss {
 	/** Sub-command */
@@ -1473,9 +1514,9 @@ typedef struct _mlan_ds_bss {
 		/** STA info for MLAN_OID_UAP_ADD_STATION */
 		mlan_ds_sta_info sta_info;
 #endif
-
 		inband_6e_frames_cmd_t inband_6e_frame;
-
+		/** Link configuration for MLAN_OID_BSS_LINK_INFO */
+		mlan_ds_link_cfg link_cfg;
 	} param;
 } mlan_ds_bss, *pmlan_ds_bss;
 
@@ -2768,6 +2809,14 @@ typedef struct _mlan_ds_sta_list {
 } mlan_ds_sta_list, *pmlan_ds_sta_list;
 #endif
 
+/** mlan_ds_sta_link_info structure for MLAN_OID_UAP_STA_LINK_INFO */
+typedef struct _mlan_ds_sta_link_info {
+	/** STA MAC address */
+	t_u8 mac_addr[MLAN_MAC_ADDR_LENGTH];
+	/** Link index of station */
+	t_u8 link_idx;
+} mlan_ds_sta_link_info, *pmlan_ds_sta_link_info;
+
 /** Type definition of mlan_ds_get_info for MLAN_IOCTL_GET_INFO */
 typedef struct _mlan_ds_get_info {
 	/** Sub-command */
@@ -2798,6 +2847,8 @@ typedef struct _mlan_ds_get_info {
 		mlan_ds_uap_stats ustats;
 		/** UAP station list for MLAN_OID_UAP_STA_LIST */
 		mlan_ds_sta_list sta_list;
+		/** UAP station link info for MLAN_OID_UAP_STA_LINK_INFO */
+		mlan_ds_sta_link_info sta_link_info;
 #endif
 	} param;
 } mlan_ds_get_info, *pmlan_ds_get_info;
@@ -2899,6 +2950,8 @@ enum _mlan_psk_type {
 #define KEY_FLAG_GMAC_128 0x00000100
 /** key flag for GMAC_256 */
 #define KEY_FLAG_GMAC_256 0x00000200
+/** key flag for CMAC_256 */
+#define KEY_FLAG_CMAC_256 0x00000400
 
 /** Type definition of mlan_ds_encrypt_key for MLAN_OID_SEC_CFG_ENCRYPT_KEY */
 typedef struct _mlan_ds_encrypt_key {
@@ -5881,6 +5934,18 @@ typedef MLAN_PACK_START struct _mlan_ds_hal_phy_cfg_params {
 	t_u8 reserved[7];
 } MLAN_PACK_END mlan_ds_hal_phy_cfg_params;
 
+typedef MLAN_PACK_START struct _mlan_ds_ci_mode_params {
+	/**hs/hl mode to be configured */
+	t_u8 mode;
+	/** timer value if dynamic mode */
+	t_u16 timer_if_dyn;
+	/*Threshold or min value for HL1/2/3*/
+	t_s16 threshold_hl1;
+	t_s16 threshold_hl2;
+	t_s16 threshold_hl3;
+
+} MLAN_PACK_END mlan_ds_ci_mode_params;
+
 #define MAX_NUM_MAC 2
 /** Type definition of mlan_ds_misc_mapping_policy */
 typedef struct _mlan_ds_misc_mapping_policy {
@@ -6578,6 +6643,15 @@ typedef struct _mlan_ds_agcs_cfg {
 	 * average packet percentage. */
 	t_u16 min_pkt_percentage;
 } mlan_ds_agcs_cfg;
+
+/** Dynamic LLDE configuration parameters */
+typedef struct _mlan_ds_misc_llde_cfg {
+	/** Dynamic LLDE candidate */
+	t_u8 addr[MLAN_MAC_ADDR_LENGTH];
+	/** Dynamic LLDE status */
+	t_bool enable;
+} mlan_ds_misc_llde_cfg;
+
 #endif /* UAP_SUPPORT */
 
 typedef struct _mlan_ds_ecsa_cfg {
@@ -6665,6 +6739,19 @@ typedef struct _mlan_ftm_session_ctrl {
 	/** Band on which FTM must be started */
 	t_u8 chanBand; /* 0=2.4GHz, 1=5GHz, 2=6GHz */
 } mlan_ftm_session_ctrl;
+
+/** High sensitivity High Linearity control*/
+typedef struct _mlan_ds_hshl_ctrl_cfg {
+	/** hs/hl mode */
+	t_u8 mode;
+	/** timer if in dynamic mode */
+	t_u16 timer_if_dyn;
+	/*Threshold or min value for HL1/2/3*/
+	t_s16 threshold_hl1;
+	t_s16 threshold_hl2;
+	t_s16 threshold_hl3;
+
+} mlan_ds_hshl_ctrl_cfg;
 
 /** Type definition of mlan_ds_misc_cfg for MLAN_IOCTL_MISC_CFG */
 typedef struct _mlan_ds_misc_cfg {
@@ -6847,6 +6934,7 @@ typedef struct _mlan_ds_misc_cfg {
 		mlan_ds_ed_mac_cfg edmac_cfg;
 		mlan_ds_gpio_cfg_ops gpio_cfg_ops;
 		mlan_ds_auth_assoc_timeout_cfg auth_assoc_cfg;
+
 		mlan_ds_foundry_type soc_foundry_type;
 
 		mlan_ds_misc_per_band_txpwr_cap per_band_txpwr_cap;
@@ -6855,12 +6943,16 @@ typedef struct _mlan_ds_misc_cfg {
 #ifdef UAP_SUPPORT
 		/** config AGCS for MLAN_OID_MISC_AGCS_CONFIG */
 		mlan_ds_agcs_cfg agcs_cfg;
+		/** configure dynamic llde */
+		mlan_ds_misc_llde_cfg dyn_llde;
 #endif /* UAP_SUPPORT */
+
 		/** Channel switch cnt cfg */
 		mlan_ds_ecsa_cfg ecsa_cfg;
 		mlan_ds_misc_random_sn random_sn;
 		mlan_ftm_session_cfg ftm_session_cfg;
 		mlan_ftm_session_ctrl ftm_session_ctrl;
+		mlan_ds_hshl_ctrl_cfg hshl_ctrl_cfg;
 	} param;
 } mlan_ds_misc_cfg, *pmlan_ds_misc_cfg;
 

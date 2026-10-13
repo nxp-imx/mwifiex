@@ -1001,12 +1001,14 @@ static t_u8 wlan_is_p2p_connected(pmlan_adapter pmadapter)
 		if (priv) {
 			if (priv->bss_type == MLAN_BSS_TYPE_WIFIDIRECT) {
 				if ((priv->bss_role == MLAN_BSS_ROLE_STA) &&
-				    (priv->media_connected == MTRUE)) {
+				    (wlan_is_link_media_connected(priv) ==
+				     MTRUE)) {
 					LEAVE();
 					return MTRUE;
 				}
 				if ((priv->bss_role == MLAN_BSS_ROLE_UAP) &&
-				    (priv->uap_bss_started == MTRUE)) {
+				    (wlan_is_link_uap_bss_started(priv) ==
+				     MTRUE)) {
 					LEAVE();
 					return MTRUE;
 				}
@@ -1022,13 +1024,14 @@ static t_u8 wlan_is_p2p_connected(pmlan_adapter pmadapter)
  * @brief This function prepares command of hs_cfg.
  *
  * @param pmpriv       A pointer to mlan_private structure
+ * @param link_idx     Link index
  * @param cmd          A pointer to HostCmd_DS_COMMAND structure
  * @param cmd_action   The action: GET or SET
  * @param pdata_buf    A pointer to data buffer
  *
  * @return             MLAN_STATUS_SUCCESS
  */
-static mlan_status wlan_cmd_802_11_hs_cfg(pmlan_private pmpriv,
+static mlan_status wlan_cmd_802_11_hs_cfg(pmlan_private pmpriv, t_u8 link_idx,
 					  HostCmd_DS_COMMAND *cmd,
 					  t_u16 cmd_action,
 					  hs_config_param *pdata_buf)
@@ -1102,7 +1105,8 @@ static mlan_status wlan_cmd_802_11_hs_cfg(pmlan_private pmpriv,
 			PRINTM(MCMND, "min_wake_holdoff=%d\n",
 			       pmadapter->min_wake_holdoff);
 		}
-		if (pmadapter->hs_wake_interval && pmpriv->media_connected &&
+		if (pmadapter->hs_wake_interval &&
+		    wlan_is_link_media_connected(pmpriv) &&
 		    (pmpriv->bss_type == MLAN_BSS_TYPE_STA)) {
 			cmd->size += sizeof(MrvlIEtypes_PsParamsInHs_t);
 			psparam_tlv = (MrvlIEtypes_PsParamsInHs_t *)tlv;
@@ -1372,8 +1376,7 @@ static mlan_status wlan_cmd_802_11_deauthenticate(pmlan_private pmpriv,
 	ENTER();
 
 	cmd->command = wlan_cpu_to_le16(cmd_no);
-	cmd->size = wlan_cpu_to_le16(sizeof(HostCmd_DS_802_11_DEAUTHENTICATE) +
-				     S_DS_GEN);
+	cmd->size = sizeof(HostCmd_DS_802_11_DEAUTHENTICATE) + S_DS_GEN;
 	if (!pdata_buf) {
 		LEAVE();
 		return MLAN_STATUS_FAILURE;
@@ -1398,6 +1401,8 @@ static mlan_status wlan_cmd_802_11_deauthenticate(pmlan_private pmpriv,
 		pdeauth->reason_code = wlan_cpu_to_le16(pdeauth->reason_code);
 	}
 
+	cmd->size = wlan_cpu_to_le16(cmd->size);
+
 	LEAVE();
 	return MLAN_STATUS_SUCCESS;
 }
@@ -1406,6 +1411,7 @@ static mlan_status wlan_cmd_802_11_deauthenticate(pmlan_private pmpriv,
  *  @brief This function prepares command of key_material.
  *
  *  @param pmpriv       A pointer to mlan_private structure
+ *  @param link_idx     link index
  *  @param cmd          A pointer to HostCmd_DS_COMMAND structure
  *  @param cmd_action   The action: GET or SET
  *  @param cmd_oid      OID: ENABLE or DISABLE
@@ -1414,6 +1420,7 @@ static mlan_status wlan_cmd_802_11_deauthenticate(pmlan_private pmpriv,
  *  @return             MLAN_STATUS_SUCCESS or MLAN_STATUS_FAILURE
  */
 static mlan_status wlan_cmd_802_11_key_material(pmlan_private pmpriv,
+						t_u8 link_idx,
 						HostCmd_DS_COMMAND *cmd,
 						t_u16 cmd_action, t_u32 cmd_oid,
 						t_void *pdata_buf)
@@ -1695,8 +1702,12 @@ static mlan_status wlan_cmd_802_11_key_material(pmlan_private pmpriv,
 			~(wlan_cpu_to_le16(KEY_INFO_MCAST_KEY));
 		pkey_material->key_param_set.key_info |=
 			wlan_cpu_to_le16(KEY_INFO_AES_MCAST_IGTK);
-		pkey_material->key_param_set.key_type =
-			KEY_TYPE_ID_BIP_GMAC_256;
+		if (pkey->key_flags & KEY_FLAG_CMAC_256)
+			pkey_material->key_param_set.key_type =
+				KEY_TYPE_ID_BIP_CMAC_256;
+		else
+			pkey_material->key_param_set.key_type =
+				KEY_TYPE_ID_BIP_GMAC_256;
 		pkey_material->key_param_set.key_params.gmac_aes.key_len =
 			wlan_cpu_to_le16(pkey->key_len);
 		memcpy_ext(pmpriv->adapter,
@@ -1814,7 +1825,8 @@ static mlan_status wlan_cmd_eapol_pkt(pmlan_private pmpriv,
 	eapol_pkt->tlv_eapol.header.len = wlan_cpu_to_le16(pmbuf->data_len);
 	memcpy_ext(pmpriv->adapter, eapol_pkt->tlv_eapol.pkt_buf,
 		   pmbuf->pbuf + pmbuf->data_offset, pmbuf->data_len,
-		   pmbuf->data_len);
+		   MRVDRV_SIZE_OF_CMD_BUFFER -
+			   (sizeof(HostCmd_DS_EAPOL_PKT) + S_DS_GEN));
 	cmd->size += pmbuf->data_len;
 	cmd->size = wlan_cpu_to_le16(cmd->size);
 
@@ -2196,13 +2208,14 @@ static mlan_status wlan_cmd_tdls_config(pmlan_private pmpriv,
  *  @brief This function prepares command of TDLS create/config/delete
  *
  *  @param pmpriv       A pointer to mlan_private structure
+ *  @param link_idx     Link index
  *  @param cmd          A pointer to HostCmd_DS_COMMAND structure
  *  @param cmd_action   The action: GET or SET
  *  @param pdata_buf	A pointer to data buffer
  *
  *  @return             MLAN_STATUS_SUCCESS or MLAN_STATUS_FAILURE
  */
-static mlan_status wlan_cmd_tdls_oper(pmlan_private pmpriv,
+static mlan_status wlan_cmd_tdls_oper(pmlan_private pmpriv, t_u8 link_idx,
 				      HostCmd_DS_COMMAND *cmd, t_u16 cmd_action,
 				      t_void *pdata_buf)
 {
@@ -2219,7 +2232,7 @@ static mlan_status wlan_cmd_tdls_oper(pmlan_private pmpriv,
 	MrvlIEtypes_RsnParamSet_t *Rsn_ie = MNULL;
 	MrvlIETypes_qosinfo_t *qos_info = MNULL;
 	MrvlIETypes_LinkIDElement_t *LinkID = MNULL;
-	BSSDescriptor_t *pbss_desc = &pmpriv->curr_bss_params.bss_descriptor;
+	BSSDescriptor_t *pbss_desc = MNULL;
 	MrvlIETypes_VHTCap_t *VHTcap_tlv = MNULL;
 	MrvlIETypes_VHTOprat_t *VHTOper_tlv = MNULL;
 	MrvlIETypes_AID_t *AidInfo = MNULL;
@@ -2237,6 +2250,9 @@ static mlan_status wlan_cmd_tdls_oper(pmlan_private pmpriv,
 		LEAVE();
 		return MLAN_STATUS_FAILURE;
 	}
+
+	pbss_desc = &pmpriv->links[link_idx].curr_bss_params.bss_descriptor;
+
 	tdls_oper = (mlan_ds_misc_tdls_oper *)pdata_buf;
 	ptdls_oper->reason = 0;
 	memcpy_ext(pmpriv->adapter, ptdls_oper->peer_mac, tdls_oper->peer_mac,
@@ -3741,17 +3757,18 @@ mlan_status wlan_cmd_secure_host(pmlan_private pmpriv, HostCmd_DS_COMMAND *cmd,
 /**
  *  @brief This function prepare the command before sending to firmware.
  *
- *  @param priv       A pointer to mlan_private structure
+ *  @param priv         A pointer to mlan_private structure
+ *  @param link_idx     Link index
  *  @param cmd_no       Command number
  *  @param cmd_action   Command action: GET or SET
  *  @param cmd_oid      Cmd oid: treated as sub command
  *  @param pioctl_buf   A pointer to MLAN IOCTL Request buffer
  *  @param pdata_buf    A pointer to information buffer
- *  @param pcmd_buf      A pointer to cmd buf
+ *  @param pcmd_buf     A pointer to cmd buf
  *
  *  @return             MLAN_STATUS_SUCCESS or MLAN_STATUS_FAILURE
  */
-mlan_status wlan_ops_sta_prepare_cmd(t_void *priv, t_u16 cmd_no,
+mlan_status wlan_ops_sta_prepare_cmd(t_void *priv, t_u8 link_idx, t_u16 cmd_no,
 				     t_u16 cmd_action, t_u32 cmd_oid,
 				     t_void *pioctl_buf, t_void *pdata_buf,
 				     t_void *pcmd_buf)
@@ -3785,7 +3802,8 @@ mlan_status wlan_ops_sta_prepare_cmd(t_void *priv, t_u16 cmd_no,
 					   pdata_buf);
 		break;
 	case HostCmd_CMD_802_11_MAC_ADDRESS:
-		ret = wlan_cmd_802_11_mac_address(pmpriv, cmd_ptr, cmd_action);
+		ret = wlan_cmd_802_11_mac_address(pmpriv, link_idx, cmd_ptr,
+						  cmd_action);
 		break;
 	case HostCmd_CMD_MAC_MULTICAST_ADR:
 		ret = wlan_cmd_mac_multicast_adr(pmpriv, cmd_ptr, cmd_action,
@@ -3812,7 +3830,8 @@ mlan_status wlan_ops_sta_prepare_cmd(t_void *priv, t_u16 cmd_no,
 					      (t_u16)cmd_oid, pdata_buf);
 		break;
 	case HostCmd_CMD_802_11_HS_CFG_ENH:
-		ret = wlan_cmd_802_11_hs_cfg(pmpriv, cmd_ptr, cmd_action,
+		ret = wlan_cmd_802_11_hs_cfg(pmpriv, link_idx, cmd_ptr,
+					     cmd_action,
 					     (hs_config_param *)pdata_buf);
 		break;
 	case HostCmd_CMD_802_11_FW_WAKE_METHOD:
@@ -3865,7 +3884,8 @@ mlan_status wlan_ops_sta_prepare_cmd(t_void *priv, t_u16 cmd_no,
 		ret = wlan_cmd_802_11_bg_scan_query(pmpriv, cmd_ptr, pdata_buf);
 		break;
 	case HostCmd_CMD_802_11_ASSOCIATE:
-		ret = wlan_cmd_802_11_associate(pmpriv, cmd_ptr, pdata_buf);
+		ret = wlan_cmd_802_11_associate(pmpriv, link_idx, cmd_ptr,
+						pioctl_buf, pdata_buf);
 		break;
 	case HostCmd_CMD_802_11_DEAUTHENTICATE:
 	case HostCmd_CMD_802_11_DISASSOCIATE:
@@ -3971,11 +3991,13 @@ mlan_status wlan_ops_sta_prepare_cmd(t_void *priv, t_u16 cmd_no,
 		ret = wlan_cmd_11n_delba(pmpriv, cmd_ptr, pdata_buf);
 		break;
 	case HostCmd_CMD_11N_ADDBA_RSP:
-		ret = wlan_cmd_11n_addba_rspgen(pmpriv, cmd_ptr, pdata_buf);
+		ret = wlan_cmd_11n_addba_rspgen(pmpriv, link_idx, cmd_ptr,
+						pdata_buf);
 		break;
 	case HostCmd_CMD_802_11_KEY_MATERIAL:
-		ret = wlan_cmd_802_11_key_material(pmpriv, cmd_ptr, cmd_action,
-						   cmd_oid, pdata_buf);
+		ret = wlan_cmd_802_11_key_material(pmpriv, link_idx, cmd_ptr,
+						   cmd_action, cmd_oid,
+						   pdata_buf);
 		break;
 	case HostCmd_CMD_GTK_REKEY_OFFLOAD_CFG:
 		ret = wlan_cmd_gtk_rekey_offload(pmpriv, cmd_ptr, cmd_action,
@@ -4002,7 +4024,8 @@ mlan_status wlan_ops_sta_prepare_cmd(t_void *priv, t_u16 cmd_no,
 	case HostCmd_CMD_802_11_TPC_INFO:
 	case HostCmd_CMD_802_11_CHAN_SW_ANN:
 	case HostCmd_CMD_CHAN_REPORT_REQUEST:
-		ret = wlan_11h_cmd_process(pmpriv, cmd_ptr, pdata_buf);
+		ret = wlan_11h_cmd_process(pmpriv, link_idx, cmd_ptr,
+					   pdata_buf);
 		break;
 	case HostCmd_CMD_RECONFIGURE_TX_BUFF:
 		ret = wlan_cmd_recfg_tx_buf(pmpriv, cmd_ptr, cmd_action,
@@ -4069,7 +4092,7 @@ mlan_status wlan_ops_sta_prepare_cmd(t_void *priv, t_u16 cmd_no,
 					   pdata_buf);
 		break;
 	case HostCmd_CMD_TDLS_OPERATION:
-		ret = wlan_cmd_tdls_oper(pmpriv, cmd_ptr, cmd_action,
+		ret = wlan_cmd_tdls_oper(pmpriv, link_idx, cmd_ptr, cmd_action,
 					 pdata_buf);
 		break;
 	case HostCmd_CMD_802_11_SCAN_EXT:
@@ -4386,6 +4409,7 @@ mlan_status wlan_ops_sta_prepare_cmd(t_void *priv, t_u16 cmd_no,
 		ret = wlan_cmd_auth_assoc_timeout_cfg(pmpriv, cmd_ptr,
 						      cmd_action, pdata_buf);
 		break;
+
 	case HostCmd_CMD_DS_GET_FOUNDRY_TYPE:
 		ret = wlan_cmd_get_foundry_type(pmpriv, cmd_ptr, cmd_action);
 		break;
@@ -4398,6 +4422,11 @@ mlan_status wlan_ops_sta_prepare_cmd(t_void *priv, t_u16 cmd_no,
 		ret = wlan_cmd_secure_host(pmpriv, cmd_ptr, pdata_buf);
 		break;
 #endif
+
+	case HostCmd_CMD_HSHL_CTRL:
+		ret = wlan_cmd_hshl_ctrl(pmpriv, cmd_ptr, cmd_action,
+					 pdata_buf);
+		break;
 
 	default:
 		PRINTM(MERROR, "PREP_CMD: unknown command- %#x\n", cmd_no);
@@ -4437,8 +4466,9 @@ mlan_status wlan_ops_sta_init_cmd(t_void *priv, t_u8 first_bss)
 	}
 
 	/* get tx rate */
-	ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_TX_RATE_CFG,
-			       HostCmd_ACT_GEN_GET, 0, MNULL, MNULL);
+	ret = wlan_prepare_cmd(pmpriv, DEFAULT_LINK_IDX,
+			       HostCmd_CMD_TX_RATE_CFG, HostCmd_ACT_GEN_GET, 0,
+			       MNULL, MNULL);
 	if (ret) {
 		ret = MLAN_STATUS_FAILURE;
 		goto done;
@@ -4446,7 +4476,8 @@ mlan_status wlan_ops_sta_init_cmd(t_void *priv, t_u8 first_bss)
 	pmpriv->data_rate = 0;
 
 	/* get tx power */
-	ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_802_11_RF_TX_POWER,
+	ret = wlan_prepare_cmd(pmpriv, DEFAULT_LINK_IDX,
+			       HostCmd_CMD_802_11_RF_TX_POWER,
 			       HostCmd_ACT_GEN_GET, 0, MNULL, MNULL);
 	if (ret) {
 		ret = MLAN_STATUS_FAILURE;
@@ -4459,18 +4490,18 @@ mlan_status wlan_ops_sta_init_cmd(t_void *priv, t_u8 first_bss)
 	else
 		amsdu_aggr_ctrl.enable = MLAN_ACT_ENABLE;
 	/* Send request to firmware */
-	ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_AMSDU_AGGR_CTRL,
-			       HostCmd_ACT_GEN_SET, 0, MNULL,
-			       (t_void *)&amsdu_aggr_ctrl);
+	ret = wlan_prepare_cmd(pmpriv, DEFAULT_LINK_IDX,
+			       HostCmd_CMD_AMSDU_AGGR_CTRL, HostCmd_ACT_GEN_SET,
+			       0, MNULL, (t_void *)&amsdu_aggr_ctrl);
 	if (ret) {
 		ret = MLAN_STATUS_FAILURE;
 		goto done;
 	}
 	/* MAC Control must be the last command in init_fw */
 	/* set MAC Control */
-	ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_MAC_CONTROL,
-			       HostCmd_ACT_GEN_SET, 0, MNULL,
-			       &pmpriv->curr_pkt_filter);
+	ret = wlan_prepare_cmd(pmpriv, DEFAULT_LINK_IDX,
+			       HostCmd_CMD_MAC_CONTROL, HostCmd_ACT_GEN_SET, 0,
+			       MNULL, &pmpriv->curr_pkt_filter);
 	if (ret) {
 		ret = MLAN_STATUS_FAILURE;
 		goto done;
@@ -4480,7 +4511,8 @@ mlan_status wlan_ops_sta_init_cmd(t_void *priv, t_u8 first_bss)
 
 	if (first_bss == MFALSE) {
 		/* Get MAC address */
-		ret = wlan_prepare_cmd(pmpriv, HostCmd_CMD_802_11_MAC_ADDRESS,
+		ret = wlan_prepare_cmd(pmpriv, DEFAULT_LINK_IDX,
+				       HostCmd_CMD_802_11_MAC_ADDRESS,
 				       HostCmd_ACT_GEN_GET, 0, MNULL, MNULL);
 		if (ret) {
 			ret = MLAN_STATUS_FAILURE;

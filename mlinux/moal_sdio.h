@@ -181,6 +181,10 @@
 #define SDUARTIW610_COMBO_FW_NAME "nxp/sduart_iw610.bin.se"
 #define SDUARTSPIIW610_COMBO_FW_NAME "nxp/sduartspi_iw610.bin.se"
 #define SDIW610_DEFAULT_WLAN_FW_NAME "nxp/sd_iw610.bin.se"
+
+#define SDSDIW610_COMBO_FW_NAME "nxp/sdsd_iw610.bin.se"
+#define SDSDSPIIW610_COMBO_FW_NAME "nxp/sdsdspi_iw610.bin.se"
+
 #endif /* SDIW610 */
 
 /********************************************************

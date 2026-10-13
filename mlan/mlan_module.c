@@ -59,12 +59,16 @@ EXPORT_SYMBOL(mlan_hs_callback);
 #endif /* SDIO || PCIE */
 
 EXPORT_SYMBOL(mlan_pm_wakeup_card);
+EXPORT_SYMBOL(mlan_get_eapol_msg_type);
 EXPORT_SYMBOL(mlan_is_main_process_running);
 #ifdef PCIE
 EXPORT_SYMBOL(mlan_set_int_mode);
 #endif
 EXPORT_SYMBOL(mlan_disable_host_int);
 EXPORT_SYMBOL(mlan_enable_host_int);
+#ifdef UAP_SUPPORT
+EXPORT_SYMBOL(mlan_is_llde_sta);
+#endif
 
 MODULE_DESCRIPTION("M-WLAN MLAN Driver");
 MODULE_AUTHOR("NXP");

@@ -33,8 +33,16 @@
  ********************************************************
  */
 
+/* frmctl + durationid */
+#define PACKET_ADDR1_POS (2 + 2)
+/* frmctl + durationid + addr1 */
+#define PACKET_ADDR2_POS (2 + 2 + 6)
+/* frmctl + durationid + addr1 + addr2 */
+#define PACKET_ADDR3_POS (2 + 2 + 6 + 6)
 /* frmctl + durationid + addr1 + addr2 + addr3 + seqctl */
 #define PACKET_ADDR4_POS (2 + 2 + 6 + 6 + 6 + 2)
+/** EAPOL_M4_WAIT_TIMEOUT */
+#define EAPOL_M4_TX_WAIT_TIMEOUT_MS 1000
 
 /** Supported rates to be advertised to the cfg80211 */
 static struct ieee80211_rate cfg80211_rates[] = {
@@ -256,12 +264,12 @@ extern const struct net_device_ops woal_netdev_ops;
  */
 #ifdef UAP_SUPPORT
 #if CFG80211_VERSION_CODE < KERNEL_VERSION(4, 20, 0)
-int woal_11ax_cfg(moal_private *priv, t_u8 action, mlan_ds_11ax_he_cfg *he_cfg,
-		  t_u8 wait_option);
+int woal_11ax_cfg(moal_private *priv, t_u8 link_idx, t_u8 action,
+		  mlan_ds_11ax_he_cfg *he_cfg, t_u8 wait_option);
 #endif
 #endif
 
-static t_u8 *woal_remove_11ax_ies(moal_private *priv, const t_u8 *ie, t_u8 len,
+static t_u8 *woal_remove_11ax_ies(moal_private *priv, const t_u8 *ie, t_u32 len,
 				  t_u8 *new_ie_len, t_u32 ie_out_len,
 				  t_u8 *skipped_len);
 
@@ -373,10 +381,11 @@ woal_get_ieee80211_channel(moal_private *priv, chan_band_info *pchan_info)
  *  @brief Get current frequency of active interface
  *
  *  @param priv        A pointer to moal_private
+ *  @param link_idx    link index
  *
- *  @return              channel frequency
+ *  @return            channel frequency
  */
-int woal_get_active_intf_freq(moal_private *priv)
+int woal_get_active_intf_freq(moal_private *priv, t_u8 link_idx)
 {
 #ifdef WIFI_DIRECT_SUPPORT
 #if CFG80211_VERSION_CODE >= WIFI_DIRECT_KERNEL_VERSION
@@ -387,16 +396,17 @@ int woal_get_active_intf_freq(moal_private *priv)
 #endif
 
 #ifdef UAP_SUPPORT
-	if (priv->bss_role == MLAN_BSS_ROLE_UAP && priv->bss_started &&
-	    priv->uap_host_based) {
+	if (priv->bss_role == MLAN_BSS_ROLE_UAP &&
+	    priv->links[link_idx].bss_started && priv->uap_host_based) {
 #if KERNEL_VERSION(3, 8, 0) <= CFG80211_VERSION_CODE
-		return priv->chan.chan->center_freq;
+		return priv->links[link_idx].chan.chan->center_freq;
 #endif
 	}
 #endif
 #ifdef STA_SUPPORT
 	if (priv->bss_role == MLAN_BSS_ROLE_STA &&
-	    priv->media_connected == MTRUE && priv->sme_current.ssid_len) {
+	    priv->links[link_idx].media_connected == MTRUE &&
+	    priv->sme_current.ssid_len) {
 		return priv->conn_chan.center_freq;
 	}
 #endif
@@ -410,15 +420,17 @@ int woal_get_active_intf_freq(moal_private *priv)
 				    MLAN_BSS_TYPE_WIFIDIRECT) {
 				pmpriv = handle->priv[i];
 				if (pmpriv->bss_role == MLAN_BSS_ROLE_STA &&
-				    pmpriv->media_connected == MTRUE &&
+				    pmpriv->links[link_idx].media_connected ==
+					    MTRUE &&
 				    pmpriv->sme_current.ssid_len) {
 					return pmpriv->conn_chan.center_freq;
 				}
 				if (pmpriv->bss_role == MLAN_BSS_ROLE_UAP &&
-				    pmpriv->bss_started &&
+				    pmpriv->links[link_idx].bss_started &&
 				    pmpriv->uap_host_based) {
 #if KERNEL_VERSION(3, 8, 0) <= CFG80211_VERSION_CODE
-					return pmpriv->chan.chan->center_freq;
+					return pmpriv->links[link_idx]
+						.chan.chan->center_freq;
 #endif
 				}
 			}
@@ -434,12 +446,14 @@ int woal_get_active_intf_freq(moal_private *priv)
  *  @brief Get receive frequency from FW RX INFO.
  *
  *  @param priv         A pointer to moal_private
+ *  @param link_idx     link index
  *  @param band_config  band_config
  *  @param chan_num     channel num
  *
- *  @return              channel frequency
+ *  @return             channel frequency
  */
-int woal_get_rx_freq(moal_private *priv, t_u8 band_config, t_u8 chan_num)
+int woal_get_rx_freq(moal_private *priv, t_u8 link_idx, t_u8 band_config,
+		     t_u8 chan_num)
 {
 	int freq = 0;
 	Band_Config_t bandcfg;
@@ -463,7 +477,7 @@ int woal_get_rx_freq(moal_private *priv, t_u8 band_config, t_u8 chan_num)
 	if (priv->phandle->remain_on_channel)
 		return priv->phandle->chan.center_freq;
 #endif
-	freq = woal_get_active_intf_freq(priv);
+	freq = woal_get_active_intf_freq(priv, link_idx);
 	return freq;
 }
 
@@ -534,6 +548,33 @@ t_u8 woal_band_cfg_to_ieee_band(t_u32 band)
 }
 
 /**
+ *  @brief Convert bss band to channel band
+ *
+ *  @param bss_band   bss band bit mask
+ *
+ *  @return           channel band
+ */
+t_u8 woal_bss_band_to_chan_band(t_u16 bss_band)
+{
+	t_u8 chan_band = BAND_2GHZ;
+
+	ENTER();
+
+	if (bss_band == BAND_6G)
+		chan_band = BAND_6GHZ;
+
+	if (bss_band == BAND_A)
+		chan_band = BAND_5GHZ;
+
+	if (bss_band == BAND_G)
+		chan_band = BAND_2GHZ;
+
+	LEAVE();
+
+	return chan_band;
+}
+
+/**
  *  @brief Convert IEEE band type to radio_type
  *
  *  @param ieeeband     IEEE band
@@ -581,7 +622,7 @@ void woal_cfg80211_stop_iface(moal_handle *handle)
 	for (i = 0; i < handle->priv_num; i++) {
 		if (handle->priv[i] &&
 		    (GET_BSS_ROLE(handle->priv[i]) == MLAN_BSS_ROLE_UAP) &&
-		    handle->priv[i]->bss_started == MTRUE) {
+		    moal_is_link_bss_started(handle->priv[i]) == MTRUE) {
 			PRINTM(MMSG, "stop iface, bss role:%d %s\n",
 			       GET_BSS_ROLE(handle->priv[i]),
 			       handle->priv[i]->netdev->name);
@@ -598,6 +639,7 @@ void woal_cfg80211_stop_iface(moal_handle *handle)
  *  @brief Set/Enable encryption key
  *
  *  @param priv             A pointer to moal_private structure
+ *  @param link_idx         Link index
  *  @param is_enable_wep    Enable WEP default key
  *  @param cipher           Cipher suite selector
  *  @param key              A pointer to key
@@ -612,21 +654,22 @@ void woal_cfg80211_stop_iface(moal_handle *handle)
  *
  *  @return                 MLAN_STATUS_SUCCESS -- success, otherwise fail
  */
-mlan_status woal_cfg80211_set_key(moal_private *priv, t_u8 is_enable_wep,
-				  t_u32 cipher, const t_u8 *key, int key_len,
-				  const t_u8 *seq, int seq_len, t_u8 key_index,
-				  const t_u8 *addr, int disable, t_u8 pairwise,
-				  t_u8 wait_option)
+mlan_status woal_cfg80211_set_key(moal_private *priv, t_u8 link_idx,
+				  t_u8 is_enable_wep, t_u32 cipher,
+				  const t_u8 *key, int key_len, const t_u8 *seq,
+				  int seq_len, t_u8 key_index, const t_u8 *addr,
+				  int disable, t_u8 pairwise, t_u8 wait_option)
 {
 	mlan_ioctl_req *req = NULL;
 	mlan_ds_sec_cfg *sec = NULL;
 	mlan_status ret = MLAN_STATUS_SUCCESS;
 	t_u8 bcast_addr[] = {0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
-
+	t_u8 is_ptk = MFALSE;
 	ENTER();
 
 	if (cipher == WLAN_CIPHER_SUITE_FILS_PSK) {
-		ret = woal_set_psk_11ai(priv, wait_option, addr, key, key_len);
+		ret = woal_set_psk_11ai(priv, link_idx, wait_option, addr, key,
+					key_len);
 		return ret;
 	}
 
@@ -670,6 +713,7 @@ mlan_status woal_cfg80211_set_key(moal_private *priv, t_u8 is_enable_wep,
 	sec->sub_command = MLAN_OID_SEC_CFG_ENCRYPT_KEY;
 	req->req_id = MLAN_IOCTL_SEC_CFG;
 	req->action = MLAN_ACT_SET;
+	req->link_idx = link_idx;
 
 	if (is_enable_wep) {
 		sec->param.encrypt_key.key_index = key_index;
@@ -690,6 +734,7 @@ mlan_status woal_cfg80211_set_key(moal_private *priv, t_u8 is_enable_wep,
 		    cipher != WLAN_CIPHER_SUITE_BIP_GMAC_128 &&
 		    cipher != WLAN_CIPHER_SUITE_BIP_GMAC_256 &&
 		    cipher != WLAN_CIPHER_SUITE_GCMP_256 &&
+		    cipher != WLAN_CIPHER_SUITE_BIP_CMAC_256 &&
 #endif
 		    cipher != WLAN_CIPHER_SUITE_CCMP) {
 			PRINTM(MERROR, "Invalid cipher suite specified\n");
@@ -727,10 +772,14 @@ mlan_status woal_cfg80211_set_key(moal_private *priv, t_u8 is_enable_wep,
 				if (!pairwise)
 					sec->param.encrypt_key.key_flags =
 						KEY_FLAG_GROUP_KEY;
-				else
+				else {
 #endif
 					sec->param.encrypt_key.key_flags =
 						KEY_FLAG_SET_TX_KEY;
+					is_ptk = MTRUE;
+#if KERNEL_VERSION(2, 6, 36) < CFG80211_VERSION_CODE
+				}
+#endif
 			}
 		} else {
 			moal_memcpy_ext(priv->phandle,
@@ -766,13 +815,20 @@ mlan_status woal_cfg80211_set_key(moal_private *priv, t_u8 is_enable_wep,
 
 		if (cipher == WLAN_CIPHER_SUITE_AES_CMAC
 #if KERNEL_VERSION(4, 0, 0) <= CFG80211_VERSION_CODE
+		    || cipher == WLAN_CIPHER_SUITE_BIP_CMAC_256
+#endif
+#if KERNEL_VERSION(4, 0, 0) <= CFG80211_VERSION_CODE
 		    || cipher == WLAN_CIPHER_SUITE_BIP_GMAC_128 ||
 		    cipher == WLAN_CIPHER_SUITE_BIP_GMAC_256
 #endif
 		) {
 			sec->param.encrypt_key.key_flags |=
 				KEY_FLAG_AES_MCAST_IGTK;
-
+#if KERNEL_VERSION(4, 0, 0) <= CFG80211_VERSION_CODE
+			if (cipher == WLAN_CIPHER_SUITE_BIP_CMAC_256)
+				sec->param.encrypt_key.key_flags |=
+					KEY_FLAG_CMAC_256;
+#endif
 #if KERNEL_VERSION(4, 0, 0) <= CFG80211_VERSION_CODE
 			if (cipher == WLAN_CIPHER_SUITE_BIP_GMAC_128)
 				sec->param.encrypt_key.key_flags |=
@@ -795,7 +851,6 @@ mlan_status woal_cfg80211_set_key(moal_private *priv, t_u8 is_enable_wep,
 					sec->param.encrypt_key.mac_addr, addr,
 					ETH_ALEN, MLAN_MAC_ADDR_LENGTH);
 	}
-
 	/* Send IOCTL request to MLAN */
 	ret = woal_request_ioctl(priv, req, wait_option);
 
@@ -807,9 +862,66 @@ done:
 }
 
 /**
+ *  @brief Set/Enable encryption key by link index
+ *
+ *  @param priv             A pointer to moal_private structure
+ *  @param link_idx         link index
+ *  @param is_enable_wep    Enable WEP default key
+ *  @param cipher           Cipher suite selector
+ *  @param key              A pointer to key
+ *  @param key_len          Key length
+ *  @param seq              A pointer to sequence
+ *  @param seq_len          Sequence length
+ *  @param key_index        Key index
+ *  @param mac_addr         MAC address (NULL for group key)
+ *  @param disable          Key disabled or not
+ *  @param pairwise         pairwise flag
+ *  @param wait_option      wait option
+ *
+ *  @return                 MLAN_STATUS_SUCCESS -- success, otherwise fail
+ */
+static mlan_status woal_cfg80211_set_link_key(moal_private *priv, t_u8 link_idx,
+					      t_u8 is_enable_wep, t_u32 cipher,
+					      const t_u8 *key, int key_len,
+					      const t_u8 *seq, int seq_len,
+					      t_u8 key_index,
+					      const t_u8 *mac_addr, int disable,
+					      t_u8 pairwise, t_u8 wait_option)
+{
+	mlan_status ret = MLAN_STATUS_SUCCESS;
+
+	ENTER();
+
+#if KERNEL_VERSION(2, 6, 36) < CFG80211_VERSION_CODE
+	if (mac_addr)
+		PRINTM(MCMND,
+		       "wlan[%d]: %s key_index=%d pairwise=%d " MACSTR
+		       " cipher=0x%x key_len=%d seq_len=%d\n",
+		       link_idx, (!disable) ? "set_key" : "del_key", key_index,
+		       pairwise, MAC2STR(mac_addr), cipher, key_len, seq_len);
+	else
+		PRINTM(MCMND,
+		       "wlan[%d]: %s key_index=%d pairwise=%d cipher=0x%x key_len=%d seq_len=%d\n",
+		       link_idx, (!disable) ? "set_key" : "del_key", key_index,
+		       pairwise, cipher, key_len, seq_len);
+#endif
+	ret = woal_cfg80211_set_key(priv, link_idx, 0, cipher, key, key_len,
+				    seq, seq_len, key_index, mac_addr, disable,
+				    pairwise, wait_option);
+
+	if (ret == MLAN_STATUS_FAILURE)
+		PRINTM(MERROR, "wlan[%d]: Error %s the crypto keys\n", link_idx,
+		       (!disable) ? "adding" : "deleting");
+
+	LEAVE();
+	return ret;
+}
+
+/**
  * @brief Set/Enable the WEP key to driver
  *
  * @param priv      A pointer to moal_private structure
+ * @param link_idx  Link index
  * @param key       A pointer to key data
  * @param key_len   Length of the key data
  * @param index     Key index
@@ -817,8 +929,8 @@ done:
  *
  * @return          MLAN_STATUS_SUCCESS or MLAN_STATUS_FAILURE
  */
-mlan_status woal_cfg80211_set_wep_keys(moal_private *priv, const t_u8 *key,
-				       int key_len, t_u8 index,
+mlan_status woal_cfg80211_set_wep_keys(moal_private *priv, t_u8 link_idx,
+				       const t_u8 *key, int key_len, t_u8 index,
 				       t_u8 wait_option)
 {
 	mlan_status ret = MLAN_STATUS_SUCCESS;
@@ -831,14 +943,16 @@ mlan_status woal_cfg80211_set_wep_keys(moal_private *priv, const t_u8 *key,
 			cipher = WLAN_CIPHER_SUITE_WEP40;
 		else
 			cipher = WLAN_CIPHER_SUITE_WEP104;
-		ret = woal_cfg80211_set_key(priv, 0, cipher, key, key_len, NULL,
-					    0, index, NULL, 0, 0, wait_option);
+		ret = woal_cfg80211_set_key(priv, link_idx, 0, cipher, key,
+					    key_len, NULL, 0, index, NULL, 0, 0,
+					    wait_option);
 	} else {
 		/* No key provided so it is enable key. We
 		 * want to just set the transmit key index
 		 */
-		ret = woal_cfg80211_set_key(priv, 1, cipher, key, key_len, NULL,
-					    0, index, NULL, 0, 0, wait_option);
+		ret = woal_cfg80211_set_key(priv, link_idx, 1, cipher, key,
+					    key_len, NULL, 0, index, NULL, 0, 0,
+					    wait_option);
 	}
 	if (ret != MLAN_STATUS_SUCCESS)
 		PRINTM(MERROR, "woal_cfg80211_set_wep_keys Fail\n");
@@ -851,17 +965,19 @@ mlan_status woal_cfg80211_set_wep_keys(moal_private *priv, const t_u8 *key,
  * @brief clear all mgmt ies
  *
  * @param priv              A pointer to moal private structure
+ * @param link_idx          link index
  * @param wait_option       wait_option
  * @return                  N/A
  */
-void woal_clear_all_mgmt_ies(moal_private *priv, t_u8 wait_option)
+void woal_clear_all_mgmt_ies(moal_private *priv, t_u8 link_idx,
+			     t_u8 wait_option)
 {
 	t_u16 mask = 0;
 	/* clear BEACON WPS/P2P IE */
 	if (priv->beacon_wps_index != MLAN_CUSTOM_IE_AUTO_IDX_MASK) {
 		PRINTM(MCMND, "Clear BEACON WPS ie\n");
 		if (woal_cfg80211_mgmt_frame_ie(
-			    priv, NULL, 0, NULL, 0, NULL, 0, NULL, 0,
+			    priv, link_idx, NULL, 0, NULL, 0, NULL, 0, NULL, 0,
 			    MGMT_MASK_BEACON_WPS_P2P, wait_option))
 			PRINTM(MERROR, "%s: clear beacon wps ie failed\n",
 			       __func__);
@@ -870,7 +986,7 @@ void woal_clear_all_mgmt_ies(moal_private *priv, t_u8 wait_option)
 	if (priv->assocresp_qos_map_index != MLAN_CUSTOM_IE_AUTO_IDX_MASK) {
 		PRINTM(MCMND, "Clear associate response QOS map ie\n");
 		if (woal_cfg80211_mgmt_frame_ie(
-			    priv, NULL, 0, NULL, 0, NULL, 0, NULL, 0,
+			    priv, link_idx, NULL, 0, NULL, 0, NULL, 0, NULL, 0,
 			    MGMT_MASK_ASSOC_RESP_QOS_MAP, wait_option))
 			PRINTM(MERROR,
 			       "%s: Clear associate response QOS map ie failed\n",
@@ -895,8 +1011,9 @@ void woal_clear_all_mgmt_ies(moal_private *priv, t_u8 wait_option)
 		       priv->beacon_index, priv->probereq_index,
 		       priv->proberesp_index, priv->assocresp_index,
 		       priv->proberesp_p2p_index, priv->beacon_vendor_index);
-		if (woal_cfg80211_mgmt_frame_ie(priv, NULL, 0, NULL, 0, NULL, 0,
-						NULL, 0, mask, wait_option))
+		if (woal_cfg80211_mgmt_frame_ie(priv, link_idx, NULL, 0, NULL,
+						0, NULL, 0, NULL, 0, mask,
+						wait_option))
 			PRINTM(MERROR, "%s: Clear ies failed, mask=0x%x\n",
 			       __func__, mask);
 	}
@@ -906,6 +1023,21 @@ void woal_clear_all_mgmt_ies(moal_private *priv, t_u8 wait_option)
 	priv->assocresp_index = MLAN_CUSTOM_IE_AUTO_IDX_MASK;
 	priv->proberesp_p2p_index = MLAN_CUSTOM_IE_AUTO_IDX_MASK;
 	priv->beacon_vendor_index = MLAN_CUSTOM_IE_AUTO_IDX_MASK;
+}
+
+/**
+ * @brief clear all mgmt ies for all link(s)
+ *
+ * @param priv              A pointer to moal private structure
+ * @param wait_option       wait_option
+ * @return                  N/A
+ */
+void woal_clear_links_all_mgmt_ies(moal_private *priv, t_u8 wait_option)
+{
+	int i = 0;
+
+	for (i = 0; i < MLAN_MAX_LINK_NUM; i++)
+		woal_clear_all_mgmt_ies(priv, i, wait_option);
 }
 
 #if defined(STA_SUPPORT) && defined(UAP_SUPPORT)
@@ -950,7 +1082,7 @@ int woal_cfg80211_bss_role_cfg(moal_private *priv, t_u16 action, t_u8 *bss_role)
 			goto done;
 		}
 		/* clear the mgmt ies */
-		woal_clear_all_mgmt_ies(priv, MOAL_IOCTL_WAIT);
+		woal_clear_links_all_mgmt_ies(priv, MOAL_IOCTL_WAIT);
 		/* Initialize private structures */
 		woal_init_priv(priv, MOAL_IOCTL_WAIT);
 
@@ -1251,7 +1383,7 @@ int woal_cfg80211_deinit_p2p(moal_private *priv)
 	/* unregister mgmt frame from FW */
 	if (priv->mgmt_subtype_mask) {
 		priv->mgmt_subtype_mask = 0;
-		if (woal_reg_rx_mgmt_ind(priv, MLAN_ACT_SET,
+		if (woal_reg_rx_mgmt_ind(priv, DEFAULT_LINK_IDX, MLAN_ACT_SET,
 					 &priv->mgmt_subtype_mask,
 					 MOAL_IOCTL_WAIT)) {
 			PRINTM(MERROR,
@@ -1644,8 +1776,9 @@ int woal_cfg80211_change_virtual_intf(struct wiphy *wiphy,
 			if (priv->probereq_index !=
 			    MLAN_CUSTOM_IE_AUTO_IDX_MASK)
 				if (woal_cfg80211_mgmt_frame_ie(
-					    priv, NULL, 0, NULL, 0, NULL, 0,
-					    NULL, 0, MGMT_MASK_PROBE_REQ,
+					    priv, DEFAULT_LINK_IDX, NULL, 0,
+					    NULL, 0, NULL, 0, NULL, 0,
+					    MGMT_MASK_PROBE_REQ,
 					    MOAL_IOCTL_WAIT))
 					PRINTM(MERROR,
 					       "%s: Clear probe req ie failed\n",
@@ -1751,7 +1884,8 @@ int woal_cfg80211_set_wiphy_params(struct wiphy *wiphy,
 		    (changed & WIPHY_PARAM_FRAG_THRESHOLD) ||
 		    (changed &
 		     (WIPHY_PARAM_RETRY_LONG | WIPHY_PARAM_RETRY_SHORT))) {
-			if (woal_set_get_sys_config(priv, MLAN_ACT_SET,
+			if (woal_set_get_sys_config(priv, DEFAULT_LINK_IDX,
+						    MLAN_ACT_SET,
 						    MOAL_IOCTL_WAIT, sys_cfg)) {
 				kfree(sys_cfg);
 				goto fail;
@@ -1843,6 +1977,8 @@ int woal_cfg80211_add_key(struct wiphy *wiphy,
 #endif
 	moal_private *priv = (moal_private *)woal_get_netdev_priv(netdev);
 	t_u8 pairwise_key = MFALSE;
+	int ret = 0;
+	t_u8 link_idx = DEFAULT_LINK_IDX;
 
 	ENTER();
 	if (priv->ft_pre_connect) {
@@ -1856,34 +1992,59 @@ int woal_cfg80211_add_key(struct wiphy *wiphy,
 #if KERNEL_VERSION(2, 6, 36) < CFG80211_VERSION_CODE
 	if (pairwise)
 		pairwise_key = MTRUE;
-	if (mac_addr)
-		PRINTM(MCMND,
-		       "wlan: set_key key_index=%d pairwise=%d " MACSTR
-		       " cipher=0x%x key_len=%d seq_len=%d\n",
-		       key_index, pairwise, MAC2STR(mac_addr), params->cipher,
-		       params->key_len, params->seq_len);
-	else
-		PRINTM(MCMND,
-		       "wlan: set_key key_index=%d pairwise=%d cipher=0x%x key_len=%d seq_len=%d\n",
-		       key_index, pairwise, params->cipher, params->key_len,
-		       params->seq_len);
 #endif
-	if (woal_cfg80211_set_key(priv, 0, params->cipher, params->key,
-				  params->key_len, params->seq, params->seq_len,
-				  key_index, mac_addr, 0, pairwise_key,
-				  MOAL_IOCTL_WAIT)) {
-		PRINTM(MERROR, "Error adding the crypto keys\n");
-		LEAVE();
-		return -EFAULT;
-	}
-
-	PRINTM(MINFO, "Crypto keys added\n");
-
-	LEAVE();
-	return 0;
-}
 
 #if KERNEL_VERSION(2, 6, 36) < CFG80211_VERSION_CODE
+	/*
+	 * WSW-73292: During an AP-initiated in-place PTK rekey (host_mlme), the
+	 * supplicant hands the final EAPOL msg4 to the driver (data frame,
+	 * queued on bypass_txq) and immediately issues this pairwise set_key
+	 * (KEY_MATERIAL 0x5e, command path). In mlan main_process the command
+	 * queue is drained BEFORE the bypass tx queue, so the firmware installs
+	 * the NEW PTK to hardware before msg4 is transmitted over the air. msg4
+	 * then goes out encrypted with the new PTK while the peer AP is still
+	 * on the old PTK, so the AP never accepts msg4 and deauthenticates the
+	 * STA with reason=15 (4WAY_HANDSHAKE_TIMEOUT) after its 4-way timeout.
+	 *
+	 * To close the race, when installing a pairwise key for an already
+	 * connected STA (i.e. a rekey, not the first handshake), first kick the
+	 * main worker so the pending EAPOL msg4 on bypass_txq is pushed to the
+	 * firmware, then wait briefly so msg4 leaves before the 0x5e command
+	 * installs the new key.
+	 */
+	if (pairwise && mac_addr && GET_BSS_ROLE(priv) == MLAN_BSS_ROLE_STA &&
+	    moal_is_link_media_connected(priv) == MTRUE) {
+		queue_work(priv->phandle->workqueue, &priv->phandle->main_work);
+		woal_sched_timeout(20);
+	}
+#endif
+
+	if (woal_cfg80211_set_link_key(
+		    priv, link_idx, 0, params->cipher, params->key,
+		    params->key_len, params->seq, params->seq_len, key_index,
+		    mac_addr, 0, pairwise_key, MOAL_IOCTL_WAIT))
+		ret = -EFAULT;
+	LEAVE();
+	return ret;
+}
+
+#if ((KERNEL_VERSION(6, 1, 0) <= LINUX_VERSION_CODE) ||                        \
+     (defined(ANDROID_SDK_VERSION) && ANDROID_SDK_VERSION >= 33))
+/**
+ * @brief Request the driver to delete a key
+ *
+ * @param wiphy         A pointer to wiphy structure
+ * @param netdev        A pointer to net_device structure
+ * @param link_id       Link ID (-1 for non-MLO connection;
+ *                      For MLO connection, >= 0 for group key
+ *                      and -1 for pairwise key)
+ * @param key_index     Key index
+ * @param pairwise      Flag to indicate pairwise or group (for kernel > 2.6.36)
+ * @param mac_addr      MAC address (NULL for group key)
+ *
+ * @return              0 -- success, otherwise fail
+ */
+#elif KERNEL_VERSION(2, 6, 36) < CFG80211_VERSION_CODE
 /**
  * @brief Request the driver to delete a key
  *
@@ -1931,6 +2092,9 @@ int woal_cfg80211_del_key(struct wiphy *wiphy,
 	struct net_device *netdev = wdev->netdev;
 #endif
 	moal_private *priv = (moal_private *)woal_get_netdev_priv(netdev);
+	t_u8 pairwise_key = MFALSE;
+	int ret = 0;
+	t_u8 link_idx = DEFAULT_LINK_IDX;
 
 	ENTER();
 	PRINTM(MCMND, "<--- %s --->\n", __FUNCTION__);
@@ -1949,17 +2113,17 @@ int woal_cfg80211_del_key(struct wiphy *wiphy,
 		return -EFAULT;
 	}
 
-	if (woal_cfg80211_set_key(priv, 0, 0, NULL, 0, NULL, 0, key_index,
-				  mac_addr, 1, 0,
-				  MOAL_IOCTL_WAIT) == MLAN_STATUS_FAILURE) {
-		PRINTM(MERROR, "Error deleting the crypto keys\n");
-		LEAVE();
-		return -EFAULT;
-	}
+#if KERNEL_VERSION(2, 6, 36) < CFG80211_VERSION_CODE
+	if (pairwise)
+		pairwise_key = MTRUE;
+#endif
 
-	PRINTM(MINFO, "Crypto keys deleted\n");
+	if (woal_cfg80211_set_link_key(priv, link_idx, 0, 0, NULL, 0, NULL, 0,
+				       key_index, mac_addr, 1, pairwise_key,
+				       MOAL_IOCTL_WAIT))
+		ret = -EFAULT;
 	LEAVE();
-	return 0;
+	return ret;
 }
 
 #if KERNEL_VERSION(2, 6, 37) < CFG80211_VERSION_CODE
@@ -2001,8 +2165,10 @@ int woal_cfg80211_set_default_key(struct wiphy *wiphy,
 	int ret = 0;
 	moal_private *priv = (moal_private *)woal_get_netdev_priv(netdev);
 	mlan_bss_info bss_info;
+	t_u8 link_idx = DEFAULT_LINK_IDX;
 
 	ENTER();
+
 	memset(&bss_info, 0, sizeof(mlan_bss_info));
 	if (GET_BSS_ROLE(priv) == MLAN_BSS_ROLE_STA) {
 		if (woal_get_bss_info(priv, MOAL_IOCTL_WAIT, &bss_info) !=
@@ -2014,9 +2180,9 @@ int woal_cfg80211_set_default_key(struct wiphy *wiphy,
 			return ret;
 		}
 	}
-	if (woal_cfg80211_set_wep_keys(priv, NULL, 0, key_index,
-				       MOAL_IOCTL_WAIT) !=
-	    MLAN_STATUS_SUCCESS) {
+	if (MLAN_STATUS_SUCCESS !=
+	    woal_cfg80211_set_wep_keys(priv, link_idx, NULL, 0, key_index,
+				       MOAL_IOCTL_WAIT)) {
 		ret = -EFAULT;
 	}
 	LEAVE();
@@ -2184,7 +2350,13 @@ struct pmksa_entry *woal_get_pmksa_entry(moal_private *priv, const u8 *bssid)
 	struct pmksa_entry *entry = NULL;
 	unsigned long flags;
 
-	if (!priv || priv->bss_type != MLAN_BSS_TYPE_STA) {
+	if (!priv || (priv->bss_type != MLAN_BSS_TYPE_STA
+#ifdef WIFI_DIRECT_SUPPORT
+#if CFG80211_VERSION_CODE >= WIFI_DIRECT_KERNEL_VERSION
+		      && priv->bss_type != MLAN_BSS_TYPE_WIFIDIRECT
+#endif
+#endif
+		      )) {
 		PRINTM(MERROR, "Invalid interface structure\n");
 		return NULL;
 	}
@@ -2213,7 +2385,13 @@ int woal_flush_pmksa_list(moal_private *priv)
 	struct pmksa_entry *entry, *tmp;
 	unsigned long flags;
 
-	if (!priv || priv->bss_type != MLAN_BSS_TYPE_STA) {
+	if (!priv || (priv->bss_type != MLAN_BSS_TYPE_STA
+#ifdef WIFI_DIRECT_SUPPORT
+#if CFG80211_VERSION_CODE >= WIFI_DIRECT_KERNEL_VERSION
+		      && priv->bss_type != MLAN_BSS_TYPE_WIFIDIRECT
+#endif
+#endif
+		      )) {
 		PRINTM(MERROR, "Invalid interface structure\n");
 		return -EFAULT;
 	}
@@ -2248,7 +2426,13 @@ int woal_cfg80211_set_pmksa(struct wiphy *wiphy, struct net_device *dev,
 
 	ENTER();
 
-	if (!priv || priv->bss_type != MLAN_BSS_TYPE_STA) {
+	if (!priv || (priv->bss_type != MLAN_BSS_TYPE_STA
+#ifdef WIFI_DIRECT_SUPPORT
+#if CFG80211_VERSION_CODE >= WIFI_DIRECT_KERNEL_VERSION
+		      && priv->bss_type != MLAN_BSS_TYPE_WIFIDIRECT
+#endif
+#endif
+		      )) {
 		PRINTM(MERROR, "Invalid interface structure\n");
 		ret = -1;
 		goto done;
@@ -2279,7 +2463,7 @@ int woal_cfg80211_set_pmksa(struct wiphy *wiphy, struct net_device *dev,
 	}
 
 	/** Check if current roaming is going and received target pmkid */
-	if (priv->wait_target_ap_pmkid) {
+	if (priv->bss_type == MLAN_BSS_TYPE_STA && priv->wait_target_ap_pmkid) {
 		struct cfg80211_connect_params *param = &priv->sme_current;
 
 		if (param && !memcmp(pmksa->bssid, param->bssid, ETH_ALEN)) {
@@ -2313,7 +2497,13 @@ int woal_cfg80211_del_pmksa(struct wiphy *wiphy, struct net_device *dev,
 
 	ENTER();
 
-	if (!priv || priv->bss_type != MLAN_BSS_TYPE_STA) {
+	if (!priv || (priv->bss_type != MLAN_BSS_TYPE_STA
+#ifdef WIFI_DIRECT_SUPPORT
+#if CFG80211_VERSION_CODE >= WIFI_DIRECT_KERNEL_VERSION
+		      && priv->bss_type != MLAN_BSS_TYPE_WIFIDIRECT
+#endif
+#endif
+		      )) {
 		PRINTM(MERROR, "Invalid interface structure\n");
 		LEAVE();
 		return -1;
@@ -2346,7 +2536,13 @@ int woal_cfg80211_flush_pmksa(struct wiphy *wiphy, struct net_device *dev)
 {
 	moal_private *priv = (moal_private *)woal_get_netdev_priv(dev);
 
-	if (!priv || priv->bss_type != MLAN_BSS_TYPE_STA)
+	if (!priv || (priv->bss_type != MLAN_BSS_TYPE_STA
+#ifdef WIFI_DIRECT_SUPPORT
+#if CFG80211_VERSION_CODE >= WIFI_DIRECT_KERNEL_VERSION
+		      && priv->bss_type != MLAN_BSS_TYPE_WIFIDIRECT
+#endif
+#endif
+		      ))
 		return -1;
 
 	PRINTM(MIOCTL, "Flush pmksa list.\n");
@@ -2386,6 +2582,7 @@ int woal_cfg80211_set_channel(struct wiphy *wiphy,
 {
 	int ret = 0;
 	moal_private *priv = NULL;
+	t_u8 link_idx = DEFAULT_LINK_IDX;
 
 	ENTER();
 
@@ -2402,10 +2599,13 @@ int woal_cfg80211_set_channel(struct wiphy *wiphy,
 			priv = woal_get_priv(handle, MLAN_BSS_ROLE_ANY);
 	}
 	if (priv) {
+		if (chan)
+			link_idx =
+				moal_get_link_idx_by_ieeeband(priv, chan->band);
 #ifdef STA_CFG80211
 #ifdef STA_SUPPORT
 		if (GET_BSS_ROLE(priv) == MLAN_BSS_ROLE_STA) {
-			if (priv->media_connected == MTRUE) {
+			if (priv->links[link_idx].media_connected == MTRUE) {
 				PRINTM(MERROR,
 				       "This configuration is valid only when station is not connected\n");
 				LEAVE();
@@ -2416,7 +2616,7 @@ int woal_cfg80211_set_channel(struct wiphy *wiphy,
 		}
 #endif
 #endif
-		priv->channel =
+		priv->links[link_idx].channel =
 			ieee80211_frequency_to_channel(chan->center_freq);
 	}
 	/* set monitor channel support */
@@ -2435,6 +2635,8 @@ static bool woal_is_pattern_supported(struct cfg80211_pkt_pattern *pat,
 
 	for (j = 0; j < DIV_ROUND_UP(pat->pattern_len, 8); j++) {
 		for (k = 0; k < 8; k++) {
+			if (j * 8 + k >= pat->pattern_len)
+				continue;
 			if (pat->mask[j] & 1 << k) {
 				moal_memcpy_ext(NULL, byte_seq + valid_byte_cnt,
 						&pat->pattern[j * 8 + k], 1,
@@ -2661,10 +2863,11 @@ int woal_cfg80211_set_bitrate_mask(struct wiphy *wiphy, struct net_device *dev,
 	mlan_ioctl_req *req = NULL;
 	mlan_ds_rate *rate = NULL;
 	mlan_rate_cfg_t *rate_cfg = NULL;
+	t_u8 link_idx = DEFAULT_LINK_IDX;
 
 	ENTER();
 
-	if (priv->media_connected == MFALSE) {
+	if (priv->links[link_idx].media_connected == MFALSE) {
 		PRINTM(MERROR, "Can not set data rate in disconnected state\n");
 		ret = -EINVAL;
 		goto done;
@@ -2868,13 +3071,15 @@ done:
 /**
  * @brief register/unregister mgmt frame forwarding
  *
- * @param priv             A pointer to moal_private structure
+ * @param priv            A pointer to moal_private structure
+ * @param link_idx        Link index
  * @param frame_type      Bit mask for mgmt frame type
  * @param reg             Register or unregister
  *
  * @return                0 -- success, otherwise fail
  */
-void woal_mgmt_frame_register(moal_private *priv, u16 frame_type, bool reg)
+void woal_mgmt_frame_register(moal_private *priv, t_u8 link_idx, u16 frame_type,
+			      bool reg)
 {
 	t_u32 mgmt_subtype_mask = 0x0;
 	t_u32 last_mgmt_subtype_mask = priv->mgmt_subtype_mask;
@@ -2907,8 +3112,8 @@ void woal_mgmt_frame_register(moal_private *priv, u16 frame_type, bool reg)
 		 * Note that this callback may not sleep, and cannot run
 		 * concurrently with itself.
 		 */
-		woal_reg_rx_mgmt_ind(priv, MLAN_ACT_SET, &mgmt_subtype_mask,
-				     MOAL_NO_WAIT);
+		woal_reg_rx_mgmt_ind(priv, link_idx, MLAN_ACT_SET,
+				     &mgmt_subtype_mask, MOAL_NO_WAIT);
 		priv->mgmt_subtype_mask = last_mgmt_subtype_mask;
 	}
 
@@ -2967,8 +3172,8 @@ void woal_cfg80211_mgmt_frame_register(struct wiphy *wiphy,
 
 	if (priv->mgmt_subtype_mask != upd->interface_stypes) {
 		priv->mgmt_subtype_mask = upd->interface_stypes;
-		woal_reg_rx_mgmt_ind(priv, MLAN_ACT_SET, &upd->interface_stypes,
-				     MOAL_NO_WAIT);
+		woal_reg_rx_mgmt_ind(priv, DEFAULT_LINK_IDX, MLAN_ACT_SET,
+				     &upd->interface_stypes, MOAL_NO_WAIT);
 	}
 #else
 	if (frame_type == IEEE80211_STYPE_AUTH
@@ -2982,7 +3187,7 @@ void woal_cfg80211_mgmt_frame_register(struct wiphy *wiphy,
 		LEAVE();
 		return;
 	}
-	woal_mgmt_frame_register(priv, frame_type, reg);
+	woal_mgmt_frame_register(priv, DEFAULT_LINK_IDX, frame_type, reg);
 #endif
 	LEAVE();
 }
@@ -2992,11 +3197,12 @@ void woal_cfg80211_mgmt_frame_register(struct wiphy *wiphy,
  * @brief  check if we need set remain_on_channel
  *
  * @param priv           A pointer moal_private structure
+ * @param link_idx       Link index
  * @param wait           Duration to wait
  *
- * @return          MFALSE-no need set remain_on_channel
+ * @return               MFALSE-no need set remain_on_channel
  */
-static t_u8 woal_check_mgmt_tx_channel(moal_private *priv,
+static t_u8 woal_check_mgmt_tx_channel(moal_private *priv, t_u8 link_idx,
 				       struct ieee80211_channel *chan,
 				       unsigned int wait)
 {
@@ -3006,7 +3212,7 @@ static t_u8 woal_check_mgmt_tx_channel(moal_private *priv,
 		return MFALSE;
 	if (wait)
 		return MTRUE;
-	freq = woal_get_active_intf_freq(priv);
+	freq = woal_get_active_intf_freq(priv, link_idx);
 	if (chan->center_freq == freq)
 		return MFALSE;
 	return MTRUE;
@@ -3017,16 +3223,17 @@ static t_u8 woal_check_mgmt_tx_channel(moal_private *priv,
  * @brief  transmit management packet
  *
  * @param priv           A pointer moal_private structure
- * @param buf                   Frame buffer
- * @param len                   Frame length
- * @param chan                  A pointer to ieee80211_channel structure
- * @param cookie                Frame cookie
- * @param wait                  Duration to wait
+ * @param link_idx       Link index
+ * @param buf            Frame buffer
+ * @param len            Frame length
+ * @param chan           A pointer to ieee80211_channel structure
+ * @param cookie         Frame cookie
+ * @param wait           Duration to wait
  *
- * @return           0 -- success, otherwise fail
+ * @return               0 -- success, otherwise fail
  */
-static int woal_mgmt_tx(moal_private *priv, const u8 *buf, size_t len,
-			struct ieee80211_channel *chan, u64 cookie,
+static int woal_mgmt_tx(moal_private *priv, t_u8 link_idx, const u8 *buf,
+			size_t len, struct ieee80211_channel *chan, u64 cookie,
 			unsigned int wait, bool send_tx_expired)
 {
 	int ret = 0;
@@ -3114,6 +3321,7 @@ static int woal_mgmt_tx(moal_private *priv, const u8 *buf, size_t len,
 		misc->sub_command = MLAN_OID_MISC_TX_FRAME;
 		ioctl_req->req_id = MLAN_IOCTL_MISC_CFG;
 		ioctl_req->action = MLAN_ACT_SET;
+		ioctl_req->link_idx = link_idx;
 		if (chan) {
 			misc->param.tx_frame.bandcfg.chanBand =
 				woal_ieee_band_to_radio_type(chan->band);
@@ -3181,6 +3389,9 @@ static int woal_mgmt_tx(moal_private *priv, const u8 *buf, size_t len,
 					PACKET_ADDR4_POS + MLAN_MAC_ADDR_LENGTH,
 				new_ie, new_ie_len, remain_len);
 	}
+
+#ifdef UAP_SUPPORT
+#endif
 
 	DBG_HEXDUMP(MDAT_D, "Mgmt Tx", pbuf,
 		    HEADER_SIZE + packet_len + sizeof(packet_len));
@@ -3277,7 +3488,8 @@ static int woal_mgmt_tx(moal_private *priv, const u8 *buf, size_t len,
 		pmbuf->data_len = HEADER_SIZE + packet_len + sizeof(packet_len);
 		pmbuf->buf_type = MLAN_BUF_TYPE_RAW_DATA;
 		pmbuf->bss_index = priv->bss_index;
-		pmbuf->flags = buf_flags;
+		pmbuf->link_idx = link_idx;
+		pmbuf->flags = buf_flags | MLAN_BUF_FLAG_LINK_IDX;
 		pmbuf->tx_seq_num = tx_seq_num;
 
 		status = mlan_send_packet(priv->phandle->pmlan_adapter, pmbuf);
@@ -3534,6 +3746,7 @@ int woal_cfg80211_mgmt_tx(struct wiphy *wiphy,
 	t_u8 category, action;
 #endif
 	bool send_tx_expired = false;
+	t_u8 link_idx = DEFAULT_LINK_IDX;
 
 	ENTER();
 
@@ -3554,7 +3767,9 @@ int woal_cfg80211_mgmt_tx(struct wiphy *wiphy,
 	if (GET_BSS_ROLE(priv) == MLAN_BSS_ROLE_UAP) {
 		if (ieee80211_is_probe_resp(((const struct ieee80211_mgmt *)buf)
 						    ->frame_control)) {
-			PRINTM(MIOCTL, "Skip send probe_resp in GO/UAP mode\n");
+			PRINTM(MIOCTL,
+			       "wlan[%d]: Skip send probe_resp in GO/UAP mode\n",
+			       link_idx);
 			goto done;
 		}
 		fc = le16_to_cpu(
@@ -3564,16 +3779,18 @@ int woal_cfg80211_mgmt_tx(struct wiphy *wiphy,
 		if (type == IEEE80211_FTYPE_MGMT) {
 			switch (stype) {
 			case IEEE80211_STYPE_AUTH:
-				PRINTM(MMSG, "wlan: HostMlme %s send Auth\n",
-				       priv->netdev->name);
+				PRINTM(MMSG,
+				       "wlan[%d]: HostMlme %s send Auth\n",
+				       link_idx, priv->netdev->name);
 				break;
 			case IEEE80211_STYPE_DEAUTH:
 			case IEEE80211_STYPE_DISASSOC:
 #ifdef UAP_SUPPORT
 				if ((priv->bss_role == MLAN_BSS_ROLE_UAP) &&
-				    !priv->bss_started) {
+				    !priv->links[link_idx].bss_started) {
 					PRINTM(MCMND,
-					       "Drop deauth packet before AP started\n");
+					       "wlan[%d]: Drop deauth packet before AP started\n",
+					       link_idx);
 #if CFG80211_VERSION_CODE >= KERNEL_VERSION(3, 14, 0)
 					if (!moal_extflg_isset(priv->phandle,
 							       EXT_DFS_OFFLOAD))
@@ -3593,15 +3810,15 @@ int woal_cfg80211_mgmt_tx(struct wiphy *wiphy,
 					goto done;
 				}
 				PRINTM(MMSG,
-				       "wlan: HostMlme %s send deauth/disassoc\n",
-				       priv->netdev->name);
+				       "wlan[%d]: HostMlme %s send deauth/disassoc\n",
+				       link_idx, priv->netdev->name);
 
 				break;
 			case IEEE80211_STYPE_ASSOC_RESP:
 			case IEEE80211_STYPE_REASSOC_RESP:
 				PRINTM(MMSG,
-				       "wlan: HostMlme %s send assoc/reassoc resp\n",
-				       priv->netdev->name);
+				       "wlan[%d]: HostMlme %s send assoc/reassoc resp\n",
+				       link_idx, priv->netdev->name);
 				break;
 			default:
 				break;
@@ -3615,7 +3832,8 @@ int woal_cfg80211_mgmt_tx(struct wiphy *wiphy,
 	    (woal_cpu_to_le16(
 		     ((const struct ieee80211_mgmt *)buf)->u.auth.auth_alg) ==
 	     WLAN_AUTH_FT)) {
-		woal_mgmt_frame_register(priv, IEEE80211_STYPE_AUTH, MTRUE);
+		woal_mgmt_frame_register(priv, link_idx, IEEE80211_STYPE_AUTH,
+					 MTRUE);
 		woal_cancel_scan(priv, MOAL_IOCTL_WAIT);
 		priv->auth_flag = HOST_MLME_AUTH_PENDING;
 		priv->auth_mgmt_tx = 1;
@@ -3658,7 +3876,8 @@ int woal_cfg80211_mgmt_tx(struct wiphy *wiphy,
 				    remain_priv, MOAL_IOCTL_WAIT, MTRUE,
 				    &channel_status, NULL, 0, 0))
 				PRINTM(MERROR,
-				       "mgmt_tx:Fail to cancel remain on channel\n");
+				       "mgmt_tx[%d]: Fail to cancel remain on channel\n",
+				       link_idx);
 			if (priv->phandle->cookie) {
 				cfg80211_remain_on_channel_expired(
 #if KERNEL_VERSION(3, 6, 0) > CFG80211_VERSION_CODE
@@ -3681,7 +3900,8 @@ int woal_cfg80211_mgmt_tx(struct wiphy *wiphy,
 		woal_cancel_scan(priv, MOAL_IOCTL_WAIT);
 #endif
 
-		if (chan && woal_check_mgmt_tx_channel(priv, chan, wait)) {
+		if (chan &&
+		    woal_check_mgmt_tx_channel(priv, link_idx, chan, wait)) {
 			duration = (wait > MGMT_TX_DEFAULT_WAIT_TIME) ?
 					   wait :
 					   MGMT_TX_DEFAULT_WAIT_TIME;
@@ -3713,8 +3933,8 @@ int woal_cfg80211_mgmt_tx(struct wiphy *wiphy,
 						&channel_status, chan, 0,
 						duration);
 				PRINTM(MERROR,
-				       "Try configure remain on channel again, ret=%d\n",
-				       ret);
+				       "mgmt_tx[%d]: Try configure remain on channel again, ret=%d\n",
+				       link_idx, ret);
 				ret = 0;
 			} else {
 				priv->phandle->remain_on_channel = MTRUE;
@@ -3728,8 +3948,8 @@ int woal_cfg80211_mgmt_tx(struct wiphy *wiphy,
 					chan, sizeof(struct ieee80211_channel),
 					sizeof(struct ieee80211_channel));
 				PRINTM(MIOCTL,
-				       "%s: Mgmt Tx: Set remain channel=%d duration=%d\n",
-				       dev->name,
+				       "%s: Mgmt Tx[%d]: Set remain channel=%d duration=%d\n",
+				       dev->name, link_idx,
 				       ieee80211_frequency_to_channel(
 					       chan->center_freq),
 				       duration);
@@ -3759,14 +3979,14 @@ int woal_cfg80211_mgmt_tx(struct wiphy *wiphy,
 		    is_nan_action_frame(buf +
 					sizeof(moal_802_11_action_header))) {
 			PRINTM(MINFO,
-			       "NAN: set tx duration expired for cookie=%llx\n",
-			       *cookie_ptr);
+			       "NAN[%d]: set tx duration expired for cookie=%llx\n",
+			       link_idx, *cookie_ptr);
 			send_tx_expired = true;
 		}
 	}
 #endif
 
-	ret = woal_mgmt_tx(priv, buf, len, chan, *cookie_ptr, wait,
+	ret = woal_mgmt_tx(priv, link_idx, buf, len, chan, *cookie_ptr, wait,
 			   send_tx_expired);
 
 done:
@@ -3778,6 +3998,7 @@ done:
  * @brief Add custom ie to mgmt frames.
  *
  * @param priv                  A pointer to moal private structure
+ * @param link_idx              Link index
  * @param beacon_ies_data       Beacon ie
  * @param beacon_index          The index for beacon when auto index
  * @param proberesp_ies_data    Probe resp ie
@@ -3791,11 +4012,12 @@ done:
  * @return              0 -- success, otherwise fail
  */
 static mlan_status
-woal_cfg80211_custom_ie(moal_private *priv, custom_ie *beacon_ies_data,
-			t_u16 *beacon_index, custom_ie *proberesp_ies_data,
-			t_u16 *proberesp_index, custom_ie *assocresp_ies_data,
-			t_u16 *assocresp_index, custom_ie *probereq_ies_data,
-			t_u16 *probereq_index, t_u8 wait_option)
+woal_cfg80211_custom_ie(moal_private *priv, t_u8 link_idx,
+			custom_ie *beacon_ies_data, t_u16 *beacon_index,
+			custom_ie *proberesp_ies_data, t_u16 *proberesp_index,
+			custom_ie *assocresp_ies_data, t_u16 *assocresp_index,
+			custom_ie *probereq_ies_data, t_u16 *probereq_index,
+			t_u8 wait_option)
 {
 	mlan_ioctl_req *ioctl_req = NULL;
 	mlan_ds_misc_cfg *misc = NULL;
@@ -3876,6 +4098,7 @@ woal_cfg80211_custom_ie(moal_private *priv, custom_ie *beacon_ies_data,
 	misc->sub_command = MLAN_OID_MISC_CUSTOM_IE;
 	ioctl_req->req_id = MLAN_IOCTL_MISC_CFG;
 	ioctl_req->action = MLAN_ACT_SET;
+	ioctl_req->link_idx = link_idx;
 
 	moal_memcpy_ext(priv->phandle, &misc->param.cust_ie, pcustom_ie,
 			sizeof(mlan_ds_misc_custom_ie),
@@ -4025,11 +4248,10 @@ int woal_cfg80211_set_qos_map(struct wiphy *wiphy, struct net_device *dev,
 				sizeof(qos_map_ie.data) - 2 * qos_map->num_des);
 
 		/* set the assoc response ies */
-		ret = woal_cfg80211_mgmt_frame_ie(priv, NULL, 0, NULL, 0,
-						  (t_u8 *)&qos_map_ie,
-						  qos_map_ies_len, NULL, 0,
-						  MGMT_MASK_ASSOC_RESP_QOS_MAP,
-						  MOAL_IOCTL_WAIT);
+		ret = woal_cfg80211_links_mgmt_frame_ie(
+			priv, NULL, 0, NULL, 0, (t_u8 *)&qos_map_ie,
+			qos_map_ies_len, NULL, 0, MGMT_MASK_ASSOC_RESP_QOS_MAP,
+			MOAL_IOCTL_WAIT);
 		if (ret) {
 			PRINTM(MERROR, "Failed to set beacon wps/p2p ie\n");
 			goto done;
@@ -4259,7 +4481,7 @@ static bool woal_search_ie(const t_u8 *ie, t_u8 ie_len, t_u8 eid, t_u8 ext_eid)
  *
  * @return               new ie buffer - success, NULL - otherwise
  */
-static t_u8 *woal_remove_11ax_ies(moal_private *priv, const t_u8 *ie, t_u8 len,
+static t_u8 *woal_remove_11ax_ies(moal_private *priv, const t_u8 *ie, t_u32 len,
 				  t_u8 *new_ie_len, t_u32 ie_out_len,
 				  t_u8 *skipped_len)
 {
@@ -4274,7 +4496,14 @@ static t_u8 *woal_remove_11ax_ies(moal_private *priv, const t_u8 *ie, t_u8 len,
 			  sizeof(IEEEtypes_StatusCode_t) +
 			  sizeof(IEEEtypes_AId_t);
 
+	if (len < min_ie_len) {
+		PRINTM(MERROR, "woal_remove_11ax_ies: len %u < min %u\n", len,
+		       min_ie_len);
+		return NULL;
+	}
+
 	/* search for 11ax IE in IE buffer */
+	// coverity[integer_overflow:SUPPRESS]
 	if (!woal_search_ie(ie + min_ie_len, len - min_ie_len, HE_CAPABILITY,
 			    EXTENSION) &&
 	    !woal_search_ie(ie + min_ie_len, len - min_ie_len, HE_OPERATION,
@@ -4345,6 +4574,7 @@ static t_u8 *woal_remove_11ax_ies(moal_private *priv, const t_u8 *ie, t_u8 len,
  * @brief Filter specific IE in ie buf
  *
  * @param priv            pointer to moal private structure
+ * @param link_idx        link index
  * @param ie              Pointer to IEs
  * @param len             Total length of ie
  * @param ie_out		  Pointer to out IE buf
@@ -4355,10 +4585,10 @@ static t_u8 *woal_remove_11ax_ies(moal_private *priv, const t_u8 *ie, t_u8 len,
  *
  * @return                out IE length
  */
-static t_u16 woal_filter_beacon_ies(moal_private *priv, const t_u8 *ie,
-				    size_t len, t_u8 *ie_out, t_u32 ie_out_len,
-				    t_u16 wps_flag, const t_u8 *dup_ie,
-				    int dup_ie_len)
+static t_u16 woal_filter_beacon_ies(moal_private *priv, t_u8 link_idx,
+				    const t_u8 *ie, size_t len, t_u8 *ie_out,
+				    t_u32 ie_out_len, t_u16 wps_flag,
+				    const t_u8 *dup_ie, int dup_ie_len)
 {
 	int left_len = len;
 	const t_u8 *pos = ie;
@@ -4374,6 +4604,7 @@ static t_u16 woal_filter_beacon_ies(moal_private *priv, const t_u8 *ie,
 	t_u8 enable_11d = MFALSE;
 	t_u8 ext_id = 0;
 	int ie_len;
+	const IEEEtypes_VHTCap_t *vhtcap_ie = NULL;
 
 	/* ERP_INFO/EXTENDED_SUPPORT_RATES/HT_CAPABILITY/HT_OPERATION/WMM
 	 * and WPS/P2P/WFD IE will be fileter out
@@ -4410,12 +4641,18 @@ static t_u16 woal_filter_beacon_ies(moal_private *priv, const t_u8 *ie,
 #if CFG80211_VERSION_CODE >= KERNEL_VERSION(3, 8, 0)
 			if (moal_extflg_isset(priv->phandle, EXT_HOST_MLME)) {
 				if ((out_len + length + 2) < (int)ie_out_len) {
-					/* Filter out VHT CAPA IE for P2P GO */
+					/* Filter out empty VHT Cap IE from P2P
+					 * GO (WSW-68388). */
 #ifdef WIFI_DIRECT_SUPPORT
 					if ((id == VHT_CAPABILITY) &&
 					    (priv->bss_type ==
 					     MLAN_BSS_TYPE_WIFIDIRECT)) {
-						break;
+						vhtcap_ie =
+							(const IEEEtypes_VHTCap_t
+								 *)pos;
+						if (vhtcap_ie->vht_cap
+							    .vht_cap_info == 0)
+							break;
 					}
 #endif
 					moal_memcpy_ext(priv->phandle,
@@ -4483,8 +4720,8 @@ static t_u16 woal_filter_beacon_ies(moal_private *priv, const t_u8 *ie,
 				// download via  host_CMD_802_11AX_CFG = 0x0266,
 				DBG_HEXDUMP(MCMD_D, "6G_CFG ", (t_u8 *)&he_cfg,
 					    sizeof(he_cfg));
-				if (woal_11ax_cfg(priv, MLAN_ACT_SET, &he_cfg,
-						  MOAL_IOCTL_WAIT))
+				if (woal_11ax_cfg(priv, link_idx, MLAN_ACT_SET,
+						  &he_cfg, MOAL_IOCTL_WAIT))
 					PRINTM(MERROR, "Fail to set 6g cfg!\n");
 				break;
 			}
@@ -4496,18 +4733,20 @@ static t_u16 woal_filter_beacon_ies(moal_private *priv, const t_u8 *ie,
 					mlan_ds_11ax_he_cfg he_cfg;
 					IEEEtypes_HECap_t *hecap_ie;
 
-					if (priv->channel <= 14)
+					if (priv->links[link_idx].channel <= 14)
 						he_cfg.band = MBIT(0);
 					else
 						he_cfg.band = MBIT(1);
 
 					PRINTM(MCMND,
 					       "Retrieve 11ax cfg by channel=%d band=%d\n",
-					       priv->channel, he_cfg.band);
+					       priv->links[link_idx].channel,
+					       he_cfg.band);
 
-					if (woal_11ax_cfg(
-						    priv, MLAN_ACT_GET, &he_cfg,
-						    MOAL_IOCTL_WAIT) == 0) {
+					if (0 ==
+					    woal_11ax_cfg(priv, link_idx,
+							  MLAN_ACT_GET, &he_cfg,
+							  MOAL_IOCTL_WAIT)) {
 						hecap_ie = (IEEEtypes_HECap_t
 								    *)&he_cfg
 								   .he_cap.len;
@@ -4619,7 +4858,8 @@ static t_u16 woal_filter_beacon_ies(moal_private *priv, const t_u8 *ie,
 			break;
 		case REGULATORY_CLASS:
 #if CFG80211_VERSION_CODE >= KERNEL_VERSION(5, 8, 0)
-			if (priv->chan.chan->band != NL80211_BAND_6GHZ)
+			if (priv->links[link_idx].chan.chan->band !=
+			    NL80211_BAND_6GHZ)
 				break;
 #endif
 			fallthrough;
@@ -4640,10 +4880,12 @@ static t_u16 woal_filter_beacon_ies(moal_private *priv, const t_u8 *ie,
 	}
 
 #ifdef UAP_SUPPORT
-	if (enable_11d && !priv->bss_started) {
-		if (woal_set_11d(priv, MOAL_IOCTL_WAIT, MTRUE) !=
-		    MLAN_STATUS_SUCCESS)
+	/* TODO(MLO): IES, consider to use param link_idx instead */
+	if (enable_11d && !priv->links[link_idx].bss_started) {
+		if (MLAN_STATUS_SUCCESS !=
+		    woal_set_11d(priv, MOAL_IOCTL_WAIT, MTRUE)) {
 			PRINTM(MERROR, "woal_set_11d fail\n");
+		}
 	}
 #endif
 	return out_len;
@@ -4734,6 +4976,7 @@ static t_u16 woal_is_selected_registrar_on(const t_u8 *ie, size_t len)
  * @brief config AP or GO for mgmt frame ies.
  *
  * @param priv                  A pointer to moal private structure
+ * @param link_idx              link index
  * @param beacon_ies            A pointer to beacon ies
  * @param beacon_ies_len        Beacon ies length
  * @param proberesp_ies         A pointer to probe resp ies
@@ -4748,11 +4991,11 @@ static t_u16 woal_is_selected_registrar_on(const t_u8 *ie, size_t len)
  * @return                      0 -- success, otherwise fail
  */
 int woal_cfg80211_mgmt_frame_ie(
-	moal_private *priv, const t_u8 *beacon_ies, size_t beacon_ies_len,
-	const t_u8 *proberesp_ies, size_t proberesp_ies_len,
-	const t_u8 *assocresp_ies, size_t assocresp_ies_len,
-	const t_u8 *probereq_ies, size_t probereq_ies_len, t_u16 mask,
-	t_u8 wait_option)
+	moal_private *priv, t_u8 link_idx, const t_u8 *beacon_ies,
+	size_t beacon_ies_len, const t_u8 *proberesp_ies,
+	size_t proberesp_ies_len, const t_u8 *assocresp_ies,
+	size_t assocresp_ies_len, const t_u8 *probereq_ies,
+	size_t probereq_ies_len, t_u16 mask, t_u8 wait_option)
 {
 	int ret = 0;
 	t_u8 *pos = NULL;
@@ -4796,7 +5039,7 @@ int woal_cfg80211_mgmt_frame_ie(
 			beacon_ies_data->ie_index = beacon_wps_index;
 			beacon_ies_data->mgmt_subtype_mask = MGMT_MASK_BEACON;
 			beacon_ies_data->ie_length = woal_filter_beacon_ies(
-				priv, beacon_ies, beacon_ies_len,
+				priv, link_idx, beacon_ies, beacon_ies_len,
 				beacon_ies_data->ie_buffer, MAX_IE_SIZE,
 				IE_MASK_VENDOR, NULL, 0);
 			DBG_HEXDUMP(MCMD_D, "beacon extra ie",
@@ -4821,12 +5064,13 @@ int woal_cfg80211_mgmt_frame_ie(
 		     beacon_ies_data->ie_length) ||
 		    (beacon_ies_data->mgmt_subtype_mask ==
 		     MLAN_CUSTOM_IE_DELETE_MASK)) {
-			if (woal_cfg80211_custom_ie(
-				    priv, beacon_ies_data, &beacon_wps_index,
-				    proberesp_ies_data, &proberesp_index,
-				    assocresp_ies_data, &assocresp_index,
-				    probereq_ies_data, &probereq_index,
-				    wait_option) == MLAN_STATUS_FAILURE) {
+			if (MLAN_STATUS_FAILURE ==
+			    woal_cfg80211_custom_ie(
+				    priv, link_idx, beacon_ies_data,
+				    &beacon_wps_index, proberesp_ies_data,
+				    &proberesp_index, assocresp_ies_data,
+				    &assocresp_index, probereq_ies_data,
+				    &probereq_index, wait_option)) {
 				PRINTM(MERROR, "Fail to set beacon wps IE\n");
 				ret = -EFAULT;
 			}
@@ -4884,11 +5128,12 @@ int woal_cfg80211_mgmt_frame_ie(
 			assocresp_ies_data->ie_length = 0;
 			assocrep_qos_map_index = MLAN_CUSTOM_IE_AUTO_IDX_MASK;
 		}
-		if (woal_cfg80211_custom_ie(
-			    priv, NULL, &beacon_wps_index, NULL,
+		if (MLAN_STATUS_FAILURE ==
+		    woal_cfg80211_custom_ie(
+			    priv, link_idx, NULL, &beacon_wps_index, NULL,
 			    &proberesp_index, assocresp_ies_data,
 			    &assocrep_qos_map_index, NULL, &probereq_index,
-			    wait_option) == MLAN_STATUS_FAILURE) {
+			    wait_option)) {
 			PRINTM(MERROR, "Fail to set Qos map IE\n");
 			ret = -EFAULT;
 		}
@@ -4980,11 +5225,12 @@ int woal_cfg80211_mgmt_frame_ie(
 			     MLAN_CUSTOM_IE_DELETE_MASK &&
 		     priv->beacon_vendor_index !=
 			     MLAN_CUSTOM_IE_AUTO_IDX_MASK)) {
-			if (woal_cfg80211_custom_ie(
-				    priv, beacon_ies_data, &beacon_vendor_index,
-				    NULL, &proberesp_index, NULL,
-				    &assocresp_index, NULL, &probereq_index,
-				    wait_option) == MLAN_STATUS_FAILURE) {
+			if (MLAN_STATUS_FAILURE ==
+			    woal_cfg80211_custom_ie(
+				    priv, link_idx, beacon_ies_data,
+				    &beacon_vendor_index, NULL,
+				    &proberesp_index, NULL, &assocresp_index,
+				    NULL, &probereq_index, wait_option)) {
 				PRINTM(MERROR,
 				       "Fail to set beacon vendor IE\n");
 				ret = -EFAULT;
@@ -5010,7 +5256,7 @@ int woal_cfg80211_mgmt_frame_ie(
 			 */
 			// coverity[integer_overflow:SUPPRESS]
 			beacon_ies_data->ie_length = woal_filter_beacon_ies(
-				priv, beacon_ies, beacon_ies_len,
+				priv, link_idx, beacon_ies, beacon_ies_len,
 				beacon_ies_data->ie_buffer, MAX_IE_SIZE,
 				IE_MASK_WPS | IE_MASK_WFD | IE_MASK_P2P |
 					IE_MASK_VENDOR,
@@ -5075,12 +5321,12 @@ int woal_cfg80211_mgmt_frame_ie(
 		     proberesp_ies_data->ie_length) ||
 		    (proberesp_ies_data->mgmt_subtype_mask ==
 		     MLAN_CUSTOM_IE_DELETE_MASK)) {
-			if (woal_cfg80211_custom_ie(
-				    priv, NULL, &beacon_index,
+			if (MLAN_STATUS_FAILURE ==
+			    woal_cfg80211_custom_ie(
+				    priv, link_idx, NULL, &beacon_index,
 				    proberesp_ies_data, &proberesp_p2p_index,
 				    NULL, &assocresp_index, NULL,
-				    &probereq_index,
-				    wait_option) == MLAN_STATUS_FAILURE) {
+				    &probereq_index, wait_option)) {
 				PRINTM(MERROR,
 				       "Fail to set proberesp p2p IE\n");
 				ret = -EFAULT;
@@ -5101,7 +5347,8 @@ int woal_cfg80211_mgmt_frame_ie(
 				proberesp_ies_data->mgmt_subtype_mask |=
 					MLAN_CUSTOM_IE_NEW_MASK;
 			proberesp_ies_data->ie_length = woal_filter_beacon_ies(
-				priv, proberesp_ies, proberesp_ies_len,
+				priv, link_idx, proberesp_ies,
+				proberesp_ies_len,
 				proberesp_ies_data->ie_buffer, MAX_IE_SIZE,
 				IE_MASK_P2P | IE_MASK_VENDOR, NULL, 0);
 			if (proberesp_ies_data->ie_length) {
@@ -5179,7 +5426,7 @@ int woal_cfg80211_mgmt_frame_ie(
 				/* filter out P2P/WFD ie/EXT_CAP ie */
 				probereq_ies_data->ie_length =
 					woal_filter_beacon_ies(
-						priv, probereq_ies,
+						priv, link_idx, probereq_ies,
 						probereq_ies_len,
 						probereq_ies_data->ie_buffer,
 						MAX_IE_SIZE,
@@ -5232,12 +5479,12 @@ int woal_cfg80211_mgmt_frame_ie(
 
 	if (beacon_ies_data || proberesp_ies_data || assocresp_ies_data ||
 	    probereq_ies_data) {
-		if (woal_cfg80211_custom_ie(
-			    priv, beacon_ies_data, &beacon_index,
+		if (MLAN_STATUS_FAILURE ==
+		    woal_cfg80211_custom_ie(
+			    priv, link_idx, beacon_ies_data, &beacon_index,
 			    proberesp_ies_data, &proberesp_index,
 			    assocresp_ies_data, &assocresp_index,
-			    probereq_ies_data, &probereq_index,
-			    wait_option) == MLAN_STATUS_FAILURE) {
+			    probereq_ies_data, &probereq_index, wait_option)) {
 			PRINTM(MERROR,
 			       "Fail to set beacon proberesp assoc probereq IES\n");
 			ret = -EFAULT;
@@ -5274,6 +5521,51 @@ done:
 
 	LEAVE();
 
+	return ret;
+}
+
+/**
+ * @brief config AP or GO for mgmt frame ies for all link(s)
+ *
+ * @param priv                  A pointer to moal private structure
+ * @param beacon_ies            A pointer to beacon ies
+ * @param beacon_ies_len        Beacon ies length
+ * @param proberesp_ies         A pointer to probe resp ies
+ * @param proberesp_ies_len     Probe resp ies length
+ * @param assocresp_ies         A pointer to probe resp ies
+ * @param assocresp_ies_len     Assoc resp ies length
+ * @param probereq_ies          A pointer to probe req ies
+ * @param probereq_ies_len      Probe req ies length *
+ * @param mask					Mgmt frame mask
+ * @param wait_option           wait_option
+ *
+ * @return                      0 -- success, otherwise fail
+ */
+int woal_cfg80211_links_mgmt_frame_ie(
+	moal_private *priv, const t_u8 *beacon_ies, size_t beacon_ies_len,
+	const t_u8 *proberesp_ies, size_t proberesp_ies_len,
+	const t_u8 *assocresp_ies, size_t assocresp_ies_len,
+	const t_u8 *probereq_ies, size_t probereq_ies_len, t_u16 mask,
+	t_u8 wait_option)
+{
+	int ret = 0;
+	t_u8 i = 0;
+
+	ENTER();
+
+	for (i = 0; i < MLAN_MAX_LINK_NUM; i++) {
+		ret = woal_cfg80211_mgmt_frame_ie(
+			priv, i, beacon_ies, beacon_ies_len, proberesp_ies,
+			proberesp_ies_len, assocresp_ies, assocresp_ies_len,
+			probereq_ies, probereq_ies_len, mask, wait_option);
+		if (ret)
+			break;
+	}
+
+	if (ret)
+		woal_clear_links_all_mgmt_ies(priv, MOAL_IOCTL_WAIT);
+
+	LEAVE();
 	return ret;
 }
 
@@ -5661,12 +5953,12 @@ t_u8 woal_cfg80211_setup_he_cap(moal_private *priv,
 	memset(&fw_info, 0, sizeof(mlan_fw_info));
 
 	woal_request_get_fw_info(priv, MOAL_IOCTL_WAIT, &fw_info);
-	if (band == NL80211_BAND_5GHZ) {
+	if (band == NL80211_BAND_5GHZ && fw_info.fw_bands & BAND_AAX) {
 		phe_cap = (mlan_ds_11ax_he_capa *)fw_info.hw_he_cap;
 		hw_hecap_len = fw_info.hw_hecap_len;
 		woal_uap_update_11ax_ie(BAND_5GHZ, phe_cap);
 #if CFG80211_VERSION_CODE >= KERNEL_VERSION(5, 8, 0)
-	} else if (band == NL80211_BAND_6GHZ) {
+	} else if (band == NL80211_BAND_6GHZ && fw_info.fw_bands & BAND_6G) {
 		phe_cap = (mlan_ds_11ax_he_capa *)fw_info.hw_he_cap;
 		hw_hecap_len = fw_info.hw_hecap_len;
 		woal_uap_update_11ax_ie(BAND_6GHZ, phe_cap);
@@ -5791,6 +6083,7 @@ void woal_cfg80211_setup_uap_he_cap(moal_private *priv, t_u8 wait_option)
 #ifdef UAP_SUPPORT
 	int ret = 0;
 #endif
+	t_u8 link_idx = priv->link_idx;
 
 	woal_request_get_fw_info(priv, MOAL_IOCTL_WAIT, &fw_info);
 
@@ -5808,8 +6101,8 @@ void woal_cfg80211_setup_uap_he_cap(moal_private *priv, t_u8 wait_option)
 			DBG_HEXDUMP(MCMD_D, "2G HE_CFG ", (t_u8 *)&he_cfg,
 				    sizeof(he_cfg));
 #ifdef UAP_SUPPORT
-			ret = woal_11ax_cfg(priv, MLAN_ACT_SET, &he_cfg,
-					    wait_option);
+			ret = woal_11ax_cfg(priv, link_idx, MLAN_ACT_SET,
+					    &he_cfg, wait_option);
 			if (ret)
 				PRINTM(MERROR, "Fail to set 2G HE CAP\n");
 #endif
@@ -5829,8 +6122,8 @@ void woal_cfg80211_setup_uap_he_cap(moal_private *priv, t_u8 wait_option)
 			DBG_HEXDUMP(MCMD_D, "5G HE_CFG ", (t_u8 *)&he_cfg,
 				    sizeof(he_cfg));
 #ifdef UAP_SUPPORT
-			ret = woal_11ax_cfg(priv, MLAN_ACT_SET, &he_cfg,
-					    wait_option);
+			ret = woal_11ax_cfg(priv, link_idx, MLAN_ACT_SET,
+					    &he_cfg, wait_option);
 			if (ret)
 				PRINTM(MERROR, "Fail to set 5G HE CAP\n");
 #endif
@@ -6020,8 +6313,9 @@ void woal_cfg80211_notify_channel(moal_private *priv,
 	int freq = 0;
 #endif
 #endif
-	struct ieee80211_channel *chan;
+	struct ieee80211_channel *chan = NULL;
 	t_u8 chanWidth = 0;
+	t_u8 link_idx = DEFAULT_LINK_IDX;
 	ENTER();
 
 	chan = woal_get_ieee80211_channel(priv, pchan_info);
@@ -6033,6 +6327,63 @@ void woal_cfg80211_notify_channel(moal_private *priv,
 						       pchan_info->channel,
 						       chanWidth,
 						       DFS_AVAILABLE);
+		}
+	}
+
+	if (chan)
+		link_idx = moal_get_link_idx_by_ieeeband(priv, chan->band);
+
+	/* Spectrum prioritization: if connected STA's AP performs ECSA to a
+	 * VLP-restricted channel (1-29) in FCC region, deauthenticate. */
+	if (priv->bss_role == MLAN_BSS_ROLE_STA &&
+	    priv->links[link_idx].media_connected == MTRUE &&
+	    priv->phandle->dfs_region == NXP_DFS_FCC &&
+	    pchan_info->bandcfg.chanBand == BAND_6GHZ &&
+	    pchan_info->channel >= VLP_CHAN_6G_FIRST &&
+	    pchan_info->channel <= VLP_CHAN_6G_LAST) {
+		struct cfg80211_bss *bss = NULL;
+		const IEEEtypes_HeOp_t *heoper_ie = NULL;
+		const struct cfg80211_bss_ies *ies = NULL;
+		t_u8 reg_mode = 0;
+
+		bss = cfg80211_get_bss(priv->wdev->wiphy, NULL, priv->cfg_bssid,
+				       NULL, 0, IEEE80211_BSS_TYPE_ESS,
+				       IEEE80211_PRIVACY_ANY);
+		if (bss) {
+			ies = bss->beacon_ies ? bss->beacon_ies :
+						bss->proberesp_ies;
+			if (ies) {
+				heoper_ie = (const IEEEtypes_HeOp_t *)
+					woal_parse_ext_ie_tlv(ies->data,
+							      ies->len,
+							      HE_OPERATION);
+				if (heoper_ie &&
+				    heoper_ie->he_op_param.he_6g_op_info_present)
+					reg_mode = (heoper_ie->option[1] &
+						    HE_OPER_6G_REG_MASK) >>
+						   3;
+			}
+			cfg80211_put_bss(priv->wdev->wiphy, bss);
+		} else {
+			PRINTM(MWARN,
+			       "VLP ECSA check: BSS not in cache for " MACSTR
+			       "\n",
+			       MAC2STR(priv->cfg_bssid));
+		}
+		if (reg_mode == HE_6G_REG_MODE_VLP) {
+			PRINTM(MCMND,
+			       "Error: VLP STA does not support channels < 33. "
+			       "Deauthenticating\n");
+			/* Skip cfg80211_ch_switch_notify(): the firmware
+			 * disconnect event will call cfg80211_disconnected()
+			 * to clean up cfg80211 state. */
+			if (woal_disconnect(priv, link_idx, MOAL_NO_WAIT, NULL,
+					    DEF_DEAUTH_REASON_CODE) !=
+			    MLAN_STATUS_SUCCESS)
+				PRINTM(MERROR,
+				       "Failed to disconnect VLP STA\n");
+			LEAVE();
+			return;
 		}
 	}
 
@@ -6071,11 +6422,11 @@ void woal_cfg80211_notify_channel(moal_private *priv,
 #elif KERNEL_VERSION(3, 14, 0) <= CFG80211_VERSION_CODE
 		mutex_unlock(&priv->wdev->mtx);
 #endif
-		priv->channel = pchan_info->channel;
-		priv->bandwidth = chanWidth;
+		priv->links[link_idx].channel = pchan_info->channel;
+		priv->links[link_idx].bandwidth = chanWidth;
 #ifdef UAP_CFG80211
-		moal_memcpy_ext(priv->phandle, &priv->chan, &chandef,
-				sizeof(struct cfg80211_chan_def),
+		moal_memcpy_ext(priv->phandle, &priv->links[link_idx].chan,
+				&chandef, sizeof(struct cfg80211_chan_def),
 				sizeof(struct cfg80211_chan_def));
 #endif
 	}
@@ -6089,8 +6440,8 @@ void woal_cfg80211_notify_channel(moal_private *priv,
 		LEAVE();
 		return;
 	}
-	priv->channel = pchan_info->channel;
-	priv->bandwidth = chanWidth;
+	priv->links[link_idx].channel = pchan_info->channel;
+	priv->links[link_idx].bandwidth = chanWidth;
 	freq = ieee80211_channel_to_frequency(pchan_info->channel, band);
 	switch (chanWidth) {
 	case CHAN_BW_20MHZ:
@@ -6780,5 +7131,225 @@ void process_wifi_channel_avoid_list_event(
 				REGULATORY_DISABLE_BEACON_HINTS;
 		}
 	}
+	return;
+}
+
+/**
+ *  @brief Give MAC address to a link
+ *
+ * @param priv       A pointer to moal_private structure
+ * @param beacon     A pointer to cfg80211_beacon_data structure
+ *
+ *  @return          A pointer to link MAC address
+ */
+static t_u8 *woal_cfg80211_get_link_addr(moal_private *priv,
+					 struct cfg80211_beacon_data *beacon)
+{
+	t_u8 *link_addr = priv->current_addr;
+
+	if (!beacon || !beacon->head) {
+		PRINTM(MERROR, "Invalid beacon data, using HW MAC address "
+			       "as link address.\n");
+		return link_addr;
+	}
+
+	return link_addr;
+}
+
+/**
+ *  @brief Generate MAC address to a link
+ *
+ * @param priv       A pointer to moal_private structure
+ * @param link_addr  A pointer to link address
+ *
+ * @return           N/A
+ */
+static void woal_cfg80211_set_link_addr(moal_private *priv, t_u8 *link_addr)
+{
+	if (!link_addr)
+		return;
+
+	moal_memcpy_ext(priv->phandle, link_addr, priv->current_addr, ETH_ALEN,
+			ETH_ALEN);
+	return;
+}
+
+#ifdef UAP_CFG80211
+#if CFG80211_VERSION_CODE >= KERNEL_VERSION(3, 4, 0)
+/**
+ * @brief Setup link information for an uAP
+ *
+ * @param priv       A pointer to moal_private structure
+ * @param params     A pointer to cfg80211_ap_settings structure
+ * @param link_idx   Pointer to return link index
+ *
+ * @return           MTRUE if setup link info successfully else MFALSE
+ */
+t_u8 woal_cfg80211_setup_ap_link_info(moal_private *priv,
+				      struct cfg80211_ap_settings *params,
+				      t_u8 *link_idx)
+#else
+/**
+ * @brief Setup link information for an uAP
+ *
+ * @param priv       A pointer to moal_private structure
+ * @param params     A pointer to beacon_parameters structure
+ * @param link_idx   Pointer to return link index
+ *
+ * @return           MTRUE if setup link info successfully else MFALSE
+ */
+t_u8 woal_cfg80211_setup_ap_link_info(moal_private *priv,
+				      struct beacon_parameters *params,
+				      t_u8 *link_idx)
+#endif
+{
+	int link_id = UNDEFINED_LINK_ID;
+	t_u8 idx = DEFAULT_LINK_IDX;
+	t_u8 *link_addr = priv->current_addr;
+	struct ieee80211_channel *channel = NULL;
+	t_u8 ret = MFALSE;
+
+	ENTER();
+
+	*link_idx = DEFAULT_LINK_IDX;
+
+	/* Obtain link MAC address from beacon or HW MAC address */
+	link_addr = woal_cfg80211_get_link_addr(priv, &params->beacon);
+	ret = woal_add_set_link_info(priv, link_id, link_addr, &idx);
+	if (ret) {
+		*link_idx = idx;
+		/* Set band to link */
+#if CFG80211_VERSION_CODE >= KERNEL_VERSION(3, 6, 0)
+#if CFG80211_VERSION_CODE >= KERNEL_VERSION(3, 8, 0)
+		priv->links[idx].band = params->chandef.chan->band;
+		channel = params->chandef.chan;
+#else
+		priv->links[idx].band = params->channel->band;
+		channel = params->channel;
+#endif
+#endif
+	}
+
+	LEAVE();
+	return ret;
+}
+#endif /* UAP_CFG80211 */
+
+#ifdef STA_CFG80211
+/**
+ * @brief Setup link information for a station
+ *
+ * @param priv       A pointer to moal_private structure
+ * @param req         A pointer to cfg80211 structure depends on frame type
+ * @param frame_type  Bit mask for mgmt frame type
+ * @param link_idx    A pointer to return link index
+ *
+ * @return            N/A
+ */
+t_u8 woal_cfg80211_setup_sta_link_info(moal_private *priv, t_u8 *req,
+				       t_u16 frame_type, t_u8 *link_idx)
+{
+	struct cfg80211_auth_request *auth_req = NULL;
+	struct cfg80211_assoc_request *assoc_req = NULL;
+	struct cfg80211_bss *req_bss = NULL;
+	int link_id = UNDEFINED_LINK_ID;
+	t_u8 idx = DEFAULT_LINK_IDX;
+	t_u8 link_addr[ETH_ALEN] = {0};
+	t_u8 ret = MTRUE;
+	t_u8 trans = 1; /* Default to the first transaction for non-SAE */
+
+	ENTER();
+
+	*link_idx = DEFAULT_LINK_IDX;
+
+	switch (frame_type) {
+	case IEEE80211_STYPE_AUTH:
+/* SAE auth frame: transaction(2) + status(2) = 4 bytes minimum */
+#define SAE_AUTH_DATA_MIN_LEN 4
+		auth_req = (struct cfg80211_auth_request *)req;
+		/* Ensure to set link information once during SAE authentication
+		 */
+		if (auth_req &&
+		    auth_req->auth_data_len >= SAE_AUTH_DATA_MIN_LEN) {
+			if (auth_req->auth_type == NL80211_AUTHTYPE_SAE) {
+				const __le16 *pos =
+					(const __le16 *)auth_req->auth_data;
+				trans = le16_to_cpu(pos[0]);
+			}
+		}
+		/* Clear all link information before starting new connection */
+		if (trans == 1 && priv->link_num) {
+			woal_clear_all_links_info(priv);
+		}
+		/* Not the first auth frame and link exists, skip setting link
+		 * information again. */
+		if (trans != 1 &&
+		    moal_get_link_idx_by_link_id(priv, link_id, &idx)) {
+			*link_idx = idx;
+			break;
+		}
+		woal_cfg80211_set_link_addr(priv, link_addr);
+		ret = woal_add_set_link_info(priv, link_id, link_addr, &idx);
+		if (ret) {
+			*link_idx = idx;
+			/* Set band to link */
+			priv->links[idx].band = auth_req->bss->channel->band;
+		}
+		break;
+	case IEEE80211_STYPE_ASSOC_REQ:
+		assoc_req = (struct cfg80211_assoc_request *)req;
+		req_bss = assoc_req ? assoc_req->bss : NULL;
+		if (req_bss) {
+			if (moal_get_link_idx_by_link_id(priv, link_id, &idx)) {
+				if (!priv->links[idx].assoc_bss) {
+					woal_clear_all_links_info(priv);
+				} else {
+					/* If link exists, skip setting link
+					 * information again. */
+					*link_idx = idx;
+					break;
+				}
+			}
+			woal_cfg80211_set_link_addr(priv, link_addr);
+
+			ret = woal_add_set_link_info(priv, link_id, link_addr,
+						     &idx);
+			if (ret) {
+				*link_idx = idx;
+				/* Set band to link */
+				priv->links[idx].band = req_bss->channel->band;
+			}
+			break;
+		}
+		break;
+	default:
+		PRINTM(MCMND, "%s: Unsupported frame type=%d\n", __func__,
+		       frame_type);
+		break;
+	}
+	LEAVE();
+	return ret;
+}
+#endif /* STA_CFG80211 */
+
+/**
+ * @brief Clear AP link information with specific link ID
+ *
+ * @param priv       A pointer to moal_private structure
+ * @param link_idx   A link index
+ *
+ * @return           NA
+ */
+void woal_cfg80211_clear_link_info(moal_private *priv, t_u8 link_idx)
+{
+	ENTER();
+
+	/* Clear Link band to be default */
+	priv->links[link_idx].band = IEEE80211_NUM_BANDS;
+
+	/* Clear Link information */
+	woal_clear_link_info(priv, link_idx);
+
+	LEAVE();
 	return;
 }
