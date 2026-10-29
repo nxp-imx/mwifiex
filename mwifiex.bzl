@@ -13,6 +13,19 @@
 
 load("//build/kernel/kleaf:kernel.bzl", "ddk_module", "kernel_module_group")
 
+# Version defines are NOT hardcoded here. They are generated into version.bzl
+# and stamped at release pick time (scrubRelFiles) from the release version and
+# .config, so this Bazel build stays in sync with the shipped Makefile-derived
+# version on every release / feature-pack bump. For dev checkouts, regenerate
+# with tools/gen_version_bzl.py.
+load(
+    ":version.bzl",
+    "FPNUM",
+    "MLAN_EXT_RELEASE_VERSION",
+    "MLAN_RELEASE_VERSION",
+    "REL_MILESTONE",
+)
+
 # =============================================================================
 # Compiler Flags (from Makefile analysis)
 # =============================================================================
@@ -21,10 +34,10 @@ load("//build/kernel/kleaf:kernel.bzl", "ddk_module", "kernel_module_group")
 _BASE_COPTS = [
     "-DLINUX",
     "-DMLAN_64BIT",  # CONFIG_64BIT=y
-    "-DMLAN_RELEASE_VERSION=\"585.p2\"",
-    "-DMLAN_EXT_RELEASE_VERSION=\"585.p2\"",
-    "-DREL_MILESTONE=\"\"",
-    "-DFPNUM=\"92\"",
+    "-DMLAN_RELEASE_VERSION=\"{}\"".format(MLAN_RELEASE_VERSION),
+    "-DMLAN_EXT_RELEASE_VERSION=\"{}\"".format(MLAN_EXT_RELEASE_VERSION),
+    "-DREL_MILESTONE=\"{}\"".format(REL_MILESTONE),
+    "-DFPNUM=\"{}\"".format(FPNUM),
     "-DDEBUG_LEVEL1",  # CONFIG_DEBUG=1
 ]
 
@@ -35,7 +48,7 @@ _ANDROID_COPTS = [
     "-DIMX_SUPPORT",
     "-DIMX_ANDROID",
     "-Wno-implicit-fallthrough",
-    "-DANDROID_SDK_VERSION=36",
+    "-DANDROID_SDK_VERSION=37",
 ]
 
 # Feature flags (from Makefile defaults)
