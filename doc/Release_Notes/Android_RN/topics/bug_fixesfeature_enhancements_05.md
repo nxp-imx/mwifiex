@@ -121,5 +121,19 @@ to get stuck during BT pairing.
 scan results were delayed by ~1 minute.
 
 
+# Firmware version 17.92.1.p149.115 to 17.92.1.p149.159
+
+**Wi-Fi**
+- Fixed 0xA4 command timeout during roaming.
+- Fixed missing deauth forwarding leaving DUT stuck reassociating
+- Fixed build error related to sa_data.
+- Fixed firmware crash when running netmon on both interfaces.
+- Added 100 ms noise-monitor readout to survey dump command.
+- Fixed slow recovery leaving STA disconnected too long.
+- Fixed a scan command parameter descrepancy that could be set incorrectly, improving scan reliability.
+- Fixed an issue where the STA sent unencrypted ping (data) frames during roaming.
+- Fixed a firmware crash observed during stress testing when running network monitor (netmon) concurrently on multiple interfaces.
+- Fixed internal power-state flags on sleep-confirm timeout so the device reliably transitions back to full-power mode.
+
 **Parent page:** [SDIO-UART 88W9098](../topics/sd-uart_88w9098.md)
 

@@ -4,22 +4,22 @@
 
 ## Package information
 
-- Android BSP version: 16.0.0\_2.0.0
-- Wi-Fi and Bluetooth/Bluetooth LE Firmware version: 17.92.1.p149.115
-- Driver version: MM6X17543.p18-GPL
+- Android BSP version: 17.0.0\_1.0.0
+- Wi-Fi and Bluetooth/Bluetooth LE Firmware version: 17.92.1.p149.159
+- Driver version: MM6X17552.p22-GPL
 
 ## Version information
 
 - Wireless product: 88W9098
-- Wi-Fi and Bluetooth/Bluetooth LE Firmware Version: 17.92.1.p149.115
+- Wi-Fi and Bluetooth/Bluetooth LE Firmware Version: 17.92.1.p149.159
     - 17 - Major revision
     - 92 - Feature pack
     - 1 - Release version
-    - p149.115 - Patch number
-- Driver Version: MM6X17543.p18-GPL
+    - p149.159 - Patch number
+- Driver Version: MM6X17552.p22-GPL
     - 6X - Linux 6.x Kernel
-    - 17543 - Release version
-    - p18 - Patch number
+    - 17552 - Release version
+    - p22 - Patch number
     - GPL - General Public License v2
 
 ## Host platform
@@ -32,7 +32,7 @@
     - iperf3
     - wpa\_supplicant \(version 2.11\)
     - hostapd \(version 2.11\)
-    - Wi-Fi Vendor HAL \(version A16\_M009.027\_M009.035)
+    - Wi-Fi Vendor HAL \(version A16\_M009.031\_M009.036)
 
 - [Wi-Fi and Bluetooth certification](../topics/wi-fi_and_bluetooth_certification_01.md)
 

@@ -66,55 +66,55 @@ Feature list for Bluetooth radio
 <a name="bluetooth-le"></a>
 ## Bluetooth LE
 
-|Features|88W9098 PCIe-UART|88W9098 SDIO-UART|IW611/IW612 SDIO-UART|88W8987 SDIO-UART|IW610 SDIO-UART|IW610 USB-USB|
-|--------|-----------------|-----------------|---------------------|-----------------|---------------|-------------|
-|**Bluetooth profiles**||||||||||||||||||
-|Bluetooth LE GATT|Y|Y|Y|Y|Y|Y|
-|Bluetooth LE HOGP|Y|Y|Y|Y|Y|Y|
-|Bluetooth LE GAP|Y|Y|Y|Y|Y|Y|
-|Low Energy Physical Layer|Y|Y|Y|Y|Y|Y|
-|Low Energy Link Layer|Y|Y|Y|Y|Y|Y|
-|**Bluetooth 4.0**||||||||||||||||||
-|Enhancements to HCI for Low Energy|Y|Y|Y|Y|Y|Y|
-|Low Energy Direct Test Mode|Y|Y|Y|Y|Y|Y|
-|Bluetooth LE - 1Mbit/s support|Y|Y|Y|Y|Y|Y|
-|**Bluetooth 4.1**||||||||||||||||||
-|Low duty Cycle Directed Advertising|Y|Y|Y|Y|Y|Y|
-|Bluetooth LE Dual Mode Topology|Y|Y|Y|Y|Y|Y|
-|Bluetooth LE Privacy v1.1|Y|Y|Y|Y|Y|Y|
-|Bluetooth LE Link Layer Topology|Y|Y|Y|Y|Y|Y|
+|Features|88W9098 PCIe-UART|88W9098 SDIO-UART|IW611/IW612 SDIO-UART|88W8987 SDIO-UART|
+|--------|-----------------|-----------------|---------------------|-----------------|
+|**Bluetooth profiles**|||||||||||||||
+|Bluetooth LE GATT|Y|Y|Y|Y|
+|Bluetooth LE HOGP|Y|Y|Y|Y|
+|Bluetooth LE GAP|Y|Y|Y|Y|
+|Low Energy Physical Layer|Y|Y|Y|Y|
+|Low Energy Link Layer|Y|Y|Y|Y|
+|**Bluetooth 4.0**||||||||||||||||
+|Enhancements to HCI for Low Energy|Y|Y|Y|Y|
+|Low Energy Direct Test Mode|Y|Y|Y|Y|
+|Bluetooth LE - 1Mbit/s support|Y|Y|Y|Y|
+|**Bluetooth 4.1**||||||||||||||||
+|Low duty Cycle Directed Advertising|Y|Y|Y|Y|
+|Bluetooth LE Dual Mode Topology|Y|Y|Y|Y|
+|Bluetooth LE Privacy v1.1|Y|Y|Y|Y|
+|Bluetooth LE Link Layer Topology|Y|Y|Y|Y|
 |**Bluetooth 4.2**|||||||||||||||||||| | |  | | | 
-|Bluetooth LE secure connection|Y|Y|Y|Y|Y|Y|
-|Bluetooth LE Link Layer Privacy v1.2|Y|Y|Y|Y|Y|Y|
-|Bluetooth LE Data Length Extension|Y|Y|Y|Y|Y|Y|
-|Link Layer Extended Scanner Filter Policies|Y|Y|Y|Y|Y|Y|
-|**Bluetooth 5.0**||||||||||||||||||
-|Bluetooth LE 2 Mbps Support|Y|Y|Y|Y|Y|Y|
-|Bluetooth LE Multiple Advertisement \(4 or 6\*\) Sets<sup>3</sup>|Y|Y|Y|Y|Y|Y|\*|
-|Bluetooth LE Extended Advertisement|N|N|Y|Y|Y|Y|
-|High Duty Cycle Directed Advertising|Y|Y|Y|Y|Y|Y|
-|Bluetooth LE Long Range|Y|Y|N|Y|Y|Y|
-|**Bluetooth 5.2**||||||||||||||||||
-|Bluetooth LE Power Control<sup>3</sup>|N|N|Y|N|Y|Y|
+|Bluetooth LE secure connection|Y|Y|Y|Y|
+|Bluetooth LE Link Layer Privacy v1.2|Y|Y|Y|Y|
+|Bluetooth LE Data Length Extension|Y|Y|Y|Y|
+|Link Layer Extended Scanner Filter Policies|Y|Y|Y|Y|
+|**Bluetooth 5.0**||||||||||||||||
+|Bluetooth LE 2 Mbps Support|Y|Y|Y|Y|
+|Bluetooth LE Multiple Advertisement \(4 or 6\*\) Sets<sup>3</sup>|Y|Y|Y|Y|\*|
+|Bluetooth LE Extended Advertisement|N|N|Y|Y|
+|High Duty Cycle Directed Advertising|Y|Y|Y|Y|
+|Bluetooth LE Long Range|Y|Y|N|Y|
+|**Bluetooth 5.2**||||||||||||||||
+|Bluetooth LE Power Control<sup>3</sup>|N|N|Y|N|
 |Isochronous Channel<sup>3</sup>|N|N|N|N|
-|**BCA-TDM mode \(shared antenna\)**||||||||||||||||||
-|STA + Bluetooth Coex|N|N|Y|Y|N|N|
-|STA + Bluetooth LE Coex|N|N|Y|Y|Y|Y
-|STA + Bluetooth + Bluetooth LE Coex|N|N|Y|Y|N|N|
-|AP + Bluetooth Coex|N|N|Y|Y|N|N|
-|AP + Bluetooth LE Coex|N|N|Y|Y|Y|Y|
+|**BCA-TDM mode \(shared antenna\)**||||||||||||||||
+|STA + Bluetooth Coex|N|N|Y|Y|
+|STA + Bluetooth LE Coex|N|N|Y|Y|
+|STA + Bluetooth + Bluetooth LE Coex|N|N|Y|Y|
+|AP + Bluetooth Coex|N|N|Y|Y|
+|AP + Bluetooth LE Coex|N|N|Y|Y|
 |**LE audio features** <sup>4</sup> <sup>5</sup>|
-|CIS source|N|N|Y|N|N|N|
-|CIS sink|N|N|Y|N|N|N|
-|CIG validation|N|N|Y|N|N|N|
-|Phy: 1M/2M|N|N|Y|N|N|N|
-|Mono \(for 1 and 2 streams\) and stereo \(for 1 stream\)|N|N|Y|N|N|N|
-|Unframed mode|N|N|Y|N|N|N|
-|Sequential packing|N|N|Y|N|N|N|
-|CIS encrypted audio|N|N|Y|N|N|N|
-|ISO interval for LE audio: 7.5 ms, 10 ms, 20 ms, 30 ms|N|N|Y|N|N|N|
-|Bit rate: up to 96 kbps|N|N|Y|N|N|N|
-|1-CIS over one LE ACL and 2-CIS over two separate LE ACL|N|N|Y|N|N|N|
+|CIS source|N|N|Y|N|
+|CIS sink|N|N|Y|N|
+|CIG validation|N|N|Y|N|
+|Phy: 1M/2M|N|N|Y|N|
+|Mono \(for 1 and 2 streams\) and stereo \(for 1 stream\)|N|N|Y|N|
+|Unframed mode|N|N|Y|N|
+|Sequential packing|N|N|Y|N|
+|CIS encrypted audio|N|N|Y|N|
+|ISO interval for LE audio: 7.5 ms, 10 ms, 20 ms, 30 ms|N|N|Y|N|
+|Bit rate: up to 96 kbps|N|N|Y|N|
+|1-CIS over one LE ACL and 2-CIS over two separate LE ACL|N|N|Y|N|
 
 3. Not Validated using Android BSP. Contact your NXP representative for more details.
 4. Contact your support representative to use this feature.

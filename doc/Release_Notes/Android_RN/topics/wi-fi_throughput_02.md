@@ -59,9 +59,9 @@ STA Mode Throughput - BGN Mode – 2.4 GHz Band – 20 MHz
 |Protocol|TCP \(Mbit/s\)| |UDP \(Mbit/s\)| |
 |--------|--------------|---|--------------|---|
 |Direction|TX|RX|TX|RX|
-|Open Security|55|55|63|62|
-|WPA2-AES|55|56|63|62|
-|WPA3-SAE|54|58|61|60|
+|Open Security|55|56|59|57|
+|WPA2-AES|56|55|59|57|
+|WPA3-SAE|55|55|58|57|
 
 
 STA Mode Throughput - AN Mode – 5 GHz Band – 20 MHz \(HT\)
@@ -97,9 +97,9 @@ STA Mode Throughput - AC Mode – 5 GHz Band – 40 MHz \(VHT\)
 |Protocol|TCP \(Mbit/s\)| |UDP \(Mbit/s\)| |
 |--------|--------------|---|--------------|---|
 |Direction|TX|RX|TX|RX|
-|Open security|156|168|168|174|
-|WPA2-AES|152|166|167|170|
-|WPA3-SAE|153|168|166|174|
+|Open Security|155|166|168|174|
+|WPA2-AES|149|165|167|174|
+|WPA3-SAE|143|165|167|174|
 
 STA Mode Throughput - AC Mode – 5 GHz Band – 80 MHz \(VHT\)
 
@@ -118,7 +118,7 @@ P2P - GO Mode Throughput - BGN Mode – 2.4 GHz Band – 20MHz
 |Protocol|TCP \(Mbit/s\)| |UDP \(Mbit/s\)| |
 |--------|--------------|---|--------------|---|
 |Direction|TX|RX|TX|RX|
-|WPA2-AES|57|58|60|64|
+|WPA2-AES|56|57|60|62|
 
 P2P - GO Mode Throughput - AC Mode – 5 GHz Band – 80 MHz
 
@@ -135,7 +135,7 @@ P2P - GC Mode Throughput - BGN Mode – 2.4 GHz Band – 20 MHz
 |Protocol|TCP \(Mbit/s\)| |UDP \(Mbit/s\)| |
 |--------|--------------|---|--------------|---|
 |Direction|TX|RX|TX|RX|
-|WPA2-AES|57|58|60|64|
+|WPA2-AES|57|57|61|59|
 
 P2P - GC Mode Throughput - AC Mode – 5 GHz Band – 80 MHz
 
@@ -154,9 +154,9 @@ Mobile AP Mode Throughput - BGN Mode – 2.4 GHz Band – 20 MHz
 |Protocol|TCP \(Mbit/s\)| |UDP \(Mbit/s\)| |
 |--------|--------------|---|--------------|---|
 |Direction|TX|RX|TX|RX|
-|Open Security|52|57|57|62|
-|WPA2-AES|51|57|57|62|
-|WPA3-SAE|53|58|58|63|
+|Open Security|54|54|59|59|
+|WPA2-AES|53|54|58|58|
+|WPA3-SAE|54|54|58|58|
 
 
 Mobile AP Mode Throughput - AN Mode – 5 GHz Band – 20 MHz \(HT\)
@@ -191,9 +191,9 @@ Mobile AP Mode Throughput - AC Mode – 5 GHz Band – 40 MHz \(VHT\)
 |Protocol|TCP \(Mbit/s\)| |UDP \(Mbit/s\)| |
 |--------|--------------|---|--------------|---|
 |Direction|TX|RX|TX|RX|
-|Open Security|145|164|159|172|
-|WPA2-AES|145|162|158|174|
-|WPA3-SAE|147|165|160|175|
+|Open Security|138|169|161|179|
+|WPA2-AES|142|168|160|179|
+|WPA3-SAE|140|169|159|179|
 
 Mobile AP Mode Throughput - AC Mode – 5 GHz Band – 80 MHz \(VHT\)
 
