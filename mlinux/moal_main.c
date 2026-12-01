@@ -15457,7 +15457,15 @@ moal_handle *woal_add_card(void *card, struct device *dev, moal_if_ops *if_ops,
 		PRINTM(MFATAL, "Firmware Init Failed\n");
 		goto err_init_fw;
 	}
-	device_init_wakeup(dev, true);
+	/*
+	 * PCIe and USB can wake the host through the bus. A PCIe endpoint
+	 * must also be wakeup-enabled, or the host controller can put the
+	 * link in D3cold and remove its power during system suspend.
+	 * SDIO sets the wakeup capability in its probe, after the wakeup
+	 * interrupts are known.
+	 */
+	if (!IS_SD(handle->card_type))
+		device_init_wakeup(dev, true);
 #ifdef SD8887
 	if (IS_SD8887(handle->card_type)) {
 		if (handle->fw_release_number.minorRevNum == 75) {
