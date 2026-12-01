@@ -274,7 +274,11 @@ woal_cfg80211_remain_on_channel(struct wiphy *wiphy,
 #if CFG80211_VERSION_CODE < KERNEL_VERSION(3, 8, 0)
 				enum nl80211_channel_type channel_type,
 #endif
+#if CFG80211_VERSION_CODE >= KERNEL_VERSION(7, 3, 0)
+				unsigned int duration, u64 cookie_in
+#else
 				unsigned int duration, u64 *cookie
+#endif
 #if (defined(ANDROID_SDK_VERSION) && (ANDROID_SDK_VERSION >= 36) &&            \
      (CFG80211_VERSION_CODE >= KERNEL_VERSION(6, 18, 21))) ||                  \
 	(CFG80211_VERSION_CODE >= KERNEL_VERSION(7, 1, 0))
@@ -7938,7 +7942,11 @@ woal_cfg80211_remain_on_channel(struct wiphy *wiphy, struct wireless_dev *wdev,
 #if CFG80211_VERSION_CODE < KERNEL_VERSION(3, 8, 0)
 				enum nl80211_channel_type channel_type,
 #endif
+#if CFG80211_VERSION_CODE >= KERNEL_VERSION(7, 3, 0)
+				unsigned int duration, u64 cookie_in
+#else
 				unsigned int duration, u64 *cookie
+#endif
 #if (defined(ANDROID_SDK_VERSION) && (ANDROID_SDK_VERSION >= 36) &&            \
      (CFG80211_VERSION_CODE >= KERNEL_VERSION(6, 18, 21))) ||                  \
 	(CFG80211_VERSION_CODE >= KERNEL_VERSION(7, 1, 0))
@@ -7972,6 +7980,10 @@ woal_cfg80211_remain_on_channel(struct wiphy *wiphy, struct net_device *dev,
 )
 #endif
 {
+#if CFG80211_VERSION_CODE >= KERNEL_VERSION(7, 3, 0)
+	/* cfg80211 assigns the cookie and passes it in */
+	u64 *cookie = &cookie_in;
+#endif
 #if CFG80211_VERSION_CODE >= KERNEL_VERSION(3, 6, 0)
 	struct net_device *dev = wdev->netdev;
 #endif
@@ -8035,6 +8047,7 @@ woal_cfg80211_remain_on_channel(struct wiphy *wiphy, struct net_device *dev,
 	}
 
 	/* remain on channel operation success */
+#if !(CFG80211_VERSION_CODE >= KERNEL_VERSION(7, 3, 0))
 	/* we need update the value cookie */
 #if LINUX_VERSION_CODE < KERNEL_VERSION(3, 8, 0)
 	*cookie = (u64)random32() | 1;
@@ -8043,6 +8056,7 @@ woal_cfg80211_remain_on_channel(struct wiphy *wiphy, struct net_device *dev,
 	*cookie = (u64)prandom_u32() | 1;
 #else
 	*cookie = (u64)get_random_u32() | 1;
+#endif
 #endif
 #endif
 	priv->phandle->remain_on_channel = MTRUE;
@@ -11561,7 +11575,11 @@ done:
  */
 static int woal_cfg80211_probe_client(struct wiphy *wiphy,
 				      struct net_device *dev, const u8 *peer,
+#if CFG80211_VERSION_CODE >= KERNEL_VERSION(7, 3, 0)
+				      u64 cookie)
+#else
 				      u64 *cookie)
+#endif
 {
 	return -1;
 }

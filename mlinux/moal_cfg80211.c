@@ -3503,8 +3503,16 @@ int woal_cfg80211_mgmt_tx(struct wiphy *wiphy,
 			  bool dont_wait_for_ack,
 #endif
 #endif
+#if CFG80211_VERSION_CODE >= KERNEL_VERSION(7, 3, 0)
+			  u64 cookie_in)
+#else
 			  u64 *cookie)
+#endif
 {
+#if CFG80211_VERSION_CODE >= KERNEL_VERSION(7, 3, 0)
+	/* cfg80211 assigns the cookie and passes it in */
+	u64 *cookie = &cookie_in;
+#endif
 #if KERNEL_VERSION(3, 6, 0) <= CFG80211_VERSION_CODE
 	struct net_device *dev = wdev->netdev;
 #endif
@@ -3731,6 +3739,7 @@ int woal_cfg80211_mgmt_tx(struct wiphy *wiphy,
 	}
 #endif
 
+#if !(CFG80211_VERSION_CODE >= KERNEL_VERSION(7, 3, 0))
 #if KERNEL_VERSION(3, 8, 0) > LINUX_VERSION_CODE
 	*cookie = random32() | 1;
 #else
@@ -3738,6 +3747,7 @@ int woal_cfg80211_mgmt_tx(struct wiphy *wiphy,
 	*cookie = prandom_u32() | 1;
 #else
 	*cookie = get_random_u32() | 1;
+#endif
 #endif
 #endif
 
