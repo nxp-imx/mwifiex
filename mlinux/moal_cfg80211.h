@@ -351,7 +351,11 @@ int woal_cfg80211_mgmt_tx(struct wiphy *wiphy,
 			  bool dont_wait_for_ack,
 #endif
 #endif
+#if CFG80211_VERSION_CODE >= KERNEL_VERSION(7, 3, 0)
+			  u64 cookie_in);
+#else
 			  u64 *cookie);
+#endif
 #endif
 
 mlan_status woal_register_cfg80211(moal_private *priv);
