@@ -581,6 +581,36 @@ static int woal_request_gpio(sdio_mmc_card *card, t_u8 oob_gpio)
 }
 #endif
 
+/**
+ *  @brief This function clears wakeup capability if the SDIO card has no
+ *  wakeup path to the host.
+ *
+ *  @param card    A pointer to sdio_mmc_card structure
+ *  @return        N/A
+ */
+static void woal_sdio_update_wakeup(sdio_mmc_card *card)
+{
+	ENTER();
+
+	if (sdio_get_host_pm_caps(card->func) & MMC_PM_WAKE_SDIO_IRQ)
+		goto done;
+
+#ifdef IMX_SUPPORT
+	if (card->handle->irq_oob_wakeup >= 0)
+		goto done;
+#endif
+
+#if LINUX_VERSION_CODE > KERNEL_VERSION(4, 11, 0)
+	if (card->irq_registered)
+		goto done;
+#endif
+
+	PRINTM(MMSG, "No wakeup source available, wakeup disabled\n");
+	device_init_wakeup(&card->func->dev, false);
+done:
+	LEAVE();
+}
+
 /**  @brief This function updates the card types
  *
  *  @param handle   A Pointer to the moal_handle structure
@@ -843,6 +873,7 @@ int woal_sdio_probe(struct sdio_func *func, const struct sdio_device_id *id)
 #ifdef IMX_SUPPORT
 	woal_regist_oob_wakeup_irq(card->handle);
 #endif /* IMX_SUPPORT */
+	woal_sdio_update_wakeup(card);
 	if ((card->handle->params.indrstcfg & 0xff) == IR_MODE_OOB)
 		woal_regist_ind_rst_gpio(card->handle);
 
