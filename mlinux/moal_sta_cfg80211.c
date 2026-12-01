@@ -8831,6 +8831,17 @@ static void woal_cfg80211_set_wakeup(struct wiphy *wiphy, bool enabled)
 {
 	moal_handle *handle = (moal_handle *)woal_get_wiphy_priv(wiphy);
 
+	/*
+	 * With pm_keep_power, a PCIe card must keep its power during system
+	 * suspend, or it does not resume. If the endpoint is not
+	 * wakeup-enabled, the host controller can put it in D3cold and
+	 * remove the power. So keep it wakeup-enabled when WoWLAN is
+	 * disabled.
+	 */
+	if (!enabled && IS_PCIE(handle->card_type) &&
+	    moal_extflg_isset(handle, EXT_PM_KEEP_POWER))
+		return;
+
 	device_set_wakeup_enable(handle->hotplug_device, enabled);
 }
 #endif
