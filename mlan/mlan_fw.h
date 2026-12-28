@@ -1217,9 +1217,9 @@ typedef MLAN_PACK_START struct _power_table_attr {
 } MLAN_PACK_END power_table_attr_t;
 
 #define FW_CFP_TABLE_MAX_ROWS_BG 14
-#define FW_CFP_TABLE_MAX_COLS_BG 17
+#define FW_CFP_TABLE_MAX_COLS_BG 19
 
-#define FW_CFP_TABLE_MAX_ROWS_A 39
+#define FW_CFP_TABLE_MAX_ROWS_A 42
 #define FW_CFP_TABLE_MAX_COLS_A 29
 
 #define FW_CFP_TABLE_MAX_ROWS_6G 59
