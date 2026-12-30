@@ -1,24 +1,32 @@
-// SPDX-License-Identifier: GPL-2.0
-/** @file moal_sdio_mmc.c
+/** @file moal_sdio.c
  *
  *  @brief This file contains SDIO MMC IF (interface) module
  *  related functions.
  *
  *
- * Copyright 2008-2026 NXP
+ * Copyright 2008-2022, 2024-2026 NXP
  *
- * This software file (the File) is distributed by NXP
- * under the terms of the GNU General Public License Version 2, June 1991
- * (the License).  You may use, redistribute and/or modify the File in
- * accordance with the terms and conditions of the License, a copy of which
- * is available by writing to the Free Software Foundation, Inc.,
- * 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA or on the
- * worldwide web at http://www.gnu.org/licenses/old-licenses/gpl-2.0.txt.
+ * NXP CONFIDENTIAL
+ * The source code contained or described herein and all documents related to
+ * the source code (Materials) are owned by NXP, its
+ * suppliers and/or its licensors. Title to the Materials remains with NXP,
+ * its suppliers and/or its licensors. The Materials contain
+ * trade secrets and proprietary and confidential information of NXP, its
+ * suppliers and/or its licensors. The Materials are protected by worldwide
+ * copyright and trade secret laws and treaty provisions. No part of the
+ * Materials may be used, copied, reproduced, modified, published, uploaded,
+ * posted, transmitted, distributed, or disclosed in any way without NXP's prior
+ * express written permission.
  *
- * THE FILE IS DISTRIBUTED AS-IS, WITHOUT WARRANTY OF ANY KIND, AND THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY OR FITNESS FOR A PARTICULAR PURPOSE
- * ARE EXPRESSLY DISCLAIMED.  The License provides additional details about
- * this warranty disclaimer.
+ * No license under any patent, copyright, trade secret or other intellectual
+ * property right is granted to or conferred upon you by disclosure or delivery
+ * of the Materials, either expressly, by implication, inducement, estoppel or
+ * otherwise. Any license under such intellectual property rights must be
+ * express and approved by NXP in writing.
+ *
+ *  Alternatively, this software may be distributed under the terms of GPL v2.
+ *
+ *  SPDX-License-Identifier: GPL-2.0
  *
  */
 /****************************************************
@@ -902,6 +910,13 @@ void woal_sdio_remove(struct sdio_func *func)
 #endif /* IMX_SUPPORT */
 			if (card->handle && card->handle->ind_rst_gpiod)
 				woal_unregist_ind_rst_gpio(card->handle);
+			/* reset_work is queued on the global workqueue and
+			 * dereferences this card, which is freed just below.
+			 * The PCIe remove path already cancels it; do the same
+			 * here so a card reset racing with removal cannot run
+			 * against freed memory.
+			 */
+			cancel_work_sync(&card->reset_work);
 			woal_remove_card(card);
 			kfree(card);
 		}
@@ -2545,7 +2560,13 @@ void woal_dump_firmware_info_v2(moal_handle *phandle)
 	}
 
 	/* read the length of every memory which will dump */
-	for (idx = 0; idx < dump_num; idx++) {
+	/* dump_num is read from the card and selects entries of a fixed table,
+	 * so it is bounded by that table as well; the PCIe equivalent of this
+	 * loop is bounded the same way.
+	 */
+	// coverity[misra_c_2012_rule_6_1_violation:SUPPRESS]
+	for (idx = 0; idx < dump_num && idx < ARRAY_SIZE(mem_type_mapping_tbl);
+	     idx++) {
 		if (RDWR_STATUS_FAILURE ==
 		    woal_cmd52_rdwr_firmware(phandle, doneflag, MFALSE))
 			goto done;
@@ -2662,7 +2683,13 @@ void woal_dump_firmware_info_v2(moal_handle *phandle)
 			sizeof(phandle->firmware_dump_file));
 #endif
 done:
-	for (idx = 0; idx < dump_num; idx++) {
+	/* dump_num is read from the card and selects entries of a fixed table,
+	 * so it is bounded by that table as well; the PCIe equivalent of this
+	 * loop is bounded the same way.
+	 */
+	// coverity[misra_c_2012_rule_6_1_violation:SUPPRESS]
+	for (idx = 0; idx < dump_num && idx < ARRAY_SIZE(mem_type_mapping_tbl);
+	     idx++) {
 		if (mem_type_mapping_tbl[idx].mem_Ptr) {
 			moal_vfree(phandle, mem_type_mapping_tbl[idx].mem_Ptr);
 			mem_type_mapping_tbl[idx].mem_Ptr = NULL;
@@ -2698,6 +2725,11 @@ static void woal_trigger_nmi_on_no_dump_event(moal_handle *phandle)
  *
  *  @return         N/A
  */
+/* Upper bound on the V3 firmware dump buffer. The firmware signals completion
+ * with the done marker (0xDD); if that never arrives the buffer would grow
+ * unbounded (8KB per pass). Cap the total to guard against a rogue/hung FW.
+ */
+#define MAX_FW_DUMP_TOTAL_SIZE (0x1000000)
 void woal_dump_firmware_info_v3(moal_handle *phandle)
 {
 	int ret = 0;
@@ -2824,6 +2856,19 @@ void woal_dump_firmware_info_v3(moal_handle *phandle)
 			if (dbg_ptr >= end_ptr) {
 				PRINTM(MINFO,
 				       "pre-allocced buf is not enough\n");
+
+				/* Firmware controls the done marker (0xDD). If
+				 * it never arrives, this buffer would grow by
+				 * 8KB each pass without bound. Cap the total
+				 * dump size and fail if exceeded.
+				 */
+				if (memory_size + 0x2000 >
+				    MAX_FW_DUMP_TOTAL_SIZE) {
+					PRINTM(MERROR,
+					       "FW dump exceeds max size 0x%x, done marker missing\n",
+					       MAX_FW_DUMP_TOTAL_SIZE);
+					goto done;
+				}
 
 				ret = moal_vmalloc(phandle,
 						   memory_size + 0x2000 + 1,
@@ -3606,37 +3651,57 @@ static void woal_sdiommc_work(struct work_struct *work)
 		if (woal_sdiommc_reset_fw(handle)) {
 			PRINTM(MERROR, "SDIO In-band Reset Fail\n");
 			woal_send_auto_recovery_failure_event(handle);
-			wifi_status = WIFI_STATUS_FW_RECOVERY_FAIL;
+			woal_adapter_status_write(handle,
+						  WIFI_STATUS_FW_RECOVERY_FAIL);
 			return;
 		}
 	}
 
 	handle->surprise_removed = MFALSE;
 
+	/* parse_cfg_get_line() keeps a function-static parse position that is
+	 * shared across adapters; serialize the re-parse with the probe/remove
+	 * path to avoid cross-adapter config corruption. */
+	if (MOAL_ACQ_SEMAPHORE_BLOCK(&AddRemoveCardSem)) {
+		PRINTM(MERROR, "Failed to acquire sem\n");
+		return;
+	}
+	/* FIX: Restore MFW_D bit so subsequent
+	 * command timeouts can trigger FW dump again */
+#ifdef DEBUG_LEVEL1
+	if (handle->params.drvdbg & MFW_D)
+		drvdbg |= MFW_D;
+#endif
 	woal_free_module_param(handle);
 	woal_init_module_param(handle);
+	MOAL_REL_SEMAPHORE(&AddRemoveCardSem);
 
 	if (woal_do_sdiommc_flr(handle, false, true) == MLAN_STATUS_SUCCESS)
 		handle->fw_reseting = MFALSE;
 	else {
 		// coverity[UNUSED_VALUE:SUPPRESS]
 		handle = NULL;
-		wifi_status = WIFI_STATUS_FW_RECOVERY_FAIL;
+		woal_adapter_status_write(handle, WIFI_STATUS_FW_RECOVERY_FAIL);
 		return;
 	}
 
 	if (ref_handle) {
 		ref_handle->surprise_removed = MFALSE;
 
+		if (MOAL_ACQ_SEMAPHORE_BLOCK(&AddRemoveCardSem)) {
+			PRINTM(MERROR, "Failed to acquire  sem\n");
+			return;
+		}
 		woal_free_module_param(ref_handle);
 		woal_init_module_param(ref_handle);
+		MOAL_REL_SEMAPHORE(&AddRemoveCardSem);
 
 		if (woal_do_sdiommc_flr(ref_handle, false, true) ==
 		    MLAN_STATUS_SUCCESS)
 			ref_handle->fw_reseting = MFALSE;
 	}
 	card->work_flags = MFALSE;
-	wifi_status = WIFI_STATUS_OK;
+	woal_adapter_status_write(handle, WIFI_STATUS_OK);
 	woal_send_auto_recovery_complete_event(handle);
 	if (handle->ind_rst_gpiod)
 		PRINTM(MMSG, "========END OOB GPIO RESET===========\n");

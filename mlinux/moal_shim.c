@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: GPL-2.0
 /** @file moal_shim.c
  *
  * @brief This file contains the callback functions registered to MLAN
@@ -6,18 +5,27 @@
  *
  * Copyright 2008-2026 NXP
  *
- * This software file (the File) is distributed by NXP
- * under the terms of the GNU General Public License Version 2, June 1991
- * (the License).  You may use, redistribute and/or modify the File in
- * accordance with the terms and conditions of the License, a copy of which
- * is available by writing to the Free Software Foundation, Inc.,
- * 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA or on the
- * worldwide web at http://www.gnu.org/licenses/old-licenses/gpl-2.0.txt.
+ * NXP CONFIDENTIAL
+ * The source code contained or described herein and all documents related to
+ * the source code (Materials) are owned by NXP, its
+ * suppliers and/or its licensors. Title to the Materials remains with NXP,
+ * its suppliers and/or its licensors. The Materials contain
+ * trade secrets and proprietary and confidential information of NXP, its
+ * suppliers and/or its licensors. The Materials are protected by worldwide
+ * copyright and trade secret laws and treaty provisions. No part of the
+ * Materials may be used, copied, reproduced, modified, published, uploaded,
+ * posted, transmitted, distributed, or disclosed in any way without NXP's prior
+ * express written permission.
  *
- * THE FILE IS DISTRIBUTED AS-IS, WITHOUT WARRANTY OF ANY KIND, AND THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY OR FITNESS FOR A PARTICULAR PURPOSE
- * ARE EXPRESSLY DISCLAIMED.  The License provides additional details about
- * this warranty disclaimer.
+ * No license under any patent, copyright, trade secret or other intellectual
+ * property right is granted to or conferred upon you by disclosure or delivery
+ * of the Materials, either expressly, by implication, inducement, estoppel or
+ * otherwise. Any license under such intellectual property rights must be
+ * express and approved by NXP in writing.
+ *
+ *  Alternatively, this software may be distributed under the terms of GPL v2.
+ *
+ *  SPDX-License-Identifier: GPL-2.0
  *
  */
 
@@ -68,6 +76,8 @@
 #include <linux/ip.h>
 #include <linux/ipv6.h>
 #include <linux/skbuff.h>
+/* pm_system_wakeup() */
+#include <linux/suspend.h>
 #include <net/dsfield.h>
 
 #include "moal_llde.h"
@@ -97,8 +107,6 @@ typedef struct _moal_lock {
  * Global Variables
  ********************************************************
  */
-
-extern int wifi_status;
 
 /********************************************************
  * Local Functions
@@ -984,11 +992,15 @@ void moal_tp_accounting(t_void *pmoal, void *buf, t_u32 drop_point)
 	} else if (drop_point <= RX_DROP_P5) {
 		t_u16 rx_len = 0;
 
-		if (drop_point == RX_DROP_P1 || drop_point == RX_DROP_P2)
-			rx_len = pmbuf->data_len -
-				 *((t_u16 *)(pmbuf->pbuf + pmbuf->data_offset) +
-				   2); // remove rx_pkt_offset
-		else if (drop_point == RX_DROP_P3) // aggr pkt
+		if (drop_point == RX_DROP_P1 || drop_point == RX_DROP_P2) {
+			t_u16 rx_pkt_offset =
+				*((t_u16 *)(pmbuf->pbuf + pmbuf->data_offset) +
+				  2);
+			/* Guard against a t_u16 wrap corrupting the stats. */
+			rx_len = (pmbuf->data_len > rx_pkt_offset) ?
+					 (pmbuf->data_len - rx_pkt_offset) :
+					 0;
+		} else if (drop_point == RX_DROP_P3) // aggr pkt
 			rx_len = pmbuf->data_len;
 		else if (drop_point == RX_DROP_P4) { // before to kernel
 			skb = (struct sk_buff *)buf;
@@ -2762,12 +2774,13 @@ mlan_status moal_recv_amsdu_packet(t_void *pmoal, pmlan_buffer pmbuf)
 #if defined(UAP_CFG80211) || defined(STA_CFG80211)
 	if (pmbuf->flags & MLAN_BUF_FLAG_EASYMESH) {
 		aid = (pmbuf->priority & 0xFF000000) >> 24;
-		if (!priv->vlan_sta_list[(aid - 1) % MAX_STA_COUNT]->is_valid) {
+		if (!aid || aid > MAX_STA_COUNT ||
+		    !priv->vlan_sta_list[aid - 1] ||
+		    !priv->vlan_sta_list[aid - 1]->is_valid) {
 			priv->stats.rx_dropped++;
 			goto done;
 		}
-		if (aid != 0)
-			netdev = moal_get_netdev_from_stalist(priv, aid);
+		netdev = moal_get_netdev_from_stalist(priv, aid);
 	}
 #endif
 #endif
@@ -2985,6 +2998,13 @@ static struct sk_buff *woal_process_xdp(moal_private *priv,
 	page = dev_alloc_page();
 	if (unlikely(!page)) {
 		netdev_err(ndev, "page alloc failed\n");
+		return NULL;
+	}
+
+	if (pmbuf->data_len > (PAGE_SIZE - XDP_PACKET_HEADROOM)) {
+		netdev_err(ndev, "XDP: pkt too large, data_len=%d\n",
+			   pmbuf->data_len);
+		__free_page(page);
 		return NULL;
 	}
 
@@ -3254,9 +3274,9 @@ mlan_status moal_recv_packet(t_void *pmoal, pmlan_buffer pmbuf,
 			if (pmbuf->flags & MLAN_BUF_FLAG_EASYMESH) {
 				aid = (pmbuf->priority & 0xFF000000) >> 24;
 				if ((aid > 0) &&
-				    (!priv->vlan_sta_list[(aid - 1) %
-							  MAX_STA_COUNT]
-					      ->is_valid)) {
+				    (aid > MAX_STA_COUNT ||
+				     !priv->vlan_sta_list[aid - 1] ||
+				     !priv->vlan_sta_list[aid - 1]->is_valid)) {
 					status = MLAN_STATUS_FAILURE;
 					priv->stats.rx_dropped++;
 					goto done;
@@ -3613,7 +3633,13 @@ static void woal_rx_mgmt_pkt_event(moal_private *priv, t_u8 *pkt, t_u16 len)
 	if (evt) {
 		evt->priv = priv;
 		evt->type = WOAL_EVENT_RX_MGMT_PKT;
-		evt->evt.event_len = len;
+		/* event_buf is a fixed 1500-byte array and the copy below is
+		 * clamped to it, but moal_memcpy_ext() does not write the
+		 * clamped value back. Store the clamped length too, otherwise
+		 * the deferred consumer hands the unclamped value to
+		 * cfg80211_rx_mlme_mgmt() and reads past the buffer.
+		 */
+		evt->evt.event_len = MIN(len, sizeof(evt->evt.event_buf));
 		moal_memcpy_ext(priv->phandle, evt->evt.event_buf, pkt,
 				evt->evt.event_len, sizeof(evt->evt.event_buf));
 		INIT_LIST_HEAD(&evt->link);
@@ -4026,7 +4052,9 @@ mlan_status moal_recv_event(t_void *pmoal, pmlan_event pmevent)
 #endif
 #endif
 #if defined(STA_SUPPORT)
+#if CFG80211_VERSION_CODE >= KERNEL_VERSION(5, 8, 0)
 	chan_band_reginfo_t *psta_reg_info = NULL;
+#endif
 #endif
 	wifi_chan_avoid_list_t *pwifi_chan_info = NULL;
 	char iwevent_str[256];
@@ -4049,7 +4077,7 @@ mlan_status moal_recv_event(t_void *pmoal, pmlan_event pmevent)
 		handle->driver_status = MTRUE;
 		mlan_set_driver_status(handle->pmlan_adapter,
 				       handle->driver_status);
-		wifi_status = WIFI_STATUS_FW_DUMP;
+		woal_adapter_status_write(handle, WIFI_STATUS_FW_DUMP);
 		ref_handle = (moal_handle *)handle->pref_mac;
 		if (ref_handle) {
 			ref_handle->driver_status = MTRUE;
@@ -4092,6 +4120,15 @@ mlan_status moal_recv_event(t_void *pmoal, pmlan_event pmevent)
 	switch (pmevent->event_id) {
 #ifdef STA_SUPPORT
 
+	case MLAN_EVENT_ID_DRV_INTERNAL_BTM_BLOCK:
+		/* Mirror internal_btm_block into moal_handle so
+		 * woal_cfg80211_scan() can reject scans early without
+		 * dereferencing the opaque pmlan_adapter pointer. */
+		if (pmevent->event_len >= 1) {
+			priv->phandle->internal_btm_block =
+				pmevent->event_buf[0] ? MTRUE : MFALSE;
+		}
+		break;
 	case MLAN_EVENT_ID_DRV_CONNECTED:
 #ifdef STA_WEXT
 		if (IS_STA_WEXT(cfg80211_wext) &&
@@ -4277,6 +4314,7 @@ mlan_status moal_recv_event(t_void *pmoal, pmlan_event pmevent)
 		break;
 
 	case MLAN_EVENT_ID_FW_DISCONNECTED:
+#if CFG80211_VERSION_CODE >= KERNEL_VERSION(5, 8, 0)
 #if defined(STA_CFG80211) || defined(UAP_CFG80211)
 		/* 6E Indoor/Outdoor, download the default power table
 		 * after disconnect/link-loss
@@ -4290,6 +4328,7 @@ mlan_status moal_recv_event(t_void *pmoal, pmlan_event pmevent)
 				PRINTM(MERROR,
 				       "Default 6E table download failed!!\n");
 		}
+#endif
 #endif
 #ifdef STA_SUPPORT
 		if (moal_is_link_media_connected(priv)) {
@@ -4563,6 +4602,18 @@ mlan_status moal_recv_event(t_void *pmoal, pmlan_event pmevent)
 		if (IS_STA_WEXT(cfg80211_wext))
 			woal_send_iwevcustom_event(priv, pmevent->event_buf);
 #endif
+		/* The record is shifted up to make room for the event name, so
+		 * the record plus that name has to fit the event buffer. The
+		 * channel-information path in this file is bounded the same
+		 * way.
+		 */
+		if (pmevent->event_len >
+		    (NL_MAX_PAYLOAD - (t_u32)offsetof(mlan_event, event_buf) -
+		     (strlen(FW_DEBUG_INFO) + 1))) {
+			PRINTM(MERROR, "FW debug info event too long: %d\n",
+			       (int)pmevent->event_len);
+			break;
+		}
 		memmove((pmevent->event_buf + strlen(FW_DEBUG_INFO) + 1),
 			pmevent->event_buf, pmevent->event_len);
 		moal_memcpy_ext(priv->phandle, pmevent->event_buf,
@@ -4620,10 +4671,11 @@ mlan_status moal_recv_event(t_void *pmoal, pmlan_event pmevent)
 		woal_moal_debug_info(priv, NULL, MFALSE);
 		if (!auto_fw_dump && !handle->fw_dump)
 			woal_process_hang(priv->phandle);
-		wifi_status = WIFI_STATUS_WIFI_HANG;
+		woal_adapter_status_write(handle, WIFI_STATUS_WIFI_HANG);
 		break;
 	case MLAN_EVENT_ID_DRV_WIFI_STATUS:
-		wifi_status = *(t_u16 *)(pmevent->event_buf + sizeof(t_u32));
+		woal_adapter_status_write(
+			handle, *(t_u16 *)(pmevent->event_buf + sizeof(t_u32)));
 		break;
 	case MLAN_EVENT_ID_FW_BG_SCAN:
 		if (priv->links[link_idx].media_connected == MTRUE)
@@ -5168,6 +5220,19 @@ mlan_status moal_recv_event(t_void *pmoal, pmlan_event pmevent)
 		}
 #endif
 		priv->phandle->hs_activated = MFALSE;
+#if defined(CONFIG_PM_SLEEP)
+		/* HS got deactivated after this function already finished its
+		 * suspend callback (FW left host sleep while the system is
+		 * still suspending). Nothing re-arms HS after that, so the
+		 * system would sleep with this function out of host sleep and
+		 * FW keeps queuing events. Abort the system suspend. */
+		if (IS_PCIE(priv->phandle->card_type) &&
+		    priv->phandle->is_suspended == MTRUE) {
+			PRINTM(MERROR,
+			       "HS deactivated after suspend, abort system suspend\n");
+			pm_system_wakeup();
+		}
+#endif
 		break;
 #ifdef UAP_SUPPORT
 	case MLAN_EVENT_ID_UAP_FW_BSS_START:
@@ -6178,6 +6243,23 @@ mlan_status moal_recv_event(t_void *pmoal, pmlan_event pmevent)
 		/* Send Netlink event */
 		custom_len = strlen(CUS_EVT_CSI) + sizeof(priv->csi_seq);
 		csi_len = pmevent->event_len;
+		/* The record is shifted up to make room for the event name and
+		 * sequence number, so the space needed is the record plus that
+		 * prefix. Drop the record if the two together do not fit the
+		 * event_buf allocation rather than moving it past its end.
+		 * mlan allocates the whole mlan_event (header + event_buf) at
+		 * NL_MAX_PAYLOAD bytes (see MAX_EVENT_SIZE in mlan_main.h,
+		 * not visible here), so the room left for event_buf itself is
+		 * that size minus the header bytes preceding it.
+		 */
+		if (csi_len >
+		    (NL_MAX_PAYLOAD - (t_u32)offsetof(mlan_event, event_buf) -
+		     custom_len)) {
+			PRINTM(MERROR,
+			       "CSI event too long: csi_len=%d prefix=%d\n",
+			       (int)csi_len, (int)custom_len);
+			break;
+		}
 		memmove(pmevent->event_buf + custom_len, pmevent->event_buf,
 			csi_len);
 		moal_memcpy_ext(priv->phandle, pmevent->event_buf, CUS_EVT_CSI,
@@ -6198,6 +6280,7 @@ mlan_status moal_recv_event(t_void *pmoal, pmlan_event pmevent)
 		if (handle->sec_rgpower)
 			woal_rgpower_key_mismatch_event(priv);
 		break;
+#if CFG80211_VERSION_CODE >= KERNEL_VERSION(5, 8, 0)
 	case MLAN_EVENT_ID_FW_CHAN_SWITCH_REGINFO:
 #if defined(STA_CFG80211) || defined(UAP_CFG80211)
 		psta_reg_info = (chan_band_reginfo_t *)pmevent->event_buf;
@@ -6214,6 +6297,7 @@ mlan_status moal_recv_event(t_void *pmoal, pmlan_event pmevent)
 			       "Ignoring the Channel Switch Reg Info Event\n");
 #endif
 		break;
+#endif
 	case MLAN_EVENT_ID_EMERGENCY_TEMP_REACHED:
 		fw_reset_time = (t_u8)pmevent->event_buf[4];
 		if (fw_reset_time <= 0)
@@ -6345,7 +6429,9 @@ t_void moal_print_netintf(t_void *pmoal, t_u32 bss_index, t_u32 level)
 t_void moal_assert(t_void *pmoal, t_u32 cond)
 {
 	if (!cond) {
+#ifdef DEBUG_LEVEL2
 		panic("Assert failed: Panic!");
+#endif
 	}
 }
 

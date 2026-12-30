@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: GPL-2.0
 /** @file mlan_uap_cmdevent.c
  *
  *  @brief This file contains the handling of AP mode command and event
@@ -6,18 +5,28 @@
  *
  *  Copyright 2009-2026 NXP
  *
- *  This software file (the File) is distributed by NXP
- *  under the terms of the GNU General Public License Version 2, June 1991
- *  (the License).  You may use, redistribute and/or modify the File in
- *  accordance with the terms and conditions of the License, a copy of which
- *  is available by writing to the Free Software Foundation, Inc.,
- *  51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA or on the
- *  worldwide web at http://www.gnu.org/licenses/old-licenses/gpl-2.0.txt.
+ *  NXP CONFIDENTIAL
+ *  The source code contained or described herein and all documents related to
+ *  the source code (Materials) are owned by NXP, its
+ *  suppliers and/or its licensors. Title to the Materials remains with NXP,
+ *  its suppliers and/or its licensors. The Materials contain
+ *  trade secrets and proprietary and confidential information of NXP, its
+ *  suppliers and/or its licensors. The Materials are protected by worldwide
+ *  copyright and trade secret laws and treaty provisions. No part of the
+ *  Materials may be used, copied, reproduced, modified, published, uploaded,
+ *  posted, transmitted, distributed, or disclosed in any way without NXP's
+ *  prior express written permission.
  *
- *  THE FILE IS DISTRIBUTED AS-IS, WITHOUT WARRANTY OF ANY KIND, AND THE
- *  IMPLIED WARRANTIES OF MERCHANTABILITY OR FITNESS FOR A PARTICULAR PURPOSE
- *  ARE EXPRESSLY DISCLAIMED.  The License provides additional details about
- *  this warranty disclaimer.
+ *  No license under any patent, copyright, trade secret or other intellectual
+ *  property right is granted to or conferred upon you by disclosure or delivery
+ *  of the Materials, either expressly, by implication, inducement, estoppel or
+ *  otherwise. Any license under such intellectual property rights must be
+ *  express and approved by NXP in writing.
+ *
+ *  Alternatively, this software may be distributed under the terms of GPL v2.
+ *
+ *  SPDX-License-Identifier: GPL-2.0
+ *
  *
  */
 
@@ -240,9 +249,32 @@ static mlan_status uap_process_cmdresp_error(mlan_private *pmpriv,
 			cust_ie = (mlan_ds_misc_custom_ie *)
 					  sys_config->tlv_buffer;
 			if (cust_ie) {
+				t_u16 cust_ie_max = 0;
+
 				cust_ie->type = wlan_le16_to_cpu(cust_ie->type);
 				resp_len = cust_ie->len =
 					wlan_le16_to_cpu(cust_ie->len);
+				/* This length comes back from the firmware and
+				 * drives the walk below, so it has to fit
+				 * inside the reply that was received.
+				 */
+				if (resp->size <
+				    (S_DS_GEN +
+				     sizeof(HostCmd_DS_SYS_CONFIG))) {
+					PRINTM(MERROR,
+					       "SYS_CONFIGURE error resp too short, size=%d\n",
+					       resp->size);
+					break;
+				}
+				cust_ie_max = resp->size -
+					      (S_DS_GEN +
+					       sizeof(HostCmd_DS_SYS_CONFIG));
+				if (resp_len > cust_ie_max) {
+					PRINTM(MERROR,
+					       "custom IE len %d exceeds resp room %d\n",
+					       resp_len, cust_ie_max);
+					break;
+				}
 				travel_len = 0;
 				/* conversion for index, mask, len */
 				if (resp_len == sizeof(t_u16))
@@ -264,12 +296,32 @@ static mlan_status uap_process_cmdresp_error(mlan_private *pmpriv,
 							cptr->mgmt_subtype_mask);
 					cptr->ie_length = wlan_le16_to_cpu(
 						cptr->ie_length);
+					/* Without this the subtraction below
+					 * wraps once an entry claims more than
+					 * the bytes left, and the walk then
+					 * runs past the reply.
+					 */
+					if (resp_len <
+					    (cptr->ie_length +
+					     sizeof(custom_ie) - MAX_IE_SIZE))
+						break;
 					travel_len += cptr->ie_length +
 						      sizeof(custom_ie) -
 						      MAX_IE_SIZE;
 					resp_len -= cptr->ie_length +
 						    sizeof(custom_ie) -
 						    MAX_IE_SIZE;
+					/* The index is echoed by the firmware
+					 * and selects an entry of mgmt_ie[].
+					 * The validation done when the command
+					 * was built does not cover the echo.
+					 */
+					if (index >= MAX_MGMT_IE_INDEX) {
+						PRINTM(MERROR,
+						       "Invalid echoed custom IE index %d\n",
+						       index);
+						break;
+					}
 					if ((pmpriv->mgmt_ie[index]
 						     .mgmt_subtype_mask ==
 					     cptr->mgmt_subtype_mask) &&
@@ -391,6 +443,7 @@ static void wlan_notify_station_deauth(mlan_private *priv, t_u8 link_idx)
 		/* reason field set to 0, Unspecified */
 		memcpy_ext(priv->adapter, pbuf + 2, sta_ptr->mac_addr,
 			   MLAN_MAC_ADDR_LENGTH, MLAN_MAC_ADDR_LENGTH);
+		// coverity[cert_str32_c_violation:SUPPRESS]
 		wlan_recv_event(priv, link_idx, pevent->event_id, pevent);
 		sta_ptr = sta_ptr->pnext;
 	}
@@ -667,13 +720,28 @@ static void wlan_process_tx_pause_event(pmlan_private priv, pmlan_buffer pevent)
 
 			if (!memcmp(priv->adapter, bc_mac,
 				    tx_pause_tlv->peermac,
-				    MLAN_MAC_ADDR_LENGTH))
+				    MLAN_MAC_ADDR_LENGTH)) {
 				tx_pkts_queued = wlan_update_ralist_tx_pause(
 					priv, tx_pause_tlv->peermac,
 					tx_pause_tlv->tx_pause);
-			else if (!memcmp(priv->adapter, priv->curr_addr,
-					 tx_pause_tlv->peermac,
-					 MLAN_MAC_ADDR_LENGTH)) {
+				/* Internal BTM: broadcast TX_PAUSE
+				 * from FW signals all STAs are about to be
+				 * deauthed. Stop/start kernel netdev TX queue
+				 * to prevent "Drop packets to unknown station".
+				 */
+				if (tx_pause_tlv->tx_pause)
+					wlan_recv_event(
+						priv, DEFAULT_LINK_IDX,
+						MLAN_EVENT_ID_FW_STOP_TX,
+						MNULL);
+				else
+					wlan_recv_event(
+						priv, DEFAULT_LINK_IDX,
+						MLAN_EVENT_ID_FW_START_TX,
+						MNULL);
+			} else if (!memcmp(priv->adapter, priv->curr_addr,
+					   tx_pause_tlv->peermac,
+					   MLAN_MAC_ADDR_LENGTH)) {
 				if (tx_pause_tlv->tx_pause)
 					priv->tx_pause = MTRUE;
 				else
@@ -995,6 +1063,23 @@ static mlan_status wlan_uap_cmd_ap_config(pmlan_private pmpriv, t_u8 link_idx,
 			wlan_cpu_to_le16(bss->param.bss_config.max_sta_count);
 		cmd_size += sizeof(MrvlIEtypes_max_sta_count_t);
 		tlv += sizeof(MrvlIEtypes_max_sta_count_t);
+	}
+
+	/* Internal BTM enable/disable: global, cross-MAC setting.
+	 * Only carry the ibtm TLV when Internal BTM is enabled via the "ibtm"
+	 * driver load parameter, so builds / FW that do not support it never
+	 * receive an unknown TLV in APCMD_SYS_CONFIGURE (the FW default state
+	 * is disabled). Value comes from init_para, not the per-BSS config; see
+	 * uap_max_sta for the same init_para-in-uAP-cmd pattern. */
+	if (pmpriv->adapter->init_para.ibtm) {
+		MrvlIEtypes_ibtm_t *tlv_ibtm = (MrvlIEtypes_ibtm_t *)tlv;
+
+		tlv_ibtm->header.type =
+			wlan_cpu_to_le16(NXP_INTERNAL_BTM_TLV_ID);
+		tlv_ibtm->header.len = wlan_cpu_to_le16(sizeof(t_u8));
+		tlv_ibtm->ibtm = pmpriv->adapter->init_para.ibtm ? 1 : 0;
+		cmd_size += sizeof(MrvlIEtypes_ibtm_t);
+		tlv += sizeof(MrvlIEtypes_ibtm_t);
 	}
 
 	if (((bss->param.bss_config.sta_ageout_timer >= MIN_STAGE_OUT_TIME) &&
@@ -1765,6 +1850,19 @@ wlan_uap_cmd_sys_configure(pmlan_private pmpriv, t_u8 link_idx,
 				break;
 			case TLV_TYPE_MGMT_IE:
 				cust_ie = (mlan_ds_misc_custom_ie *)pdata_buf;
+				/* The caller's length decides both the command
+				 * length and the copy below, so it has to fit
+				 * the element list it describes before either
+				 * uses it.
+				 */
+				if (cust_ie->len >
+				    sizeof(cust_ie->ie_data_list)) {
+					PRINTM(MERROR,
+					       "Invalid custom IE len=%d\n",
+					       cust_ie->len);
+					ret = MLAN_STATUS_FAILURE;
+					break;
+				}
 				cmd->size = wlan_cpu_to_le16(
 					sizeof(HostCmd_DS_SYS_CONFIG) +
 					S_DS_GEN + sizeof(MrvlIEtypesHeader_t) +
@@ -1783,17 +1881,39 @@ wlan_uap_cmd_sys_configure(pmlan_private pmpriv, t_u8 link_idx,
 							cust_ie->ie_data_list[0]
 								.ie_index);
 					while (req_len > sizeof(t_u16)) {
+						t_u16 entry_len;
+
 						cptr = (custom_ie
 								*)(((t_u8 *)&cust_ie
 									    ->ie_data_list) +
 								   travel_len);
-						travel_len +=
-							cptr->ie_length +
-							sizeof(custom_ie) -
-							MAX_IE_SIZE;
-						req_len -= cptr->ie_length +
-							   sizeof(custom_ie) -
-							   MAX_IE_SIZE;
+						/* Each entry is a fixed header
+						 * plus its own element bytes.
+						 * Both have to fit what is left
+						 * of the list, otherwise the
+						 * step below wraps and the walk
+						 * runs past it.
+						 */
+						if (cptr->ie_length >
+						    MAX_IE_SIZE) {
+							PRINTM(MERROR,
+							       "Invalid IE len=%d\n",
+							       cptr->ie_length);
+							ret = MLAN_STATUS_FAILURE;
+							break;
+						}
+						entry_len = cptr->ie_length +
+							    sizeof(custom_ie) -
+							    MAX_IE_SIZE;
+						if (entry_len > req_len) {
+							PRINTM(MERROR,
+							       "Custom IE entry does not fit, left=%d\n",
+							       req_len);
+							ret = MLAN_STATUS_FAILURE;
+							break;
+						}
+						travel_len += entry_len;
+						req_len -= entry_len;
 						cptr->ie_index =
 							wlan_cpu_to_le16(
 								cptr->ie_index);
@@ -1803,9 +1923,13 @@ wlan_uap_cmd_sys_configure(pmlan_private pmpriv, t_u8 link_idx,
 							wlan_cpu_to_le16(
 								cptr->ie_length);
 					}
-					memcpy_ext(pmpriv->adapter, ie,
-						   cust_ie->ie_data_list,
-						   cust_ie->len, cust_ie->len);
+					if (ret == MLAN_STATUS_FAILURE)
+						break;
+					memcpy_ext(
+						pmpriv->adapter, ie,
+						cust_ie->ie_data_list,
+						cust_ie->len,
+						sizeof(cust_ie->ie_data_list));
 				}
 				break;
 			case REGULATORY_CLASS:
@@ -2301,6 +2425,16 @@ static mlan_status wlan_uap_ret_cmd_ap_config(pmlan_private pmpriv,
 
 	bss = (mlan_ds_bss *)pioctl_buf->pbuf;
 	tlv = (MrvlIEtypesHeader_t *)sys_config->tlv_buffer;
+	/* resp->size is firmware-controlled. Reject a short response before
+	 * the subtract below, otherwise tlv_buf_left (t_u16) wraps and the
+	 * walk reads past the command buffer.
+	 */
+	if (resp->size < (sizeof(HostCmd_DS_SYS_CONFIG) + S_DS_GEN)) {
+		PRINTM(MERROR, "uAP sys config resp too short: size=%d\n",
+		       resp->size);
+		LEAVE();
+		return MLAN_STATUS_FAILURE;
+	}
 	tlv_buf_left = resp->size - (sizeof(HostCmd_DS_SYS_CONFIG) + S_DS_GEN);
 
 	while (tlv_buf_left >= sizeof(MrvlIEtypesHeader_t)) {
@@ -2310,6 +2444,13 @@ static mlan_status wlan_uap_ret_cmd_ap_config(pmlan_private pmpriv,
 		if (tlv_buf_left < (tlv_len + sizeof(MrvlIEtypesHeader_t))) {
 			PRINTM(MERROR,
 			       "Error processing uAP sys config TLVs, bytes left < TLV length\n");
+			break;
+		}
+		/* Never walk past the end of the received response */
+		if ((t_u8 *)tlv + sizeof(MrvlIEtypesHeader_t) + tlv_len >
+		    (t_u8 *)resp + resp->size) {
+			PRINTM(MERROR,
+			       "uAP sys config TLV walk past response end\n");
 			break;
 		}
 
@@ -2614,14 +2755,14 @@ static mlan_status wlan_uap_ret_cmd_ap_config(pmlan_private pmpriv,
 				pkey = &bss->param.bss_config.wep_cfg.key2;
 			else if (tlv_wep_key->key_index == 3)
 				pkey = &bss->param.bss_config.wep_cfg.key3;
-			if (pkey) {
+			if (pkey && (tlv_len >= 2)) {
 				pkey->key_index = tlv_wep_key->key_index;
 				pkey->is_default = tlv_wep_key->is_default;
 				pkey->length =
 					MIN(MAX_WEP_KEY_SIZE, (tlv_len - 2));
 				memcpy_ext(pmpriv->adapter, pkey->key,
 					   tlv_wep_key->key, pkey->length,
-					   pkey->length);
+					   sizeof(pkey->key));
 			}
 			break;
 		case TLV_TYPE_UAP_PREAMBLE_CTL:
@@ -2887,12 +3028,24 @@ static mlan_status wlan_uap_ret_sys_config(pmlan_private pmpriv, t_u8 link_idx,
 						tlv_chan_list->chan_scan_param;
 					bss->param.ap_scan_channels.num_of_chan =
 						0;
+					/* The iteration count is derived from
+					 * a firmware element length, and the
+					 * destination holds MLAN_MAX_CHANNEL
+					 * entries. The sibling channel-list
+					 * handler in this file already caps
+					 * this; without the cap the writes run
+					 * past the reply allocation.
+					 */
 					for (i = 0;
 					     i <
 					     (int)wlan_le16_to_cpu(
 						     tlv_chan_list->header.len) /
 						     sizeof(ChanScanParamSet_t);
 					     i++) {
+						if (bss->param.ap_scan_channels
+							    .num_of_chan >=
+						    MLAN_MAX_CHANNEL)
+							break;
 						if (bss->param.ap_scan_channels
 							    .remove_nop_channel &&
 						    wlan_11h_is_channel_under_nop(
@@ -3105,6 +3258,16 @@ static mlan_status wlan_uap_ret_sys_config(pmlan_private pmpriv, t_u8 link_idx,
 							wlan_le16_to_cpu(
 								max_mgmt_ie
 									->count);
+						/* The count is a separate
+						 * firmware field and is not
+						 * implied by the length checked
+						 * above; info[] holds only
+						 * MAX_MGMT_IE_INDEX tuples.
+						 */
+						if (max_mgmt_ie->count >
+						    MAX_MGMT_IE_INDEX)
+							max_mgmt_ie->count =
+								MAX_MGMT_IE_INDEX;
 						for (i = 0;
 						     i < max_mgmt_ie->count;
 						     i++) {
@@ -3428,6 +3591,16 @@ static mlan_status wlan_uap_ret_snmp_mib(pmlan_private pmpriv,
 			return MLAN_STATUS_SUCCESS;
 		}
 		info = (mlan_ds_get_info *)pioctl_buf->pbuf;
+		/* resp->size is firmware-controlled. Reject a short response
+		 * before the subtract, otherwise tlv_buf_left (t_u16) wraps and
+		 * the walk reads past the command buffer.
+		 */
+		if (resp->size < (sizeof(t_u16) + S_DS_GEN)) {
+			PRINTM(MERROR, "uAP SNMP MIB resp too short: size=%d\n",
+			       resp->size);
+			LEAVE();
+			return MLAN_STATUS_FAILURE;
+		}
 		tlv_buf_left = resp->size - (sizeof(t_u16) + S_DS_GEN);
 		oid_offset = (t_ptr)&psnmp_mib->oid - (t_ptr)psnmp_mib;
 		psnmp_oid = (t_u8 *)&resp->params + oid_offset;
@@ -3584,6 +3757,17 @@ static mlan_status wlan_uap_ret_get_log(pmlan_private pmpriv,
 		pget_info = (mlan_ds_get_info *)pioctl_buf->pbuf;
 		_memset(pmpriv->adapter, &pget_info->param.stats, 0,
 			sizeof(HostCmd_DS_802_11_GET_LOG));
+		/* resp->size is firmware-controlled. Guard against unsigned
+		 * underflow of (resp->size - S_DS_GEN), which would otherwise
+		 * make the copy read the full struct size from a short
+		 * response and leak stale bytes past it.
+		 */
+		if (resp->size < sizeof(HostCmd_DS_GEN)) {
+			PRINTM(MERROR, "GET_LOG: resp too short: size=%d\n",
+			       resp->size);
+			LEAVE();
+			return MLAN_STATUS_FAILURE;
+		}
 		memcpy_ext(pmpriv->adapter, (t_u8 *)&get_log_tmp,
 			   (t_u8 *)pget_log,
 			   ((resp->size) - (sizeof(HostCmd_DS_GEN))),
@@ -4208,6 +4392,8 @@ static mlan_status wlan_uap_ret_sta_list(pmlan_private pmpriv,
 	t_u16 tlv_len = 0;
 	t_u8 *buf = MNULL;
 	t_u8 *ie_buf = MNULL;
+	t_u8 *resp_end = MNULL;
+	t_u8 *dest_end = MNULL;
 
 	ENTER();
 	if (pioctl_buf) {
@@ -4221,11 +4407,28 @@ static mlan_status wlan_uap_ret_sta_list(pmlan_private pmpriv,
 		ie_buf = (t_u8 *)&info->param.sta_list.info[0];
 		ie_buf +=
 			sizeof(sta_info_data) * info->param.sta_list.sta_count;
+		/* End of the valid firmware response buffer. Never read a TLV
+		 * that does not fully fit inside resp->size. */
+		resp_end = (t_u8 *)resp + resp->size;
+		/* End of the writable ioctl allocation, which every caller
+		 * sizes as sizeof(mlan_ds_get_info) plus MAX_STA_LIST_IE_SIZE
+		 * per client. */
+		dest_end = (t_u8 *)info + sizeof(mlan_ds_get_info) +
+			   (MAX_STA_LIST_IE_SIZE * MAX_NUM_CLIENTS);
 		pioctl_buf->data_read_written =
 			sizeof(mlan_ds_sta_list) -
 			sizeof(sta_info_data) * MAX_NUM_CLIENTS;
 		for (i = 0; i < info->param.sta_list.sta_count; i++) {
+			/* Refuse a TLV whose header does not fit in the
+			 * response, or whose declared body runs past the
+			 * response buffer. */
+			if (((t_u8 *)tlv + sizeof(MrvlIEtypesHeader_t)) >
+			    resp_end)
+				break;
 			tlv_len = wlan_le16_to_cpu(tlv->header.len);
+			if ((buf + sizeof(MrvlIEtypesHeader_t) + tlv_len) >
+			    resp_end)
+				break;
 			memcpy_ext(pmpriv->adapter,
 				   info->param.sta_list.info[i].mac_address,
 				   tlv->mac_address, MLAN_MAC_ADDR_LENGTH,
@@ -4242,17 +4445,17 @@ static mlan_status wlan_uap_ret_sta_list(pmlan_private pmpriv,
 			if (info->param.sta_list.info[i].ie_len) {
 				t_u32 ie_space = 0;
 				t_u32 copy_len;
-				if (sizeof(info->param.sta_list) >
-				    pioctl_buf->data_read_written)
-					ie_space =
-						sizeof(info->param.sta_list) -
-						pioctl_buf->data_read_written;
+				/* Remaining writable bytes in the ioctl
+				 * allocation, measured from the current IE
+				 * write cursor to the end of the buffer. */
+				if (dest_end > ie_buf)
+					// coverity[misra_c_2012_rule_10_8_violation:SUPPRESS]
+					ie_space = (t_u32)(dest_end - ie_buf);
 				copy_len =
 					MIN(info->param.sta_list.info[i].ie_len,
 					    ie_space);
 				memcpy_ext(pmpriv->adapter, ie_buf, tlv->ie_buf,
-					   info->param.sta_list.info[i].ie_len,
-					   ie_space);
+					   copy_len, ie_space);
 				info->param.sta_list.info[i].ie_len = copy_len;
 				ie_buf += copy_len;
 			}
@@ -4537,6 +4740,7 @@ static void wlan_check_uap_capability(pmlan_private priv, t_u8 link_idx,
 	}
 	if (event->event_id == MLAN_EVENT_ID_DRV_UAP_CHAN_INFO) {
 		pchan_band_info->is_11n_enabled = priv->is_11n_enabled;
+		// coverity[cert_str32_c_violation:SUPPRESS]
 		wlan_recv_event(priv, link_idx, MLAN_EVENT_ID_DRV_UAP_CHAN_INFO,
 				event);
 	}
@@ -4691,6 +4895,7 @@ static t_u32 wlan_process_sta_assoc_event(pmlan_private priv, t_u8 link_idx,
 	PRINTM(MEVENT, "STA assoc event len=%d\n", pevent->event_len);
 	DBG_HEXDUMP(MCMD_D, "STA assoc event", pevent->event_buf,
 		    pevent->event_len);
+	// coverity[cert_str32_c_violation:SUPPRESS]
 	wlan_recv_event(priv, link_idx, pevent->event_id, pevent);
 	LEAVE();
 	return ret;
@@ -4948,7 +5153,10 @@ static mlan_status wlan_uap_cmd_add_station(pmlan_private pmpriv,
 	pstaflag->header.len = wlan_cpu_to_le16(sizeof(t_u32));
 	pstaflag->sta_flags = wlan_cpu_to_le32(bss->param.sta_info.sta_flags);
 	pos += sizeof(MrvlIEtypes_StaFlag_t);
-	cmd->size += sizeof(MrvlIEtypes_StaFlag_t);
+	/* Counted through travel_len only: the done: label adds travel_len to
+	 * cmd->size once, so adding it here as well would describe eight bytes
+	 * that are not emitted.
+	 */
 	travel_len += sizeof(MrvlIEtypes_StaFlag_t);
 
 	while (tlv_buf_left >= sizeof(MrvlIEtypesHeader_t)) {
@@ -5054,30 +5262,60 @@ static mlan_status wlan_uap_cmd_add_station(pmlan_private pmpriv,
 	}
 	if (sta_ptr->is_11ax_enabled) {
 		if (phe_tlv == MNULL) {
-			tlv = (MrvlIEtypesHeader_t *)pos;
-			tlv->type = wlan_cpu_to_le16(EXTENSION);
-			tlv->len = MIN(sta_ptr->he_cap.ieee_hdr.len,
-				       sizeof(IEEEtypes_HECap_t) -
-					       sizeof(IEEEtypes_Header_t));
+			t_u32 he_dest_left_u =
+				(travel_len <
+				 MRVDRV_SIZE_OF_CMD_BUFFER -
+					 sizeof(HostCmd_DS_ADD_STATION) -
+					 S_DS_GEN) ?
+					(MRVDRV_SIZE_OF_CMD_BUFFER -
+					 sizeof(HostCmd_DS_ADD_STATION) -
+					 S_DS_GEN - travel_len) :
+					0;
+			if (he_dest_left_u > 0) {
+				tlv = (MrvlIEtypesHeader_t *)pos;
+				tlv->type = wlan_cpu_to_le16(EXTENSION);
+				tlv->len =
+					MIN(sta_ptr->he_cap.ieee_hdr.len,
+					    sizeof(IEEEtypes_HECap_t) -
+						    sizeof(IEEEtypes_Header_t));
 
-			pos += sizeof(MrvlIEtypesHeader_t);
-			memcpy_ext(pmadapter, pos,
-				   (t_u8 *)&sta_ptr->he_cap.ext_id, tlv->len,
-				   tlv->len);
-			pos += tlv->len;
-			travel_len += sizeof(MrvlIEtypesHeader_t) + tlv->len;
-			tlv->len = wlan_cpu_to_le16(tlv->len);
+				/* This append sits after the TLV loop's
+				 * remaining command check and must repeat it,
+				 * otherwise a command already within one HE IE
+				 * of the buffer end overruns.
+				 */
+				if (sizeof(MrvlIEtypesHeader_t) + tlv->len >
+				    he_dest_left_u) {
+					PRINTM(MERROR,
+					       "ADD_STA: HE tail overflow cmd buf, travel=%d he=%d\n",
+					       travel_len, tlv->len);
+				} else {
+					pos += sizeof(MrvlIEtypesHeader_t);
+					memcpy_ext(
+						pmadapter, pos,
+						(t_u8 *)&sta_ptr->he_cap.ext_id,
+						tlv->len,
+						he_dest_left_u -
+							sizeof(MrvlIEtypesHeader_t));
+					pos += tlv->len;
+					travel_len +=
+						sizeof(MrvlIEtypesHeader_t) +
+						tlv->len;
+					tlv->len = wlan_cpu_to_le16(tlv->len);
+				}
+			}
 		}
 	}
 
 	if (sta_ptr->is_multi_ap) {
 		tlv = (MrvlIEtypesHeader_t *)pos;
 		tlv->type = wlan_cpu_to_le16(VENDOR_SPECIFIC_221);
-		tlv->len = sta_ptr->multi_ap_ie.ieee_hdr.len;
+		tlv->len = MIN(sta_ptr->multi_ap_ie.ieee_hdr.len,
+			       sizeof(sta_ptr->multi_ap_ie.data));
 
 		pos += sizeof(MrvlIEtypesHeader_t);
 		memcpy_ext(pmadapter, pos, (t_u8 *)&sta_ptr->multi_ap_ie.data,
-			   tlv->len, tlv->len);
+			   tlv->len, sizeof(sta_ptr->multi_ap_ie.data));
 		pos += tlv->len;
 		travel_len += sizeof(MrvlIEtypesHeader_t) + tlv->len;
 		tlv->len = wlan_cpu_to_le16(tlv->len);
@@ -5086,10 +5324,11 @@ static mlan_status wlan_uap_cmd_add_station(pmlan_private pmpriv,
 	if (sta_ptr->vendor_oui_count) {
 		tlv = (MrvlIEtypesHeader_t *)pos;
 		tlv->type = wlan_cpu_to_le16(VENDOR_IE_OUIS_TLV_ID);
-		tlv->len = sta_ptr->vendor_oui_count * VENDOR_OUI_LEN;
+		tlv->len = MIN(sta_ptr->vendor_oui_count * VENDOR_OUI_LEN,
+			       sizeof(sta_ptr->vendor_oui));
 		pos += sizeof(MrvlIEtypesHeader_t);
 		memcpy_ext(pmadapter, pos, (t_u8 *)&sta_ptr->vendor_oui,
-			   tlv->len, tlv->len);
+			   tlv->len, sizeof(sta_ptr->vendor_oui));
 		pos += tlv->len;
 		travel_len += sizeof(MrvlIEtypesHeader_t) + tlv->len;
 		tlv->len = wlan_cpu_to_le16(tlv->len);
@@ -5241,6 +5480,7 @@ static mlan_status wlan_cmd_stats(pmlan_private pmpriv, HostCmd_DS_COMMAND *cmd,
  *
  *  @return             MLAN_STATUS_SUCCESS
  */
+// coverity[HIS_RETURN:SUPPRESS]
 static mlan_status wlan_ret_stats(pmlan_private pmpriv,
 				  HostCmd_DS_COMMAND *resp,
 				  mlan_ioctl_req *pioctl_buf)
@@ -5250,31 +5490,55 @@ static mlan_status wlan_ret_stats(pmlan_private pmpriv,
 	Stats_Cfg_Params_TLV_t *stats_param = MNULL;
 	t_u8 *pBuf = (t_u8 *)&cfg_cmd->tlv_buffer;
 	int len = resp->size;
+	int tlv_room = 0;
 
 	ENTER();
 	if (pioctl_buf) {
 		misc_cfg = (mlan_ds_misc_cfg *)pioctl_buf->pbuf;
+		/* The fixed part is subtracted from the reply length and the
+		 * result is used as an unsigned copy length, so a reply too
+		 * short to hold that fixed part would turn into a copy of
+		 * about four gigabytes.
+		 */
+		if (len < (int)(S_DS_GEN + sizeof(t_u16))) {
+			PRINTM(MERROR, "STATS resp too short, size=%d\n",
+			       resp->size);
+			LEAVE();
+			return MLAN_STATUS_FAILURE;
+		}
 		len -= (S_DS_GEN + sizeof(t_u16));
+		/* tlv_buf is a flexible array, so its room is the size of the
+		 * param union it lives in less the fixed part of mlan_ds_stats;
+		 * this is the same bound the moal handler of this reply uses.
+		 */
+		tlv_room =
+			(int)(sizeof(misc_cfg->param) - sizeof(mlan_ds_stats));
+		if (len > tlv_room)
+			len = tlv_room;
 		memcpy_ext(pmpriv->adapter,
 			   (t_u8 *)&misc_cfg->param.stats.tlv_buf, pBuf, len,
-			   len);
+			   tlv_room);
 		misc_cfg->param.stats.tlv_len = len;
 		pioctl_buf->buf_len = sizeof(mlan_ds_stats) + len;
 
 		stats_param =
 			(Stats_Cfg_Params_TLV_t *)misc_cfg->param.stats.tlv_buf;
-		if (stats_param && (stats_param->tlvHeader.type ==
-				    NXP_802_11_PER_PEER_STATS_ENTRY_TLV_ID)) {
+		if (stats_param &&
+		    (stats_param->tlvHeader.type ==
+		     NXP_802_11_PER_PEER_STATS_ENTRY_TLV_ID) &&
+		    ((len + (int)sizeof(Stats_mcast_drv_t)) <= tlv_room)) {
 			/* add the mcast drv stats */
 			mcast_drv_update_allow_flag = MFALSE;
-			/* Adding the Mcast drv stats to stats tlv_buf */
+			/* Adding the Mcast drv stats to stats tlv_buf. The room
+			 * left after the main copy is tlv_room - len, which the
+			 * guard above requires to hold this append.
+			 */
 			memcpy_ext(pmpriv->adapter,
 				   (t_u8 *)(((t_u8 *)&misc_cfg->param.stats
 						     .tlv_buf) +
 					    len),
 				   (t_u8 *)&gmcast_stats,
-				   sizeof(Stats_mcast_drv_t),
-				   sizeof(Stats_mcast_drv_t));
+				   sizeof(Stats_mcast_drv_t), tlv_room - len);
 			mcast_drv_update_allow_flag = MTRUE;
 			/* Updating the tlv_len */
 			misc_cfg->param.stats.tlv_len =
@@ -5528,6 +5792,7 @@ static mlan_status wlan_process_agcs_event(pmlan_private priv, t_u8 link_idx,
 			memcpy_ext(pmadapter, &pmadapter->agcs_info,
 				   &pacs_start_event->stats, sizeof(agcs_stats),
 				   sizeof(agcs_stats));
+			// coverity[cert_str32_c_violation:SUPPRESS]
 			status = wlan_recv_event(priv, link_idx,
 						 pevent->event_id, pevent);
 		}
@@ -5897,6 +6162,9 @@ mlan_status wlan_ops_uap_prepare_cmd(t_void *priv, t_u8 link_idx, t_u16 cmd_no,
 		break;
 	case HostCmd_CMD_WMM_QUEUE_CONFIG:
 		ret = wlan_cmd_wmm_queue_config(pmpriv, cmd_ptr, pdata_buf);
+		break;
+	case HostCmd_CMD_WMM_QUEUE_STATS:
+		ret = wlan_cmd_wmm_queue_stats(pmpriv, cmd_ptr, pdata_buf);
 		break;
 	case HostCmd_CMD_MULTI_CHAN_CONFIG:
 		ret = wlan_cmd_multi_chan_cfg(pmpriv, cmd_ptr, cmd_action,
@@ -6450,6 +6718,9 @@ mlan_status wlan_ops_uap_process_cmdresp(t_void *priv, t_u8 link_idx,
 	case HostCmd_CMD_WMM_QUEUE_CONFIG:
 		ret = wlan_ret_wmm_queue_config(pmpriv, resp, pioctl_buf);
 		break;
+	case HostCmd_CMD_WMM_QUEUE_STATS:
+		ret = wlan_ret_wmm_queue_stats(pmpriv, resp, pioctl_buf);
+		break;
 	case HostCmd_CMD_MULTI_CHAN_CONFIG:
 		ret = wlan_ret_multi_chan_cfg(pmpriv, resp, pioctl_buf);
 		break;
@@ -6788,6 +7059,12 @@ mlan_status wlan_ops_uap_process_event(t_void *priv, t_u8 link_idx)
 		wlan_check_ps_cond(pmadapter, link_idx);
 		break;
 	case EVENT_MICRO_AP_STA_ASSOC:
+		/* The event body (after the 4-byte eventcause) must carry at
+		 * least the 2-byte pad + 6-byte STA MAC read below; reject a
+		 * short firmware event instead of reading stale bytes.
+		 */
+		if (pmbuf->data_len < ASSOC_EVENT_FIX_SIZE)
+			break;
 		wlan_process_sta_assoc_event(pmpriv, link_idx, pevent, pmbuf);
 		memcpy_ext(pmadapter, sta_addr, pmadapter->event_body + 2,
 			   MLAN_MAC_ADDR_LENGTH, MLAN_MAC_ADDR_LENGTH);
@@ -6817,13 +7094,20 @@ mlan_status wlan_ops_uap_process_event(t_void *priv, t_u8 link_idx)
 		pevent->event_id = MLAN_EVENT_ID_DRV_PASSTHRU;
 		break;
 	case EVENT_MICRO_AP_STA_DEAUTH:
+		/* Need at least the 4-byte eventcause + 2-byte reason +
+		 * 6-byte STA MAC; reject short events so event_len does not
+		 * underflow and the reason/MAC reads stay in-bounds.
+		 */
+		if (pmbuf->data_len < ASSOC_EVENT_FIX_SIZE)
+			break;
 		pevent->event_id = MLAN_EVENT_ID_UAP_FW_STA_DISCONNECT;
 		pevent->bss_index = pmpriv->bss_index;
 		pevent->event_len = pmbuf->data_len - 4;
 		/* skip event length field */
 		memcpy_ext(pmadapter, (t_u8 *)pevent->event_buf,
 			   pmbuf->pbuf + pmbuf->data_offset + 4,
-			   pevent->event_len, pevent->event_len);
+			   pevent->event_len, MAX_EVENT_SIZE);
+		// coverity[cert_str32_c_violation:SUPPRESS]
 		wlan_recv_event(pmpriv, link_idx, pevent->event_id, pevent);
 		memcpy_ext(pmadapter, sta_addr, pmadapter->event_body + 2,
 			   MLAN_MAC_ADDR_LENGTH, MLAN_MAC_ADDR_LENGTH);
@@ -6937,6 +7221,7 @@ mlan_status wlan_ops_uap_process_event(t_void *priv, t_u8 link_idx)
 		memcpy_ext(pmadapter, (t_u8 *)pevent->event_buf,
 			   pmbuf->pbuf + pmbuf->data_offset, pevent->event_len,
 			   pevent->event_len);
+		// coverity[cert_str32_c_violation:SUPPRESS]
 		wlan_recv_event(pmpriv, link_idx, pevent->event_id, pevent);
 		pevent->event_id = 0; /* clear to avoid resending at end of fcn
 				       */
@@ -6954,6 +7239,7 @@ mlan_status wlan_ops_uap_process_event(t_void *priv, t_u8 link_idx)
 		if (pmpriv->bss_type == MLAN_BSS_TYPE_DFS) {
 			if (!pmpriv->adapter->dfs_test_params
 				     .no_channel_change_on_radar) {
+				// coverity[cert_str32_c_violation:SUPPRESS]
 				wlan_recv_event(priv, link_idx,
 						MLAN_EVENT_ID_FW_RADAR_DETECTED,
 						pevent);
@@ -6967,6 +7253,7 @@ mlan_status wlan_ops_uap_process_event(t_void *priv, t_u8 link_idx)
 				pmadapter->state_rdh.stage = RDH_CHK_INTFS;
 				wlan_11h_radar_detected_handling(
 					pmadapter, pmpriv, link_idx);
+				// coverity[cert_str32_c_violation:SUPPRESS]
 				wlan_recv_event(priv, link_idx,
 						MLAN_EVENT_ID_FW_RADAR_DETECTED,
 						pevent);
@@ -6989,6 +7276,7 @@ mlan_status wlan_ops_uap_process_event(t_void *priv, t_u8 link_idx)
 					       "Ignore Event Radar Detected - handling already in progress.\n");
 			} else {
 				pmpriv->intf_state_11h.tx_disabled = MTRUE;
+				// coverity[cert_str32_c_violation:SUPPRESS]
 				wlan_recv_event(priv, link_idx,
 						MLAN_EVENT_ID_FW_RADAR_DETECTED,
 						pevent);
@@ -7020,6 +7308,7 @@ mlan_status wlan_ops_uap_process_event(t_void *priv, t_u8 link_idx)
 				pmpriv->adapter->state_dfs.dfs_radar_found;
 			*((t_u8 *)pevent->event_buf + 1) = channel;
 			*((t_u8 *)pevent->event_buf + 2) = bandwidth;
+			// coverity[cert_str32_c_violation:SUPPRESS]
 			wlan_recv_event(pmpriv, link_idx,
 					MLAN_EVENT_ID_FW_CHANNEL_REPORT_RDY,
 					pevent);
@@ -7033,6 +7322,7 @@ mlan_status wlan_ops_uap_process_event(t_void *priv, t_u8 link_idx)
 			*((t_u8 *)pevent->event_buf + 1) = channel;
 			*((t_u8 *)pevent->event_buf + 2) = bandwidth;
 
+			// coverity[cert_str32_c_violation:SUPPRESS]
 			wlan_recv_event(pmpriv, link_idx,
 					MLAN_EVENT_ID_FW_CHANNEL_REPORT_RDY,
 					pevent);
@@ -7118,6 +7408,7 @@ mlan_status wlan_ops_uap_process_event(t_void *priv, t_u8 link_idx)
 				(pchan_info->channel == 14) ?
 					0 :
 					pmpriv->is_11n_enabled;
+			// coverity[cert_str32_c_violation:SUPPRESS]
 			wlan_recv_event(pmpriv, link_idx,
 					MLAN_EVENT_ID_FW_CHAN_SWITCH_COMPLETE,
 					pevent);
@@ -7147,12 +7438,73 @@ mlan_status wlan_ops_uap_process_event(t_void *priv, t_u8 link_idx)
 			   pmbuf->pbuf + pmbuf->data_offset +
 				   sizeof(eventcause),
 			   pevent->event_len, pevent->event_len);
-		PRINTM(MEVENT, "EVENT: FW Debug Info %s\n",
-		       (t_u8 *)pevent->event_buf);
+		/* The buffer holds event_len bytes copied from firmware with
+		 * no guarantee of a null terminator, so print it with an
+		 * explicit, buffer-bounded length rather than as a C string.
+		 * This both avoids reading past the data and keeps the static
+		 * analysis from treating the event buffer as a string. */
+		{
+			t_u32 dbg_len = MIN(pevent->event_len, MAX_EVENT_SIZE);
+			PRINTM(MEVENT, "EVENT: FW Debug Info %.*s\n",
+			       (int)dbg_len, (char *)pevent->event_buf);
+		}
+		// coverity[cert_str32_c_violation:SUPPRESS]
 		wlan_recv_event(pmpriv, link_idx, pevent->event_id, pevent);
 		pevent->event_id = 0; /* clear to avoid resending at end of fcn
 				       */
 		break;
+
+	/*
+	 * EVENT_DYN_BW_WAR_CHANGE (WSW-67379)
+	 *
+	 * The FW BW-20 WAR fires on any fixed-rate 20 MHz / HE-ER106 PPDU
+	 * configuration, which can occur on a uAP BSS as well as a STA BSS.
+	 * Mirror the STA-side handling here so curr_pkt_filter for the uAP
+	 * interface stays in sync with the FW-internal dyn_bw state, even
+	 * though no CMD_DYN_BW SET response was issued.
+	 *
+	 * Payload: 1 byte — current effective dyn_bw value.
+	 *   BIT0 -> HostCmd_ACT_MAC_STATIC_DYNAMIC_BW_ENABLE (curr_pkt_filter)
+	 *   BIT3 -> HostCmd_ACT_MAC_DYNAMIC_BW               (curr_pkt_filter)
+	 *
+	 * This is an internal driver-state sync only; the event is NOT
+	 * forwarded to user space.
+	 */
+	case EVENT_DYN_BW_WAR_CHANGE: {
+		t_u8 dyn_bw_val = 0;
+		PRINTM(MEVENT, "EVENT: DYN_BW WAR Change (uAP)\n");
+
+		if (pmbuf->data_len > sizeof(eventcause)) {
+			/* event_body starts after the 4-byte eventcause word */
+			dyn_bw_val = *(t_u8 *)(pmadapter->event_body);
+		}
+
+		PRINTM(MCMND, "DYN_BW_WAR event (uAP): effective dyn_bw=0x%x\n",
+		       dyn_bw_val);
+
+		/*
+		 * Sync MAC-control filter bits:
+		 *   BIT0 (BwIndEnable)     ->
+		 * HostCmd_ACT_MAC_STATIC_DYNAMIC_BW_ENABLE BIT3
+		 * (MacBwIndModeDyn) -> HostCmd_ACT_MAC_DYNAMIC_BW
+		 */
+		if (dyn_bw_val & MBIT(0))
+			pmpriv->curr_pkt_filter |=
+				HostCmd_ACT_MAC_STATIC_DYNAMIC_BW_ENABLE;
+		else
+			pmpriv->curr_pkt_filter &=
+				~HostCmd_ACT_MAC_STATIC_DYNAMIC_BW_ENABLE;
+
+		if (dyn_bw_val & MBIT(3))
+			pmpriv->curr_pkt_filter |= HostCmd_ACT_MAC_DYNAMIC_BW;
+		else
+			pmpriv->curr_pkt_filter &= ~HostCmd_ACT_MAC_DYNAMIC_BW;
+
+		PRINTM(MCMND,
+		       "DYN_BW_WAR (uAP): updated curr_pkt_filter=0x%x\n",
+		       pmpriv->curr_pkt_filter);
+		break;
+	}
 
 #if defined(PCIE) || defined(SDIO)
 	case EVENT_FW_IN_BAND_RESET:
@@ -7168,6 +7520,41 @@ mlan_status wlan_ops_uap_process_event(t_void *priv, t_u8 link_idx)
 			pmadapter,
 			pmbuf->pbuf + pmbuf->data_offset + sizeof(eventcause)));
 		print_chan_switch_block_event(reason_code);
+		if (reason_code ==
+		    BLOCK_6G_CHAN_SWITCH_REASON_INTERNAL_BTM_START) {
+			t_u8 btm_block_evt_buf[sizeof(mlan_event) + 1];
+			mlan_event *pbtm_event =
+				(mlan_event *)btm_block_evt_buf;
+			pmadapter->internal_btm_block = MTRUE;
+			/* With multiple 5G uAPs (uap0 + uap1) each triggering
+			 * BTM in the same round, this START event can arrive
+			 * more than once. Stop any pending fallback timer
+			 * before re-arming so the timeout window is refreshed,
+			 * not stacked. */
+			if (pmadapter->internal_btm_timer_is_set) {
+				pcb->moal_stop_timer(
+					pmadapter->pmoal_handle,
+					pmadapter->p_internal_btm_timer);
+				pmadapter->internal_btm_timer_is_set = MFALSE;
+			}
+			pcb->moal_start_timer(pmadapter->pmoal_handle,
+					      pmadapter->p_internal_btm_timer,
+					      MFALSE,
+					      INTERNAL_BTM_BLOCK_TIMEOUT_MS);
+			pmadapter->internal_btm_timer_is_set = MTRUE;
+			/* Notify moal to mirror internal_btm_block=1 */
+			pbtm_event->bss_index = pmpriv->bss_index;
+			pbtm_event->event_id =
+				MLAN_EVENT_ID_DRV_INTERNAL_BTM_BLOCK;
+			pbtm_event->event_len = 1;
+			pbtm_event->event_buf[0] = 1;
+			wlan_recv_event(pmpriv, DEFAULT_LINK_IDX,
+					MLAN_EVENT_ID_DRV_INTERNAL_BTM_BLOCK,
+					pbtm_event);
+		} else if (reason_code ==
+			   BLOCK_6G_CHAN_SWITCH_REASON_INTERNAL_BTM_DONE) {
+			wlan_internal_btm_release(pmadapter);
+		}
 		break;
 
 	case EVENT_TX_STATUS_REPORT:
@@ -7218,6 +7605,7 @@ mlan_status wlan_ops_uap_process_event(t_void *priv, t_u8 link_idx)
 			wlan_convert_to_wifi_rtt_result_v3(pmpriv, event_ftm,
 							   pmbuf->data_len,
 							   pevent, is_failure);
+			// coverity[cert_str32_c_violation:SUPPRESS]
 			wlan_recv_event(pmpriv, link_idx, pevent->event_id,
 					pevent);
 		}
@@ -7254,6 +7642,9 @@ mlan_status wlan_ops_uap_process_event(t_void *priv, t_u8 link_idx)
 		t_u8 *ptr = MNULL;
 		HostCmd_DS_GET_CH_LOAD *cfg_cmd = MNULL;
 
+		if (pmbuf->data_len <
+		    sizeof(eventcause) + sizeof(HostCmd_DS_GET_CH_LOAD))
+			break;
 		ptr = (t_u8 *)(pmbuf->pbuf + pmbuf->data_offset);
 		ptr += 4; /* actual data buffer start */
 		cfg_cmd = (HostCmd_DS_GET_CH_LOAD *)ptr;
@@ -7300,6 +7691,7 @@ mlan_status wlan_ops_uap_process_event(t_void *priv, t_u8 link_idx)
 			   pevent->event_len);
 		DBG_HEXDUMP(MCMD_D, "WiFi channel avoid list",
 			    (t_u8 *)pevent->event_buf, pevent->event_len);
+		// coverity[cert_str32_c_violation:SUPPRESS]
 		wlan_recv_event(pmpriv, link_idx, pevent->event_id, pevent);
 		break;
 	default:

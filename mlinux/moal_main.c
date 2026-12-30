@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: GPL-2.0
 /** @file moal_main.c
  *
  * @brief This file contains the major functions in WLAN
@@ -7,18 +6,27 @@
  *
  * Copyright 2008-2026 NXP
  *
- * This software file (the File) is distributed by NXP
- * under the terms of the GNU General Public License Version 2, June 1991
- * (the License).  You may use, redistribute and/or modify the File in
- * accordance with the terms and conditions of the License, a copy of which
- * is available by writing to the Free Software Foundation, Inc.,
- * 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA or on the
- * worldwide web at http://www.gnu.org/licenses/old-licenses/gpl-2.0.txt.
+ * NXP CONFIDENTIAL
+ * The source code contained or described herein and all documents related to
+ * the source code (Materials) are owned by NXP, its
+ * suppliers and/or its licensors. Title to the Materials remains with NXP,
+ * its suppliers and/or its licensors. The Materials contain
+ * trade secrets and proprietary and confidential information of NXP, its
+ * suppliers and/or its licensors. The Materials are protected by worldwide
+ * copyright and trade secret laws and treaty provisions. No part of the
+ * Materials may be used, copied, reproduced, modified, published, uploaded,
+ * posted, transmitted, distributed, or disclosed in any way without NXP's prior
+ * express written permission.
  *
- * THE FILE IS DISTRIBUTED AS-IS, WITHOUT WARRANTY OF ANY KIND, AND THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY OR FITNESS FOR A PARTICULAR PURPOSE
- * ARE EXPRESSLY DISCLAIMED.  The License provides additional details about
- * this warranty disclaimer.
+ * No license under any patent, copyright, trade secret or other intellectual
+ * property right is granted to or conferred upon you by disclosure or delivery
+ * of the Materials, either expressly, by implication, inducement, estoppel or
+ * otherwise. Any license under such intellectual property rights must be
+ * express and approved by NXP in writing.
+ *
+ *  Alternatively, this software may be distributed under the terms of GPL v2.
+ *
+ *  SPDX-License-Identifier: GPL-2.0
  *
  */
 
@@ -880,8 +888,7 @@ static struct _card_info card_info_SD8987 = {
 
 /** Driver version */
 char driver_version[MLAN_MAX_VER_STR_LEN] =
-	INTF_CARDTYPE KERN_VERSION "--" MLAN_RELEASE_VERSION "-GPL"
-				   "-("
+	INTF_CARDTYPE KERN_VERSION "--" MLAN_RELEASE_VERSION "-("
 				   "FP" FPNUM ")"
 #ifdef DEBUG_LEVEL2
 				   "-dbg"
@@ -1148,8 +1155,12 @@ void woal_clean_up(moal_handle *handle)
 	int i = 0, j = 0;
 	moal_private *priv;
 	int cfg80211_wext = 0;
+#ifdef STA_CFG80211
+	unsigned long flags;
+#endif
 	cfg80211_wext = handle->params.cfg80211_wext;
 #ifdef STA_CFG80211
+	spin_lock_irqsave(&handle->scan_req_lock, flags);
 	if (IS_STA_CFG80211(cfg80211_wext) && handle->scan_request &&
 	    handle->scan_priv) {
 		moal_private *scan_priv = handle->scan_priv;
@@ -1160,9 +1171,12 @@ void woal_clean_up(moal_handle *handle)
 			woal_cfg80211_scan_done(handle->scan_request, MFALSE);
 		handle->scan_request = NULL;
 		handle->scan_priv = NULL;
+		spin_unlock_irqrestore(&handle->scan_req_lock, flags);
 		cancel_delayed_work_sync(&handle->scan_timeout_work);
 		handle->scan_pending_on_block = MFALSE;
 		MOAL_REL_SEMAPHORE(&handle->async_sem);
+	} else {
+		spin_unlock_irqrestore(&handle->scan_req_lock, flags);
 	}
 #endif
 #ifdef UAP_CFG80211
@@ -1414,6 +1428,33 @@ void woal_send_auto_recovery_complete_event(moal_handle *handle)
 	reset_handle = NULL;
 }
 
+/**
+ *  @brief Stop TX queues and detach all netdevs of a handle
+ *
+ *  @param handle    pointer to structure moal_handle
+ *
+ *  @return          N/A
+ */
+static void woal_stop_and_detach_netdevs(moal_handle *handle)
+{
+	int i;
+
+	if (!handle)
+		return;
+	/*
+	 * sets __LINK_STATE_PRESENT=0 via netif_device_detach() so that
+	 * dev_queue_xmit() drops packets before reaching ndo_select_queue
+	 * or ndo_start_xmit. Must be called for every moal_handle whose
+	 * netdevs should be taken offline (including the dual-MAC peer).
+	 */
+	for (i = 0; i < handle->priv_num; i++) {
+		if (handle->priv[i] && handle->priv[i]->netdev) {
+			woal_stop_queue(handle->priv[i]->netdev);
+			netif_device_detach(handle->priv[i]->netdev);
+		}
+	}
+}
+
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(2, 6, 38)
 /**
  *  @brief This function reads hostname
@@ -1581,6 +1622,8 @@ static void woal_start_bgscan(moal_private *priv)
  */
 void woal_process_hang(moal_handle *handle)
 {
+	moal_handle *ref_handle = NULL;
+
 	ENTER();
 	if (!handle || handle->fw_reseting ||
 	    (handle->hardware_status != HardwareStatusReady)) {
@@ -1590,6 +1633,12 @@ void woal_process_hang(moal_handle *handle)
 	if (reset_handle == NULL) {
 		PRINTM(MMSG, "Start to process hanging\n");
 		reset_handle = handle;
+		if (handle->pref_mac) {
+			ref_handle = (moal_handle *)handle->pref_mac;
+			woal_stop_and_detach_netdevs(ref_handle);
+		}
+		woal_stop_and_detach_netdevs(handle);
+
 		queue_work(hang_workqueue, &hang_work);
 #ifdef ANDROID_KERNEL
 #define WAKE_LOCK_HANG 5000
@@ -2793,6 +2842,7 @@ mlan_status woal_init_sw(moal_handle *handle)
 	device->amsdu_disable = handle->params.amsdu_disable;
 	device->amsdu_rx_size = handle->params.amsdu_rx_size;
 	device->probe_req_rand_sn = handle->params.probe_req_rand_sn;
+	device->ibtm = handle->params.ibtm;
 
 	for (i = 0; i < handle->drv_mode.intf_num; i++) {
 		device->bss_attr[i].bss_type =
@@ -2958,17 +3008,24 @@ void woal_free_moal_handle(moal_handle *handle)
  *    @param line_pos     Destination data
  *    @return             routnine status
  */
-static t_size parse_cfg_get_line(const t_u8 *data, t_size size, t_u8 *line_pos)
+static t_size parse_cfg_get_line(const t_u8 *data, t_size size, t_u8 *line_pos,
+				 t_s32 *cur_pos)
 {
 	const t_u8 *src;
 	t_u8 *dest;
-
-	static t_s32 pos;
+	/* The position used to be kept across calls, so two adapters parsing
+	 * their configuration at the same time, or a reparse during an in-band
+	 * reset, shared one cursor and corrupted each other's progress. The
+	 * caller owns it now, the way the equivalent helper in moal_init.c
+	 * already does.
+	 */
+	t_s32 pos = cur_pos ? *cur_pos : 0;
 
 	ENTER();
 
 	if (pos >= (t_s32)size) { /* reach the end */
-		pos = 0; /* Reset position for rfkill */
+		if (cur_pos)
+			*cur_pos = 0; /* Reset position for rfkill */
 		LEAVE();
 		return -1;
 	}
@@ -2986,6 +3043,8 @@ static t_size parse_cfg_get_line(const t_u8 *data, t_size size, t_u8 *line_pos)
 	}
 	/* parse new line */
 	pos++;
+	if (cur_pos)
+		*cur_pos = pos;
 	*dest = '\0';
 	LEAVE();
 	return strlen(line_pos);
@@ -3151,11 +3210,17 @@ static t_u32 woal_set_sdio_slew_rate(moal_handle *handle)
 		ret = MLAN_STATUS_FAILURE;
 		goto done;
 	}
+	new_value = value;
 	for (i = 0; i < roll_count; i++) {
-		slew_rate_bit_offset += 2 * i;
-		new_value = value & ~(0x3 << slew_rate_bit_offset);
-		new_value |= (t_u32)handle->params.slew_rate
-			     << slew_rate_bit_offset;
+		/* Use base + 2*i (not an accumulating offset) and update the
+		 * running value so every field is programmed; guard against a
+		 * shift >= 32 which is undefined behaviour. */
+		t_u8 off = slew_rate_bit_offset + 2 * i;
+
+		if (off >= 32)
+			break;
+		new_value &= ~(0x3u << off);
+		new_value |= (t_u32)handle->params.slew_rate << off;
 	}
 
 	if (value != new_value) {
@@ -3253,10 +3318,12 @@ static t_u32 woal_process_init_cfg(moal_handle *handle, const t_u8 *data,
 	t_u8 type[MAX_PARAM_LEN];
 	t_u8 offset[MAX_PARAM_LEN];
 	t_u8 value[MAX_PARAM_LEN];
+	t_s32 cfg_pos = 0;
 
 	ENTER();
 
-	while ((int)(line_len = parse_cfg_get_line(data, size, s)) != -1) {
+	while ((int)(line_len = parse_cfg_get_line(data, size, s, &cfg_pos)) !=
+	       -1) {
 		pos = s;
 		while (*pos == ' ' || *pos == '\t')
 			pos++;
@@ -3482,15 +3549,25 @@ static mlan_status woal_process_hostcmd_cfg(moal_private *priv, t_u8 *data,
 	while ((pos - data) < size) {
 		temp = pos;
 
-		while (*pos == ' ' || *pos == '\t')
+		/* Every scan below is bounded by the file length as well as
+		 * by the character it looks for, so a file that ends in the
+		 * middle of a line stops at the end of the buffer instead of
+		 * being read past it.
+		 */
+		while ((pos - data) < size && (*pos == ' ' || *pos == '\t'))
 			pos++;
+		if ((pos - data) >= size)
+			break;
 		if (*pos == '#') { /* Line comment */
-			while (*pos != '\n')
+			while ((pos - data) < size && *pos != '\n')
 				pos++;
+			if ((pos - data) >= size)
+				break;
 			pos++;
 		}
-		if ((*pos == '\r' && *(pos + 1) == '\n') || *pos == '\n' ||
-		    *pos == '\0') {
+		if ((*pos == '\r' && ((pos + 1) - data) < size &&
+		     *(pos + 1) == '\n') ||
+		    *pos == '\n' || *pos == '\0') {
 			pos++;
 			continue; /* Needn't process this line */
 		}
@@ -3678,7 +3755,7 @@ static mlan_status woal_process_hostcmd_cfg(moal_private *priv, t_u8 *data,
 
 		if (start_raw) {
 			/* Raw data block exists */
-			while (*pos != '\n') {
+			while ((pos - data) < size && *pos != '\n') {
 				if ((*pos <= 'f' && *pos >= 'a') ||
 				    (*pos <= 'F' && *pos >= 'A') ||
 				    (*pos <= '9' && *pos >= '0')) {
@@ -3990,6 +4067,23 @@ static t_u32 woal_set_user_init_data(moal_private *priv, int type,
 			ret = MLAN_STATUS_FAILURE;
 			goto done;
 		}
+		/* If ru_string is set and user_data is already loaded (retained
+		 * from a previous call that did not find a matching section),
+		 * skip re-downloading the file and reuse the cached firmware
+		 * buffer with the updated ru_string.
+		 * Note: the req_fw_nowait path is also safe here because
+		 * request_firmware_nowait() is followed by
+		 * wait_event_interruptible() which blocks until the callback
+		 * completes and user_data is filled; user_data is never
+		 * in-flight when we reach this point.
+		 */
+		if (priv->phandle->ru_string[0] != '\0' &&
+		    priv->phandle->user_data != NULL) {
+			PRINTM(MINFO,
+			       "Reusing cached country_power_tble for ru_string: %s\n",
+			       priv->phandle->ru_string);
+			goto process_hostcmd;
+		}
 		PRINTM(MMSG, "Request firmware: %s\n", country_txpwrlimit);
 		/* 'country_txpwrlimit' holds the value of Configured Tx Power
 		 * Limit
@@ -4176,6 +4270,7 @@ static t_u32 woal_set_user_init_data(moal_private *priv, int type,
 			}
 		}
 	}
+process_hostcmd:
 	if (priv->phandle->user_data) {
 		/* typecasted to get address pointed by user_data->data */
 		// coverity[misra_c_2012_rule_11_8_violation:SUPPRESS]
@@ -4198,6 +4293,21 @@ static t_u32 woal_set_user_init_data(moal_private *priv, int type,
 		ret = MLAN_STATUS_SUCCESS;
 	}
 done:
+	/* If ru_string is still non-empty, woal_process_hostcmd_cfg did not
+	 * find a matching section in this pass.  A subsequent retry in
+	 * woal_dnld_ru_power_table will call us again with a different
+	 * ru_string; retain user_data so the file is not reloaded.
+	 * The final call (match found → ru_string cleared, or all candidates
+	 * exhausted) will fall through to the release below.
+	 * Note: ret may be MLAN_STATUS_FAILURE here (no section matched);
+	 * that is intentional — woal_dnld_ru_power_table drives retry logic
+	 * via ru_string[0], not via the return value.
+	 */
+	if (type == COUNTRY_POWER_TABLE &&
+	    priv->phandle->ru_string[0] != '\0') {
+		LEAVE();
+		return ret;
+	}
 	if (priv->phandle->user_data) {
 		release_firmware(priv->phandle->user_data);
 		priv->phandle->user_data = NULL;
@@ -4640,7 +4750,7 @@ done:
 		if (IS_PCIEAW693(handle->card_type) &&
 		    ((handle->second_mac) ||
 		     (handle->hw_info.fw_cap_ext & MBIT(23))))
-			wifi_status = WIFI_STATUS_OK;
+			woal_adapter_status_write(handle, WIFI_STATUS_OK);
 	}
 #endif
 
@@ -5036,11 +5146,12 @@ mlan_status woal_init_fw_dpc(moal_handle *handle)
 			fw.fw_reload = 0;
 		/* Make sure device is awake before FW download */
 		mlan_pm_wakeup_card(handle->pmlan_adapter, MTRUE);
-		wifi_status = WIFI_STATUS_FW_DNLD;
+		woal_adapter_status_write(handle, WIFI_STATUS_FW_DNLD);
 		ret = mlan_dnld_fw(handle->pmlan_adapter, &fw);
 		mlan_pm_wakeup_card(handle->pmlan_adapter, MFALSE);
 		if (ret == MLAN_STATUS_FAILURE) {
-			wifi_status = WIFI_STATUS_DNLD_FW_FAIL;
+			woal_adapter_status_write(handle,
+						  WIFI_STATUS_DNLD_FW_FAIL);
 			PRINTM(MERROR,
 			       "WLAN: Fail download FW with nowwait: %u\n",
 			       moal_extflg_isset(handle, EXT_REQ_FW_NOWAIT));
@@ -5048,7 +5159,7 @@ mlan_status woal_init_fw_dpc(moal_handle *handle)
 				handle->ops.reg_dbg(handle);
 			goto done;
 		}
-		wifi_status = WIFI_STATUS_FW_DNLD_COMPLETE;
+		woal_adapter_status_write(handle, WIFI_STATUS_FW_DNLD_COMPLETE);
 
 #if defined(USB)
 		if (handle->boot_state == USB_FW_DNLD) {
@@ -5102,14 +5213,14 @@ mlan_status woal_init_fw_dpc(moal_handle *handle)
 		return ret;
 	}
 	handle->init_wait_q_woken = MFALSE;
-	wifi_status = WIFI_STATUS_INIT_FW;
+	woal_adapter_status_write(handle, WIFI_STATUS_INIT_FW);
 	ret = mlan_init_fw(handle->pmlan_adapter);
 	if (ret == MLAN_STATUS_FAILURE) {
-		wifi_status = WIFI_STATUS_INIT_FW_FAIL;
+		woal_adapter_status_write(handle, WIFI_STATUS_INIT_FW_FAIL);
 		goto done;
 	} else if (ret == MLAN_STATUS_SUCCESS) {
 		if (!handle->fw_reseting)
-			wifi_status = WIFI_STATUS_OK;
+			woal_adapter_status_write(handle, WIFI_STATUS_OK);
 		handle->hardware_status = HardwareStatusReady;
 		goto done;
 	}
@@ -5117,7 +5228,7 @@ mlan_status woal_init_fw_dpc(moal_handle *handle)
 	wait_event_timeout(handle->init_wait_q, handle->init_wait_q_woken,
 			   10 * HZ);
 	if (handle->hardware_status != HardwareStatusReady) {
-		wifi_status = WIFI_STATUS_INIT_FW_FAIL;
+		woal_adapter_status_write(handle, WIFI_STATUS_INIT_FW_FAIL);
 		handle->event_fw_dump = MFALSE;
 		if (handle->ops.reg_dbg)
 			handle->ops.reg_dbg(handle);
@@ -5151,7 +5262,9 @@ mlan_status woal_init_fw_dpc(moal_handle *handle)
 		 */
 		if (!IS_PCIEAW693(handle->card_type))
 #endif
-			wifi_status = WIFI_STATUS_OK;
+		{
+			woal_adapter_status_write(handle, WIFI_STATUS_OK);
+		}
 	}
 	ret = MLAN_STATUS_SUCCESS;
 done:
@@ -6605,6 +6718,7 @@ moal_private *woal_add_interface(moal_handle *handle, t_u8 bss_index,
 	if (bss_type == MLAN_BSS_TYPE_STA) {
 		init_waitqueue_head(&priv->okc_wait_q);
 		priv->okc_roaming_ie = NULL;
+		priv->okc_roaming_ie_size = 0;
 		priv->okc_ie_len = 0;
 	}
 #endif
@@ -6979,6 +7093,7 @@ void woal_remove_interface(moal_handle *handle, t_u8 bss_index)
 		if (priv->okc_roaming_ie) {
 			kfree(priv->okc_roaming_ie);
 			priv->okc_roaming_ie = NULL;
+			priv->okc_roaming_ie_size = 0;
 			priv->okc_ie_len = 0;
 		}
 	}
@@ -8226,7 +8341,10 @@ void woal_tx_timeout(struct net_device *dev
 		}
 		if (!auto_fw_dump && !priv->phandle->fw_dump)
 			woal_process_hang(priv->phandle);
-		wifi_status = WIFI_STATUS_TX_TIMEOUT;
+		{
+			woal_adapter_status_write(priv->phandle,
+						  WIFI_STATUS_TX_TIMEOUT);
+		}
 	}
 
 	LEAVE();
@@ -8348,7 +8466,7 @@ u16 woal_select_queue(struct net_device *dev, struct sk_buff *skb
 	t_u8 index = 0;
 
 	ENTER();
-	if (priv->phandle->surprise_removed == MTRUE) {
+	if (priv->phandle->surprise_removed == MTRUE || reset_handle != NULL) {
 		LEAVE();
 		return index;
 	}
@@ -8565,7 +8683,10 @@ t_u32 woal_generate_arp_request_hash(struct sk_buff *skb)
 	struct ethhdr *eth;
 	struct arphdr *arp;
 	t_u32 hash_key = 0;
-	t_u32 min_len = sizeof(*eth) + sizeof(*arp);
+	/* woal_generate_hash() below reads sizeof(struct arp_hdr) (28) bytes,
+	 * so require that many after the ethernet header (not the kernel
+	 * struct arphdr, which is only 8) to avoid a short-frame OOB read. */
+	t_u32 min_len = ETH_HLEN + sizeof(struct arp_hdr);
 
 	eth = (struct ethhdr *)(skb->data);
 	if (skb->len < min_len || eth->h_proto != htons(ETH_P_ARP))
@@ -10223,6 +10344,10 @@ void woal_clear_link_info(moal_private *priv, t_u8 idx)
 	priv->links[idx].link_id = UNDEFINED_LINK_ID;
 	/* Set link MAC address to default */
 	memset(priv->links[idx].mac_addr, 0, ETH_ALEN);
+#ifdef STA_CFG80211
+	/* Drop associated BSS */
+	priv->links[idx].assoc_bss = NULL;
+#endif /* STA_CFG80211 */
 	if (priv->link_num > 0) {
 		priv->link_num--;
 	}
@@ -11932,6 +12057,7 @@ t_void woal_send_disconnect_to_system(moal_private *priv,
 		if (priv->okc_roaming_ie) {
 			kfree(priv->okc_roaming_ie);
 			priv->okc_roaming_ie = NULL;
+			priv->okc_roaming_ie_size = 0;
 			priv->okc_ie_len = 0;
 		}
 	}
@@ -12087,12 +12213,17 @@ t_void woal_store_ssu_dump(moal_handle *phandle, mlan_event *pmevent)
 	vfs_mkdir(path.dentry->d_inode, dentry, 0777);
 #elif LINUX_VERSION_CODE < KERNEL_VERSION(6, 3, 0)
 	vfs_mkdir(&init_user_ns, path.dentry->d_inode, dentry, 0777);
-#elif LINUX_VERSION_CODE < KERNEL_VERSION(6, 19, 0)
+#elif LINUX_VERSION_CODE < KERNEL_VERSION(6, 15, 0)
 	vfs_mkdir(&nop_mnt_idmap, path.dentry->d_inode, dentry, 0777);
+#elif LINUX_VERSION_CODE < KERNEL_VERSION(6, 19, 0)
+	/* vfs_mkdir() consumes our reference and returns the dentry to release
+	 */
+	dentry = vfs_mkdir(&nop_mnt_idmap, path.dentry->d_inode, dentry, 0777);
 #else
 	/* delegated_inode parameter added in 6.19.0 - NULL for non-delegated
 	 * operations */
-	vfs_mkdir(&nop_mnt_idmap, path.dentry->d_inode, dentry, 0777, NULL);
+	dentry = vfs_mkdir(&nop_mnt_idmap, path.dentry->d_inode, dentry, 0777,
+			   NULL);
 #endif
 #if LINUX_VERSION_CODE < KERNEL_VERSION(3, 6, 0)
 	mutex_unlock(&path.dentry->d_inode->i_mutex);
@@ -12283,12 +12414,25 @@ t_void woal_store_firmware_dump(moal_handle *phandle, mlan_event *pmevent)
 			return;
 		}
 	}
-	pos = phandle->fw_dump_buf + phandle->fw_dump_len;
-	moal_memcpy_ext(phandle, pos, pmevent->event_buf + OFFSET_SEQNUM,
-			pmevent->event_len - OFFSET_SEQNUM,
-			FW_DUMP_INFO_LEN - phandle->fw_dump_len);
 	if (pmevent->event_len > OFFSET_SEQNUM) {
-		phandle->fw_dump_len += pmevent->event_len - OFFSET_SEQNUM;
+		/* moal_memcpy_ext() already clamps the copy itself to the
+		 * space left in fw_dump_buf, but fw_dump_len was still being
+		 * advanced by the unclamped event length. Once that pushed
+		 * fw_dump_len past FW_DUMP_INFO_LEN, the next event computed
+		 * a destination past the buffer and a remaining-space value
+		 * that wrapped, so the copy on the next event was no longer
+		 * bounded at all. Clamp the copy length once and advance the
+		 * total by that same clamped value.
+		 */
+		t_u32 copy_len =
+			MIN((t_u32)(pmevent->event_len - OFFSET_SEQNUM),
+			    (t_u32)(FW_DUMP_INFO_LEN - phandle->fw_dump_len));
+
+		pos = phandle->fw_dump_buf + phandle->fw_dump_len;
+		moal_memcpy_ext(phandle, pos,
+				pmevent->event_buf + OFFSET_SEQNUM, copy_len,
+				copy_len);
+		phandle->fw_dump_len += copy_len;
 	} else {
 		PRINTM(MERROR, "event_len is invalid\n");
 	}
@@ -12395,6 +12539,17 @@ t_void woal_store_firmware_dump(moal_handle *phandle, mlan_event *pmevent)
 	moal_handle *ref_handle = NULL;
 	int f_flag = O_CREAT | O_WRONLY | O_APPEND;
 	ENTER();
+	/* The sequence number and type are read from fixed offsets in the
+	 * event, and the payload length written out below is the event length
+	 * less those fields, so an event too short to carry them would both be
+	 * read past its end and produce a huge unsigned length.
+	 */
+	if (pmevent->event_len <= OFFSET_SEQNUM) {
+		PRINTM(MERROR, "fw dump event too short, len=%d\n",
+		       pmevent->event_len);
+		LEAVE();
+		return;
+	}
 	seqnum = woal_le16_to_cpu(
 		*(t_u16 *)(pmevent->event_buf + OFFSET_SEQNUM));
 	type = woal_le16_to_cpu(*(t_u16 *)(pmevent->event_buf + OFFSET_TYPE));
@@ -13233,9 +13388,6 @@ void woal_create_dump_dir(moal_handle *phandle, char *dir_buf, int buf_size)
 	struct path path;
 	t_u32 sec, usec;
 	int ret;
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 15, 0)
-	struct dentry *dentry_ret;
-#endif
 
 	ENTER();
 
@@ -13292,26 +13444,17 @@ void woal_create_dump_dir(moal_handle *phandle, char *dir_buf, int buf_size)
 	ret = vfs_mkdir(&init_user_ns, path.dentry->d_inode, dentry, 0777);
 #elif LINUX_VERSION_CODE < KERNEL_VERSION(6, 15, 0)
 	ret = vfs_mkdir(&nop_mnt_idmap, path.dentry->d_inode, dentry, 0777);
+#elif LINUX_VERSION_CODE < KERNEL_VERSION(6, 19, 0)
+	/* vfs_mkdir() consumes our reference and returns the dentry to release
+	 */
+	dentry = vfs_mkdir(&nop_mnt_idmap, path.dentry->d_inode, dentry, 0777);
+	ret = IS_ERR(dentry) ? PTR_ERR(dentry) : 0;
 #else
-	/* For Kernel 6.15+, vfs_mkdir returns a struct dentry pointer. */
-#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 19, 0)
-	/* 6.15 to 6.18: Returns pointer, takes 4 parameters */
-	dentry_ret =
-		vfs_mkdir(&nop_mnt_idmap, path.dentry->d_inode, dentry, 0777);
-#else
-	/* 6.19 and further: Returns pointer, takes 5 parameters (added
-	 * delegated_inode) */
-	dentry_ret = vfs_mkdir(&nop_mnt_idmap, path.dentry->d_inode, dentry,
-			       0777, NULL);
-#endif
-	/* Safely convert the pointer back to an integer error code for the rest
-	 * of the function */
-	if (IS_ERR(dentry_ret)) {
-		ret = PTR_ERR(dentry_ret);
-	} else {
-		ret = 0; /* Success */
-		dput(dentry_ret); /* Release the returned dentry */
-	}
+	/* delegated_inode parameter added in 6.19.0 - NULL for non-delegated
+	 * operations */
+	dentry = vfs_mkdir(&nop_mnt_idmap, path.dentry->d_inode, dentry, 0777,
+			   NULL);
+	ret = IS_ERR(dentry) ? PTR_ERR(dentry) : 0;
 #endif
 #if LINUX_VERSION_CODE < KERNEL_VERSION(3, 6, 0)
 	mutex_unlock(&path.dentry->d_inode->i_mutex);
@@ -13534,24 +13677,43 @@ int woal_save_dump_info_to_buf(moal_handle *phandle, t_u8 *src, t_u32 len,
 
 	left_len = len;
 	while (left_len) {
+		/* The destination advances every pass, so the room left has to
+		 * be measured from where the next write lands rather than from
+		 * where this call started. Stop once a header and one byte no
+		 * longer fit.
+		 */
+		// coverity[misra_c_2012_rule_10_8_violation:SUPPRESS]
+		t_u32 room =
+			(t_u32)(phandle->fw_dump_buf + FW_DUMP_INFO_LEN - dest);
+
+		if (room <= sizeof(mem_dump_header)) {
+			PRINTM(MERROR,
+			       "fw dump buffer full, dropping %d bytes\n",
+			       left_len);
+			break;
+		}
 		header.type = type;
 		if (left_len < 1024)
 			len_to_copy = left_len;
 		else
 			len_to_copy = 1024;
+		if (len_to_copy > (room - sizeof(mem_dump_header)))
+			len_to_copy = room - sizeof(mem_dump_header);
 		header.len = (t_u16)(len_to_copy + sizeof(t_u32));
 		header.start_addr = count * 1024;
 		moal_memcpy_ext(phandle, dest, &header, sizeof(mem_dump_header),
-				FW_DUMP_INFO_LEN - phandle->fw_dump_len);
+				room);
 		dest += sizeof(mem_dump_header);
 		moal_memcpy_ext(phandle, dest, src, len_to_copy,
-				FW_DUMP_INFO_LEN - phandle->fw_dump_len -
-					sizeof(mem_dump_header));
+				room - sizeof(mem_dump_header));
 		dest += len_to_copy;
 		src += len_to_copy;
 		left_len -= len_to_copy;
 		// 8 bytes align
 		pad = (header.len & 7) ? (8 - (header.len & 7)) : 0;
+		if ((dest + pad) > (phandle->fw_dump_buf + FW_DUMP_INFO_LEN))
+			pad = (int)(phandle->fw_dump_buf + FW_DUMP_INFO_LEN -
+				    dest);
 		dest += pad;
 		total_len += pad + len_to_copy + sizeof(mem_dump_header);
 		count++;
@@ -13851,7 +14013,7 @@ mlan_status woal_request_country_power_table(moal_private *priv, char *country,
 	     (handle->ru_string[0] != '\0')) &&
 	    (handle->params.txpwrlimit_cfg &&
 	     (handle->params.txpwrlimit_cfg[0] != '\0'))) {
-		file_name = strrchr(handle->params.txpwrlimit_cfg, '/');
+		file_name = strchr(handle->params.txpwrlimit_cfg, '/');
 		if (file_name) {
 			file_name++;
 			memcpy(country_name, file_name, strlen(file_name) + 1);
@@ -14163,6 +14325,13 @@ dnld_WW:
 		memset(priv->phandle->ru_string, 0,
 		       sizeof(priv->phandle->ru_string));
 	}
+	/* Safety net: if user_data was retained across retries (e.g. all
+	 * candidates exhausted without a match), release it now.
+	 */
+	if (priv->phandle->user_data) {
+		release_firmware(priv->phandle->user_data);
+		priv->phandle->user_data = NULL;
+	}
 	LEAVE();
 	return ret;
 }
@@ -14297,7 +14466,8 @@ t_void woal_scan_timeout_handler(struct work_struct *work)
 
 			if (!auto_fw_dump && !handle->fw_dump && priv)
 				woal_process_hang(priv->phandle);
-			wifi_status = WIFI_STATUS_SCAN_TIMEOUT;
+			woal_adapter_status_write(handle,
+						  WIFI_STATUS_SCAN_TIMEOUT);
 		} else {
 			spin_unlock_irqrestore(&handle->scan_req_lock, flags);
 		}
@@ -14354,7 +14524,7 @@ t_void woal_emergency_reset_handler(struct work_struct *work)
 
 	woal_process_hang(priv->phandle);
 
-	wifi_status = WIFI_STATUS_EMERGENCY_TEMP_REACHED;
+	woal_adapter_status_write(handle, WIFI_STATUS_EMERGENCY_TEMP_REACHED);
 
 	LEAVE();
 }
@@ -14544,7 +14714,12 @@ void woal_print_linkstats_info(moal_private *priv, bool is_reset)
 			       priv->plinkstats.data_snr);
 		}
 #ifdef UAP_SUPPORT
-		if (priv->plinkstats_cfg.filter & PLSTATS_FILTER_STA_LIST) {
+		/* sta_list is only allocated for a UAP role above; guard the
+		 * consumer with the same condition (and a NULL check) so a STA
+		 * interface with this filter bit set does not NULL-deref.
+		 */
+		if ((priv->plinkstats_cfg.filter & PLSTATS_FILTER_STA_LIST) &&
+		    (priv->bss_role == MLAN_BSS_ROLE_UAP) && sta_list) {
 			int sta_idx;
 			int rssi = 0;
 
@@ -16117,6 +16292,32 @@ mlan_status woal_remove_card(void *card)
 	woal_clean_up(handle);
 	handle->surprise_removed = MTRUE;
 	woal_flush_workqueue(handle);
+	/* hang_work lives on the module-global hang_workqueue and dereferences
+	 * the file-static reset_handle, so woal_flush_workqueue(handle) above
+	 * does not cover it. If the card is removed while recovery is queued
+	 * or running, the work would touch a handle that is freed below.
+	 *
+	 * Under DUAL_MAC the work also calls woal_clean_up() on
+	 * reset_handle->pref_mac, so the peer handle has to be matched too;
+	 * reset_handle itself is only cleared when it is this handle, as
+	 * clearing it for the peer case would strand the other MAC's
+	 * recovery.
+	 *
+	 * None of the functions reachable from woal_hang_work_queue() take
+	 * AddRemoveCardSem, which is held here. woal_request_fw_reload() is
+	 * reached with handle->fw_reload already MTRUE (set by
+	 * woal_pre_reset()), so woal_request_fw() takes the woal_init_fw_dpc()
+	 * branch rather than woal_request_fw_dpc(), which is the only one that
+	 * touches that semaphore. cancel_work_sync() can therefore not
+	 * deadlock, though it may block for the duration of an in-progress
+	 * firmware reload.
+	 */
+	if (reset_handle == handle ||
+	    (reset_handle && reset_handle->pref_mac == handle)) {
+		cancel_work_sync(&hang_work);
+		if (reset_handle == handle)
+			reset_handle = NULL;
+	}
 	if (moal_extflg_isset(handle, EXT_NAPI)) {
 		napi_disable(&handle->napi_rx);
 		netif_napi_del(&handle->napi_rx);
@@ -16282,7 +16483,7 @@ mlan_status woal_remove_card(void *card)
 		}
 	}
 
-	wifi_status = WIFI_STATUS_NOT_READY;
+	woal_adapter_status_write(handle, WIFI_STATUS_NOT_READY);
 
 exit_remove:
 	MOAL_REL_SEMAPHORE(&AddRemoveCardSem);
@@ -16554,6 +16755,16 @@ static void woal_post_reset(moal_handle *handle)
 	ENTER();
 	/** un-block IOCTL */
 	handle->fw_reload = MFALSE;
+#if defined(USB)
+	/* woal_pre_reset() called woal_kill_urbs() for USB but nothing on the
+	 * warm-reset path resubmits them, leaving the USB data/cmd path dead
+	 * until a suspend/resume. Resubmit the Rx URBs here (before the warm
+	 * reset IOCTL, whose response needs the Rx path alive). The FW-download
+	 * path (usb_dnld_enh) already resubmits separately.
+	 */
+	if (IS_USB(handle->card_type))
+		woal_resubmit_urbs(handle);
+#endif
 	/* Restart the firmware */
 	req = woal_alloc_mlan_ioctl_req(sizeof(mlan_ds_misc_cfg));
 	if (req) {
@@ -16769,7 +16980,7 @@ int woal_request_fw_reload(moal_handle *phandle, t_u8 mode)
 	}
 
 	woal_send_auto_recovery_start_event(handle);
-	wifi_status = WIFI_STATUS_FW_RELOAD;
+	woal_adapter_status_write(handle, WIFI_STATUS_FW_RELOAD);
 	if (mode == FW_RELOAD_OOB_IND_RST) {
 		if (!handle->ind_rst_gpiod) {
 			PRINTM(MERROR, "wlan-reset-gpios not available\n");
@@ -16799,7 +17010,7 @@ int woal_request_fw_reload(moal_handle *phandle, t_u8 mode)
 		return ret;
 	} else if (mode == FW_RELOAD_PCIE_PDN_FROM_USERSPACE) {
 		woal_send_auto_recovery_failure_event(handle);
-		wifi_status = WIFI_STATUS_FW_RECOVERY_FAIL;
+		woal_adapter_status_write(handle, WIFI_STATUS_FW_RECOVERY_FAIL);
 		LEAVE();
 		return ret;
 	}
@@ -16872,7 +17083,7 @@ int woal_request_fw_reload(moal_handle *phandle, t_u8 mode)
 	woal_post_reset(handle);
 	if (ref_handle)
 		woal_post_reset(ref_handle);
-	wifi_status = WIFI_STATUS_OK;
+	woal_adapter_status_write(handle, WIFI_STATUS_OK);
 done:
 	LEAVE();
 	return ret;
@@ -17056,12 +17267,13 @@ static int woal_init_module(void)
 
 	ENTER();
 
-	wifi_status = WIFI_STATUS_NOT_READY;
-
 	PRINTM(MMSG, "wlan: Loading MWLAN driver\n");
 	/* Init the wlan_private pointer array first */
-	for (index = 0; index < MAX_MLAN_ADAPTER; index++)
+	for (index = 0; index < MAX_MLAN_ADAPTER; index++) {
 		m_handle[index] = NULL;
+		woal_adapter_status_write(m_handle[index],
+					  WIFI_STATUS_NOT_READY);
+	}
 	/* Init mutex */
 	MOAL_INIT_SEMAPHORE(&AddRemoveCardSem);
 

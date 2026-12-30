@@ -1,23 +1,32 @@
-// SPDX-License-Identifier: GPL-2.0
 /** @file mlan_sdio.c
  *
  *  @brief This file contains SDIO specific code
  *
  *
- *  Copyright 2008-2021, 2026 NXP
+ *  Copyright 2008-2021, 2024-2026 NXP
  *
- *  This software file (the File) is distributed by NXP
- *  under the terms of the GNU General Public License Version 2, June 1991
- *  (the License).  You may use, redistribute and/or modify the File in
- *  accordance with the terms and conditions of the License, a copy of which
- *  is available by writing to the Free Software Foundation, Inc.,
- *  51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA or on the
- *  worldwide web at http://www.gnu.org/licenses/old-licenses/gpl-2.0.txt.
+ *  NXP CONFIDENTIAL
+ *  The source code contained or described herein and all documents related to
+ *  the source code (Materials) are owned by NXP, its
+ *  suppliers and/or its licensors. Title to the Materials remains with NXP,
+ *  its suppliers and/or its licensors. The Materials contain
+ *  trade secrets and proprietary and confidential information of NXP, its
+ *  suppliers and/or its licensors. The Materials are protected by worldwide
+ *  copyright and trade secret laws and treaty provisions. No part of the
+ *  Materials may be used, copied, reproduced, modified, published, uploaded,
+ *  posted, transmitted, distributed, or disclosed in any way without NXP's
+ *  prior express written permission.
  *
- *  THE FILE IS DISTRIBUTED AS-IS, WITHOUT WARRANTY OF ANY KIND, AND THE
- *  IMPLIED WARRANTIES OF MERCHANTABILITY OR FITNESS FOR A PARTICULAR PURPOSE
- *  ARE EXPRESSLY DISCLAIMED.  The License provides additional details about
- *  this warranty disclaimer.
+ *  No license under any patent, copyright, trade secret or other intellectual
+ *  property right is granted to or conferred upon you by disclosure or delivery
+ *  of the Materials, either expressly, by implication, inducement, estoppel or
+ *  otherwise. Any license under such intellectual property rights must be
+ *  express and approved by NXP in writing.
+ *
+ *  Alternatively, this software may be distributed under the terms of GPL v2.
+ *
+ *  SPDX-License-Identifier: GPL-2.0
+ *
  *
  */
 
@@ -1386,6 +1395,17 @@ static mlan_status wlan_decode_rx_packet(mlan_adapter *pmadapter,
 			wlan_free_mlan_buffer(pmadapter, pmbuf);
 			break;
 		}
+		/* Guard the subtract below against underflow (the CMD branch
+		 * already has this floor); a short upld_len would otherwise
+		 * wrap data_len to a huge value.
+		 */
+		if (pmadapter->upld_len < SDIO_INTF_HEADER_LEN) {
+			PRINTM(MERROR,
+			       "SDIO: Drop short data pkt upld_len=%d\n",
+			       pmadapter->upld_len);
+			wlan_free_mlan_buffer(pmadapter, pmbuf);
+			break;
+		}
 		pmbuf->data_len = (pmadapter->upld_len - SDIO_INTF_HEADER_LEN);
 		pmbuf->data_offset += SDIO_INTF_HEADER_LEN;
 		if (pmadapter->rx_work_flag) {
@@ -1447,14 +1467,35 @@ static mlan_status wlan_decode_rx_packet(mlan_adapter *pmadapter,
 					pmadapter->upld_len -
 						SDIO_INTF_HEADER_LEN);
 			}
+			if (pmadapter->upld_len < SDIO_INTF_HEADER_LEN) {
+				PRINTM(MERROR,
+				       "SDIO: cmd resp too short, upld_len=%d\n",
+				       pmadapter->upld_len);
+				wlan_free_mlan_buffer(pmadapter, pmbuf);
+				break;
+			}
 			pmadapter->upld_len -= SDIO_INTF_HEADER_LEN;
 			memcpy_ext(pmadapter, cmd_buf,
 				   pmbuf->pbuf + pmbuf->data_offset +
 					   SDIO_INTF_HEADER_LEN,
-				   pmadapter->upld_len - SDIO_INTF_HEADER_LEN,
+				   pmadapter->upld_len,
 				   MRVDRV_SIZE_OF_CMD_BUFFER);
 			wlan_free_mlan_buffer(pmadapter, pmbuf);
 		} else {
+			/* The length the firmware reported has the bus header
+			 * subtracted from it and the result becomes the
+			 * received length that every response handler is
+			 * bounded by, so a length too short to hold that
+			 * header would wrap it to a huge value. The branch
+			 * above already refuses this.
+			 */
+			if (pmadapter->upld_len < SDIO_INTF_HEADER_LEN) {
+				PRINTM(MERROR,
+				       "SDIO: Drop short cmd resp upld_len=%d\n",
+				       pmadapter->upld_len);
+				wlan_free_mlan_buffer(pmadapter, pmbuf);
+				break;
+			}
 			pmadapter->cmd_resp_received = MTRUE;
 			pmadapter->upld_len -= SDIO_INTF_HEADER_LEN;
 			pmbuf->data_len = pmadapter->upld_len;
@@ -1640,6 +1681,31 @@ static mlan_status wlan_receive_mp_aggr_buf(mlan_adapter *pmadapter)
 				pmadapter, mbuf_deaggr->pbuf +
 						   mbuf_deaggr->data_offset +
 						   2));
+			/* The type and length come from the sub-packet header
+			 * the firmware wrote. The scatter-gather path below
+			 * hands the sub-packet straight to the decoder, so it
+			 * needs the same two checks the copying path makes: a
+			 * type it knows, and a length that fits the buffer the
+			 * sub-packet was read into.
+			 */
+			if (!(pkt_type == MLAN_TYPE_DATA ||
+			      pkt_type == MLAN_TYPE_SPA_DATA)) {
+				PRINTM(MERROR,
+				       "SG deaggr: unexpected pkt_type 0x%x\n",
+				       pkt_type);
+				wlan_free_mlan_buffer(pmadapter, mbuf_deaggr);
+				continue;
+			}
+			if (pkt_len >
+			    pmadapter->pcard_sd->mpa_rx.len_arr[pind]) {
+				PRINTM(MERROR,
+				       "SG deaggr: pkt_len %d exceeds %d\n",
+				       pkt_len,
+				       pmadapter->pcard_sd->mpa_rx
+					       .len_arr[pind]);
+				wlan_free_mlan_buffer(pmadapter, mbuf_deaggr);
+				continue;
+			}
 			pmadapter->upld_len = pkt_len;
 			wlan_decode_rx_packet(pmadapter, mbuf_deaggr, pkt_type,
 					      MFALSE);
@@ -2713,6 +2779,17 @@ static mlan_status wlan_sdio_card_to_host_recovery(mlan_adapter *pmadapter,
 		wlan_receive_mp_aggr_buf(pmadapter);
 	}
 	memset(pmadapter, &mbuf, 0, sizeof(mlan_buffer));
+	/* The length is the one the firmware declared, and the caller only
+	 * compared it against the aggregation buffer size, which is far larger
+	 * than this recovery buffer unless receive aggregation reallocated it.
+	 * Refuse the read rather than overflow the buffer.
+	 */
+	if (rx_len > pmadapter->pcard_sd->rx_buf_len) {
+		PRINTM(MERROR,
+		       "Recovery: rx_len %d exceeds rx_buf %d, dropping\n",
+		       rx_len, pmadapter->pcard_sd->rx_buf_len);
+		goto done;
+	}
 	mbuf.pbuf = pmadapter->pcard_sd->rx_buf;
 	mbuf.data_len = rx_len;
 
@@ -3549,6 +3626,7 @@ mlan_status wlan_re_alloc_sdio_rx_mpa_buffer(mlan_adapter *pmadapter)
 		}
 		pmadapter->pcard_sd->rx_buf = (t_u8 *)ALIGN_ADDR(
 			pmadapter->pcard_sd->rx_buffer, DMA_ALIGNMENT);
+		pmadapter->pcard_sd->rx_buf_len = SDIO_CMD53_MAX_SIZE;
 	}
 	if ((pmadapter->pcard_sd->max_segs < mp_aggr_pkt_limit) ||
 	    (pmadapter->pcard_sd->max_seg_size <

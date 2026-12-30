@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: GPL-2.0
 /** @file mlan_sta_cmd.c
  *
  *  @brief This file contains the handling of command.
@@ -8,18 +7,28 @@
  *
  *  Copyright 2008-2026 NXP
  *
- *  This software file (the File) is distributed by NXP
- *  under the terms of the GNU General Public License Version 2, June 1991
- *  (the License).  You may use, redistribute and/or modify the File in
- *  accordance with the terms and conditions of the License, a copy of which
- *  is available by writing to the Free Software Foundation, Inc.,
- *  51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA or on the
- *  worldwide web at http://www.gnu.org/licenses/old-licenses/gpl-2.0.txt.
+ *  NXP CONFIDENTIAL
+ *  The source code contained or described herein and all documents related to
+ *  the source code (Materials) are owned by NXP, its
+ *  suppliers and/or its licensors. Title to the Materials remains with NXP,
+ *  its suppliers and/or its licensors. The Materials contain
+ *  trade secrets and proprietary and confidential information of NXP, its
+ *  suppliers and/or its licensors. The Materials are protected by worldwide
+ *  copyright and trade secret laws and treaty provisions. No part of the
+ *  Materials may be used, copied, reproduced, modified, published, uploaded,
+ *  posted, transmitted, distributed, or disclosed in any way without NXP's
+ *  prior express written permission.
  *
- *  THE FILE IS DISTRIBUTED AS-IS, WITHOUT WARRANTY OF ANY KIND, AND THE
- *  IMPLIED WARRANTIES OF MERCHANTABILITY OR FITNESS FOR A PARTICULAR PURPOSE
- *  ARE EXPRESSLY DISCLAIMED.  The License provides additional details about
- *  this warranty disclaimer.
+ *  No license under any patent, copyright, trade secret or other intellectual
+ *  property right is granted to or conferred upon you by disclosure or delivery
+ *  of the Materials, either expressly, by implication, inducement, estoppel or
+ *  otherwise. Any license under such intellectual property rights must be
+ *  express and approved by NXP in writing.
+ *
+ *  Alternatively, this software may be distributed under the terms of GPL v2.
+ *
+ *  SPDX-License-Identifier: GPL-2.0
+ *
  *
  */
 
@@ -1805,6 +1814,7 @@ static mlan_status wlan_cmd_gtk_rekey_offload(pmlan_private pmpriv,
  *
  *  @return             MLAN_STATUS_SUCCESS
  */
+// coverity[HIS_VOCF:SUPPRESS]
 static mlan_status wlan_cmd_eapol_pkt(pmlan_private pmpriv,
 				      HostCmd_DS_COMMAND *cmd, t_u16 cmd_action,
 				      t_void *pdata_buf)
@@ -1827,7 +1837,9 @@ static mlan_status wlan_cmd_eapol_pkt(pmlan_private pmpriv,
 		   pmbuf->pbuf + pmbuf->data_offset, pmbuf->data_len,
 		   MRVDRV_SIZE_OF_CMD_BUFFER -
 			   (sizeof(HostCmd_DS_EAPOL_PKT) + S_DS_GEN));
-	cmd->size += pmbuf->data_len;
+	cmd->size += MIN(pmbuf->data_len,
+			 MRVDRV_SIZE_OF_CMD_BUFFER -
+				 (sizeof(HostCmd_DS_EAPOL_PKT) + S_DS_GEN));
 	cmd->size = wlan_cpu_to_le16(cmd->size);
 
 	LEAVE();
@@ -1954,6 +1966,7 @@ static mlan_status wlan_cmd_802_11_rf_channel(pmlan_private pmpriv,
  *
  *  @return             MLAN_STATUS_SUCCESS
  */
+// coverity[HIS_STMT:SUPPRESS]
 static mlan_status wlan_cmd_mgmt_ie_list(pmlan_private pmpriv,
 					 HostCmd_DS_COMMAND *cmd,
 					 t_u16 cmd_action, t_void *pdata_buf)
@@ -1993,10 +2006,30 @@ static mlan_status wlan_cmd_mgmt_ie_list(pmlan_private pmpriv,
 			wlan_cpu_to_le16(cust_ie->ie_data_list[0].ie_index);
 
 	while (req_len > sizeof(t_u16)) {
+		t_u16 entry_len;
+
 		cptr = (custom_ie *)(((t_u8 *)cust_ie->ie_data_list) +
 				     travel_len);
-		travel_len += cptr->ie_length + sizeof(custom_ie) - MAX_IE_SIZE;
-		req_len -= cptr->ie_length + sizeof(custom_ie) - MAX_IE_SIZE;
+		/* Each entry is a fixed header plus its own element bytes.
+		 * Both have to fit what is left of the list, otherwise the
+		 * step below wraps: the list length stops decreasing, or
+		 * increases, and the walk sweeps past the list.
+		 */
+		if (cptr->ie_length > MAX_IE_SIZE) {
+			PRINTM(MERROR, "Invalid IE len=%d\n", cptr->ie_length);
+			LEAVE();
+			return MLAN_STATUS_FAILURE;
+		}
+		entry_len = cptr->ie_length + sizeof(custom_ie) - MAX_IE_SIZE;
+		if (entry_len > req_len) {
+			PRINTM(MERROR,
+			       "Custom IE entry does not fit, left=%d\n",
+			       req_len);
+			LEAVE();
+			return MLAN_STATUS_FAILURE;
+		}
+		travel_len += entry_len;
+		req_len -= entry_len;
 		cptr->ie_index = wlan_cpu_to_le16(cptr->ie_index);
 		cptr->mgmt_subtype_mask =
 			wlan_cpu_to_le16(cptr->mgmt_subtype_mask);
@@ -3410,6 +3443,7 @@ static mlan_status wlan_cmd_ipv6_ra_offload(mlan_private *pmpriv,
 	MrvlIEtypesHeader_t *ie = &ipv6_ra_cfg->ipv6_addr_param.Header;
 	t_u8 *pipv6addrs = ipv6_ra_cfg->ipv6_addr_param.ipv6_addrs;
 	t_u8 *psrcipv6addr = MNULL;
+	t_u8 addr_count = 0;
 
 	ENTER();
 
@@ -3423,13 +3457,23 @@ static mlan_status wlan_cmd_ipv6_ra_offload(mlan_private *pmpriv,
 		psrcipv6addr = ipv6_ra_offload->ipv6_addrs;
 		ipv6_ra_cfg->enable = ipv6_ra_offload->enable;
 		ie->type = wlan_cpu_to_le16(TLV_TYPE_IPV6_RA_OFFLOAD);
-		ipv6_ra_cfg->ipv6_addr_count =
-			ipv6_ra_offload->ipv6_addrs_count;
+		/* The count arrives from the caller and the copy below used it
+		 * as both length and bound, which is no bound at all. Cap it in
+		 * a local, so the caller's own request buffer is left
+		 * untouched.
+		 */
+		addr_count = ipv6_ra_offload->ipv6_addrs_count;
+		if (addr_count > MAX_IPV6_RA_OFFLOAD_ADDR) {
+			PRINTM(MERROR,
+			       "IPv6 RA offload: %d addresses given, sending %d\n",
+			       addr_count, MAX_IPV6_RA_OFFLOAD_ADDR);
+			addr_count = MAX_IPV6_RA_OFFLOAD_ADDR;
+		}
+		ipv6_ra_cfg->ipv6_addr_count = addr_count;
 		memcpy_ext(pmpriv->adapter, pipv6addrs, psrcipv6addr,
-			   (ipv6_ra_offload->ipv6_addrs_count * IPADDR_LEN),
-			   (ipv6_ra_offload->ipv6_addrs_count * IPADDR_LEN));
-		ie->len = wlan_cpu_to_le16(16 *
-					   ipv6_ra_offload->ipv6_addrs_count);
+			   (addr_count * IPADDR_LEN),
+			   (MAX_IPV6_RA_OFFLOAD_ADDR * IPADDR_LEN));
+		ie->len = wlan_cpu_to_le16(IPADDR_LEN * addr_count);
 		pcmd->size = wlan_cpu_to_le16(
 			S_DS_GEN + sizeof(HostCmd_DS_IPV6_RA_OFFLOAD) +
 			(IPADDR_LEN * ipv6_ra_cfg->ipv6_addr_count));

@@ -1,23 +1,32 @@
-// SPDX-License-Identifier: GPL-2.0
 
 /** @file  moal_eth_ioctl.c
  *
  * @brief This file contains private ioctl functions
  *
+ *
  * Copyright 2014-2026 NXP
  *
- * This software file (the File) is distributed by NXP
- * under the terms of the GNU General Public License Version 2, June 1991
- * (the License).  You may use, redistribute and/or modify the File in
- * accordance with the terms and conditions of the License, a copy of which
- * is available by writing to the Free Software Foundation, Inc.,
- * 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA or on the
- * worldwide web at http://www.gnu.org/licenses/old-licenses/gpl-2.0.txt.
+ * NXP CONFIDENTIAL
+ * The source code contained or described herein and all documents related to
+ * the source code (Materials) are owned by NXP, its
+ * suppliers and/or its licensors. Title to the Materials remains with NXP,
+ * its suppliers and/or its licensors. The Materials contain
+ * trade secrets and proprietary and confidential information of NXP, its
+ * suppliers and/or its licensors. The Materials are protected by worldwide
+ * copyright and trade secret laws and treaty provisions. No part of the
+ * Materials may be used, copied, reproduced, modified, published, uploaded,
+ * posted, transmitted, distributed, or disclosed in any way without NXP's prior
+ * express written permission.
  *
- * THE FILE IS DISTRIBUTED AS-IS, WITHOUT WARRANTY OF ANY KIND, AND THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY OR FITNESS FOR A PARTICULAR PURPOSE
- * ARE EXPRESSLY DISCLAIMED.  The License provides additional details about
- * this warranty disclaimer.
+ * No license under any patent, copyright, trade secret or other intellectual
+ * property right is granted to or conferred upon you by disclosure or delivery
+ * of the Materials, either expressly, by implication, inducement, estoppel or
+ * otherwise. Any license under such intellectual property rights must be
+ * express and approved by NXP in writing.
+ *
+ *  Alternatively, this software may be distributed under the terms of GPL v2.
+ *
+ *  SPDX-License-Identifier: GPL-2.0
  *
  */
 
@@ -170,6 +179,13 @@ mlan_status parse_arguments(t_u8 *pos, int *data, int datalen,
 		}
 		if (pos[i] == '\0' || pos[i] == ' ') {
 			if (j >= datalen) {
+				/* Report one more than the caller asked for so
+				 * the many callers that compare the returned
+				 * count against their own array size still see
+				 * that the input carried more arguments than
+				 * fit, rather than a list that happens to fill
+				 * it exactly.
+				 */
 				j++;
 				break;
 			}
@@ -467,6 +483,7 @@ error:
  *
  *  @return         returns 0
  */
+// coverity[HIS_CALLS:SUPPRESS]
 static int woal_set_priv_11axcmdcfg_llde_pkt_filer_cmd(
 	moal_private *priv, t_u8 *respbuf,
 	mlan_ds_11ax_llde_pkt_filter_cmd *param_buf)
@@ -477,7 +494,6 @@ static int woal_set_priv_11axcmdcfg_llde_pkt_filer_cmd(
 	t_u8 peer_mac[ETH_ALEN] = {0};
 	t_u8 convert_int[2] = {0};
 	int tmp_val = 0;
-	t_u8 *tmp_pos = NULL;
 
 	/* if llde device_filter or macfilter is not present in config file then
 	 * return */
@@ -491,10 +507,8 @@ static int woal_set_priv_11axcmdcfg_llde_pkt_filer_cmd(
 		llde_cfg_len =
 			(strlen(respbuf) - (strlen(llde_pkt_filter_pos) + 1));
 		llde_pkt_filter_len = strlen(llde_pkt_filter_pos);
-	}
 
-	llde_pkt_filter_pos = llde_pkt_filter_pos + strlen("device_filter=");
-	if (llde_pkt_filter_pos) {
+		llde_pkt_filter_pos += strlen("device_filter=");
 		moal_memcpy_ext(priv->phandle, (t_u8 *)convert_int,
 				(t_u8 *)llde_pkt_filter_pos, 1, 1);
 		convert_int[1] = '\0';
@@ -503,12 +517,15 @@ static int woal_set_priv_11axcmdcfg_llde_pkt_filer_cmd(
 	}
 
 	llde_pkt_filter_pos = strstr(respbuf, "macfilter1");
-	if (llde_pkt_filter_pos)
-		llde_pkt_filter_pos =
-			llde_pkt_filter_pos + strlen("macfilter1=");
-
-	tmp_pos = llde_pkt_filter_pos + MAC_STRING_LENGTH;
-	if (llde_pkt_filter_pos && tmp_pos) {
+	if (llde_pkt_filter_pos) {
+		llde_pkt_filter_pos += strlen("macfilter1=");
+		/* The address text is read at a fixed length from just after
+		 * the keyword, so that many characters have to still be there.
+		 */
+		if (strlen(llde_pkt_filter_pos) < MAC_STRING_LENGTH) {
+			PRINTM(MERROR, "macfilter1 value too short\n");
+			return -EINVAL;
+		}
 		moal_memcpy_ext(priv->phandle, (t_u8 *)mac_pos,
 				(t_u8 *)llde_pkt_filter_pos, MAC_STRING_LENGTH,
 				MAC_STRING_LENGTH);
@@ -519,12 +536,15 @@ static int woal_set_priv_11axcmdcfg_llde_pkt_filer_cmd(
 	}
 
 	llde_pkt_filter_pos = strstr(respbuf, "macfilter2");
-	if (llde_pkt_filter_pos)
-		llde_pkt_filter_pos =
-			llde_pkt_filter_pos + strlen("macfilter2=");
-
-	tmp_pos = llde_pkt_filter_pos + MAC_STRING_LENGTH;
-	if (llde_pkt_filter_pos && tmp_pos) {
+	if (llde_pkt_filter_pos) {
+		llde_pkt_filter_pos += strlen("macfilter2=");
+		/* The address text is read at a fixed length from just after
+		 * the keyword, so that many characters have to still be there.
+		 */
+		if (strlen(llde_pkt_filter_pos) < MAC_STRING_LENGTH) {
+			PRINTM(MERROR, "macfilter2 value too short\n");
+			return -EINVAL;
+		}
 		moal_memcpy_ext(priv->phandle, (t_u8 *)mac_pos,
 				(t_u8 *)llde_pkt_filter_pos, MAC_STRING_LENGTH,
 				MAC_STRING_LENGTH);
@@ -535,11 +555,8 @@ static int woal_set_priv_11axcmdcfg_llde_pkt_filer_cmd(
 	}
 
 	llde_pkt_filter_pos = strstr(respbuf, "packet_type");
-	if (llde_pkt_filter_pos)
-		llde_pkt_filter_pos =
-			llde_pkt_filter_pos + strlen("packet_type=");
-
 	if (llde_pkt_filter_pos) {
+		llde_pkt_filter_pos += strlen("packet_type=");
 		moal_memcpy_ext(priv->phandle, (t_u8 *)convert_int,
 				(t_u8 *)llde_pkt_filter_pos, 1, 1);
 		convert_int[1] = '\0';
@@ -3770,8 +3787,18 @@ static int woal_priv_get_chanstats(moal_private *priv, t_u8 *respbuf,
 	stats = (chan_stats *)respbuf;
 	stats->num_in_chan_stats = scan_resp.num_in_chan_stats;
 	ret = sizeof(ChanStatistics_t) * stats->num_in_chan_stats;
+	/* The records start after the count, so the room for them is the
+	 * buffer less that count, not the whole buffer.
+	 */
+	if (respbuflen < sizeof(stats->num_in_chan_stats)) {
+		PRINTM(MERROR, "chanstats buffer too small: %d\n",
+		       (int)respbuflen);
+		ret = -EFAULT;
+		goto done;
+	}
 	moal_memcpy_ext(priv->phandle, (t_u8 *)stats->stats,
-			(t_u8 *)scan_resp.pchan_stats, ret, respbuflen);
+			(t_u8 *)scan_resp.pchan_stats, ret,
+			respbuflen - sizeof(stats->num_in_chan_stats));
 	ret += sizeof(stats->num_in_chan_stats);
 done:
 	LEAVE();
@@ -6874,8 +6901,13 @@ static int woal_priv_set_essid(moal_private *priv, t_u8 *respbuf,
 		}
 	} else {
 		/* Set the SSID */
-		moal_memcpy_ext(handle, req_ssid.ssid, mwr->u.essid.pointer,
-				req_ssid.ssid_len, MLAN_MAX_SSID_LENGTH);
+		if (copy_from_user(req_ssid.ssid, mwr->u.essid.pointer,
+				   MIN(req_ssid.ssid_len,
+				       MLAN_MAX_SSID_LENGTH))) {
+			PRINTM(MERROR, "Copy from user failed\n");
+			ret = -EFAULT;
+			goto setessid_ret;
+		}
 		if (!req_ssid.ssid_len ||
 		    (woal_ssid_valid(&req_ssid) == MFALSE)) {
 			PRINTM(MERROR, "Invalid SSID - aborting set_essid\n");
@@ -8511,8 +8543,19 @@ static int woal_priv_per_pkt_cfg(moal_private *priv, t_u8 *respbuf,
 			goto done;
 		}
 		left_len--;
-		while (*pos == TLV_TYPE_PER_PKT_CFG && (left_len > 2)) {
+		/* Check left_len before dereferencing *pos, and ensure the
+		 * full per-pkt TLV lies within the remaining buffer before it
+		 * is parsed / pos is advanced by the user-supplied len.
+		 */
+		while ((left_len > 2) && (*pos == TLV_TYPE_PER_PKT_CFG)) {
 			perpkt = (mlan_per_pkt_cfg *)pos;
+			if ((int)(perpkt->len + MRVL_TLV_HEADER_SIZE) >
+			    left_len) {
+				PRINTM(MERROR,
+				       "per_pkt_cfg: TLV len %d exceeds left %d\n",
+				       perpkt->len, left_len);
+				break;
+			}
 			if (perpkt->tx_rx_control & TX_PKT_CTRL) {
 				priv->tx_protocols.protocol_num =
 					perpkt->proto_type_num;
@@ -8648,7 +8691,7 @@ static int woal_priv_get_txpwrlimit(moal_private *priv, t_u8 *respbuf,
 	mlan_ioctl_req *req = NULL;
 	mlan_ds_misc_cfg *misc = NULL;
 	mlan_ds_misc_chan_trpc_cfg *trpc_cfg = NULL;
-	int header_len = 0;
+	t_u32 header_len = 0;
 	t_u8 *pos = NULL;
 	mlan_status status = MLAN_STATUS_SUCCESS;
 
@@ -8689,13 +8732,28 @@ static int woal_priv_get_txpwrlimit(moal_private *priv, t_u8 *respbuf,
 		ret = -EFAULT;
 		goto done;
 	}
-	ret = header_len + sizeof(t_u16) + sizeof(t_u16) +
-	      misc->param.trpc_cfg.length;
-	pos = respbuf + header_len;
-	moal_memcpy_ext(priv->phandle, pos, &misc->param.trpc_cfg,
-			sizeof(t_u16) + sizeof(t_u16) +
-				misc->param.trpc_cfg.length,
-			respbuflen - header_len);
+	{
+		t_u32 hdr_sz = offsetof(mlan_ds_misc_chan_trpc_cfg, trpc_buf);
+		t_u32 copy_len;
+
+		if (misc->param.trpc_cfg.length >
+			    sizeof(misc->param.trpc_cfg.trpc_buf) ||
+		    header_len + hdr_sz + misc->param.trpc_cfg.length >
+			    respbuflen) {
+			PRINTM(MERROR,
+			       "get_txpwrlimit: bad length %u (buf %zu, respbuflen %u)\n",
+			       misc->param.trpc_cfg.length,
+			       sizeof(misc->param.trpc_cfg.trpc_buf),
+			       respbuflen);
+			ret = -EINVAL;
+			goto done;
+		}
+		copy_len = hdr_sz + misc->param.trpc_cfg.length;
+		ret = header_len + copy_len;
+		pos = respbuf + header_len;
+		moal_memcpy_ext(priv->phandle, pos, &misc->param.trpc_cfg,
+				copy_len, respbuflen - header_len);
+	}
 done:
 	if (status != MLAN_STATUS_PENDING)
 		kfree(req);
@@ -9335,6 +9393,90 @@ static int woal_priv_wmm_ts_status_ioctl(moal_private *priv, t_u8 *respbuf,
 	moal_memcpy_ext(priv->phandle, respbuf, (t_u8 *)&ts_status_ioctl,
 			sizeof(ts_status_ioctl), respbuflen);
 	ret = sizeof(ts_status_ioctl);
+
+done:
+	if (status != MLAN_STATUS_PENDING)
+		kfree(req);
+	LEAVE();
+	return ret;
+}
+
+/**
+ *  @brief Get/Set WMM queue statistics
+ *
+ *  @param priv         A pointer to moal_private structure
+ *  @param respbuf      A pointer to response buffer
+ *  @param respbuflen   Available length of response buffer
+ *  @return             Number of bytes written if successful else negative
+ * value
+ */
+static int woal_priv_wmm_queue_stats_ioctl(moal_private *priv, t_u8 *respbuf,
+					   t_u32 respbuflen)
+{
+	mlan_ioctl_req *req = NULL;
+	mlan_ds_wmm_cfg *pwmm = NULL;
+	mlan_ds_wmm_queue_stats *pqstats = NULL;
+	wlan_ioctl_wmm_queue_stats_t qstats_ioctl;
+	int ret = 0, header_len = 0;
+	t_u8 *data_ptr;
+	mlan_status status = MLAN_STATUS_SUCCESS;
+
+	ENTER();
+
+	/* The qstats CLI (WMM_QUEUE_STATS, HostCmd 0x81) is only supported on
+	 * the 9098 firmware. Block it on other chips so the command is never
+	 * issued to firmware that does not support it. */
+	if (!IS_CARD9098(priv->phandle->card_type)) {
+		PRINTM(MERROR,
+		       "qstats: WMM_QUEUE_STATS not supported on this chip (card_type=0x%x)\n",
+		       priv->phandle->card_type);
+		LEAVE();
+		return -EOPNOTSUPP;
+	}
+
+	header_len = strlen(CMD_NXP) + strlen(PRIV_CMD_QSTATS);
+	data_ptr = respbuf + header_len;
+
+	/* Validate caller supplied a full qstats payload before reading it
+	 * (avoid over-read of the user buffer, CWE-125). */
+	if (respbuflen < (t_u32)header_len + sizeof(qstats_ioctl)) {
+		LEAVE();
+		return -EINVAL;
+	}
+	req = woal_alloc_mlan_ioctl_req(sizeof(mlan_ds_wmm_cfg));
+	if (req == NULL) {
+		LEAVE();
+		return -ENOMEM;
+	}
+
+	req->req_id = MLAN_IOCTL_WMM_CFG;
+	pwmm = (mlan_ds_wmm_cfg *)req->pbuf;
+	pwmm->sub_command = MLAN_OID_WMM_CFG_QUEUE_STATS;
+
+	memset(&qstats_ioctl, 0x00, sizeof(qstats_ioctl));
+	pqstats = (mlan_ds_wmm_queue_stats *)&pwmm->param.q_stats;
+
+	/* Copy input params from user space (payload is AFTER the cmd header)
+	 */
+	moal_memcpy_ext(priv->phandle, (t_u8 *)&qstats_ioctl, data_ptr,
+			sizeof(qstats_ioctl), sizeof(qstats_ioctl));
+	moal_memcpy_ext(priv->phandle, (void *)pqstats, (void *)&qstats_ioctl,
+			sizeof(qstats_ioctl), sizeof(qstats_ioctl));
+
+	status = woal_request_ioctl(priv, req, MOAL_IOCTL_WAIT);
+	if (status != MLAN_STATUS_SUCCESS) {
+		ret = -EFAULT;
+		goto done;
+	}
+
+	/* Copy results back to respbuf head, return only sizeof (match
+	 * ts_status handler) */
+	memset(&qstats_ioctl, 0x00, sizeof(qstats_ioctl));
+	moal_memcpy_ext(priv->phandle, (void *)&qstats_ioctl, (void *)pqstats,
+			sizeof(qstats_ioctl), sizeof(qstats_ioctl));
+	moal_memcpy_ext(priv->phandle, respbuf, (t_u8 *)&qstats_ioctl,
+			sizeof(qstats_ioctl), respbuflen);
+	ret = sizeof(qstats_ioctl);
 
 done:
 	if (status != MLAN_STATUS_PENDING)
@@ -11389,9 +11531,12 @@ static int woal_priv_get_signal_ext(moal_private *priv, t_u8 *respbuf,
 	req->action = MLAN_ACT_GET;
 	info->param.path_id = (t_u16)data;
 
-	/* Send IOCTL request to MLAN */
-	if (woal_request_ioctl(priv, req, MOAL_IOCTL_WAIT) !=
-	    MLAN_STATUS_SUCCESS) {
+	/* Send IOCTL request to MLAN. Keep the mlan result in 'status': the
+	 * done: label below tests it to decide whether mlan still owns the
+	 * request, and 'ret' carries the errno instead.
+	 */
+	status = woal_request_ioctl(priv, req, MOAL_IOCTL_WAIT);
+	if (status != MLAN_STATUS_SUCCESS) {
 		woal_signal_ext_enable(priv, enable);
 		ret = -EFAULT;
 		goto done;
@@ -11530,9 +11675,12 @@ static int woal_priv_get_signal_ext_v2(moal_private *priv, t_u8 *respbuf,
 	req->action = MLAN_ACT_GET;
 	info->param.path_id = (t_u16)data;
 
-	/* Send IOCTL request to MLAN */
-	if (woal_request_ioctl(priv, req, MOAL_IOCTL_WAIT) !=
-	    MLAN_STATUS_SUCCESS) {
+	/* Send IOCTL request to MLAN. Keep the mlan result in 'status': the
+	 * done: label below tests it to decide whether mlan still owns the
+	 * request, and 'ret' carries the errno instead.
+	 */
+	status = woal_request_ioctl(priv, req, MOAL_IOCTL_WAIT);
+	if (status != MLAN_STATUS_SUCCESS) {
 		PRINTM(MERROR,
 		       "Enable signalextcfg: mlanutl mlanX signalextcfg 1 before issuing this command\n");
 		ret = -EFAULT;
@@ -13214,6 +13362,7 @@ static int woal_channel_switch(moal_private *priv, t_u8 block_tx,
 	ENTER();
 
 #if defined(UAP_SUPPORT)
+#if CFG80211_VERSION_CODE >= KERNEL_VERSION(5, 8, 0)
 	if (priv->phandle->dfs_region == NXP_DFS_FCC &&
 	    priv->uap_vlp_reg_mode == HE_6G_REG_MODE_VLP && band == BAND_6GHZ &&
 	    channel >= VLP_CHAN_6G_FIRST && channel <= VLP_CHAN_6G_LAST) {
@@ -13224,6 +13373,7 @@ static int woal_channel_switch(moal_private *priv, t_u8 block_tx,
 		LEAVE();
 		return -EINVAL;
 	}
+#endif
 #endif
 
 	ioctl_req = woal_alloc_mlan_ioctl_req(sizeof(mlan_ds_misc_cfg));
@@ -13512,6 +13662,10 @@ static void woal_get_dfs_chan_list(moal_private *priv)
 		    NXP_CHANNEL_DISABLED)
 			continue;
 		if (cfp_misc->param.cfp.cfp_tbl[i].passive_scan_or_radar_detect) {
+			/* dfs_chan_list[] holds only MAX_DFS_CHAN_LIST entries.
+			 */
+			if (priv->auto_dfs_cfg.num_of_chan >= MAX_DFS_CHAN_LIST)
+				break;
 			priv->auto_dfs_cfg
 				.dfs_chan_list[priv->auto_dfs_cfg.num_of_chan] =
 				cfp_misc->param.cfp.cfp_tbl[i].channel;
@@ -14681,6 +14835,15 @@ static int woal_priv_auto_dfs_cfg(moal_private *priv, t_u8 *respbuf,
 	auto_dfs_cfg = (auto_zero_dfs_cfg *)(respbuf + header_len);
 	/** Auto DFS is enabled and save config to moal_private structure */
 	if (auto_dfs_cfg->start_auto_zero_dfs) {
+		/* dfs_chan_list[] holds only MAX_DFS_CHAN_LIST entries. Reject
+		 * a caller-supplied count that would overrun it. */
+		if (auto_dfs_cfg->num_of_chan > MAX_DFS_CHAN_LIST) {
+			PRINTM(MERROR,
+			       "ZeroDFS: num_of_chan %d exceeds max %d\n",
+			       auto_dfs_cfg->num_of_chan, MAX_DFS_CHAN_LIST);
+			ret = -EINVAL;
+			goto done;
+		}
 		if (priv->auto_dfs_cfg.start_auto_zero_dfs ||
 		    priv->chan_rpt_req.chanNum) {
 			if (woal_11h_cancel_chan_report_ioctl(
@@ -14752,6 +14915,9 @@ static int woal_priv_auto_dfs_cfg(moal_private *priv, t_u8 *respbuf,
 				}
 				if (!ch_dfs_state.dfs_required)
 					continue;
+				/* Never write past dfs_chan_list[]. */
+				if (idx >= MAX_DFS_CHAN_LIST)
+					break;
 				priv->auto_dfs_cfg.dfs_chan_list[idx] =
 					auto_dfs_cfg->dfs_chan_list[i];
 				idx++;
@@ -15035,6 +15201,7 @@ done:
  *
  * @return              0 --success, otherwise fail
  */
+// coverity[HIS_VOCF:SUPPRESS]
 static int woal_priv_stats(moal_private *priv, t_u8 *respbuf, t_u32 respbuflen)
 {
 	mlan_ioctl_req *ioctl_req = NULL;
@@ -15063,12 +15230,33 @@ static int woal_priv_stats(moal_private *priv, t_u8 *respbuf, t_u32 respbuflen)
 	ioctl_req->req_id = MLAN_IOCTL_MISC_CFG;
 
 	header_len = strlen(CMD_NXP) + strlen(PRIV_CMD_STATS);
+	if (respbuflen < (t_u32)header_len + sizeof(mlan_ds_stats)) {
+		PRINTM(MERROR, "Stats request buffer too short: %d\n",
+		       (int)respbuflen);
+		ret = -EINVAL;
+		goto done;
+	}
 	stats = (mlan_ds_stats *)(respbuf + header_len);
 	ioctl_req->action = stats->action;
 
+	if (stats->tlv_len > (sizeof(misc->param) - sizeof(mlan_ds_stats))) {
+		PRINTM(MERROR, "Invalid stats tlv_len %d\n", stats->tlv_len);
+		ret = -EINVAL;
+		goto done;
+	}
+	if ((sizeof(mlan_ds_stats) + stats->tlv_len) >
+	    (respbuflen - (t_u32)header_len)) {
+		PRINTM(MERROR, "Stats tlv_len %d exceeds request buffer\n",
+		       stats->tlv_len);
+		ret = -EINVAL;
+		goto done;
+	}
+	// coverity[overrun:SUPPRESS]
+	// coverity[cert_arr30_c_violation:SUPPRESS]
+	// coverity[cert_str31_c_violation:SUPPRESS]
 	moal_memcpy_ext(priv->phandle, &misc->param.stats, stats,
 			sizeof(mlan_ds_stats) + stats->tlv_len,
-			sizeof(mlan_ds_stats) + stats->tlv_len);
+			sizeof(misc->param));
 
 	status = woal_request_ioctl(priv, ioctl_req, MOAL_IOCTL_WAIT);
 	if (status != MLAN_STATUS_SUCCESS) {
@@ -15082,6 +15270,8 @@ static int woal_priv_stats(moal_private *priv, t_u8 *respbuf, t_u32 respbuflen)
 	ret = header_len + ioctl_req->buf_len;
 
 done:
+	if (status != MLAN_STATUS_PENDING)
+		kfree(ioctl_req);
 	LEAVE();
 	return ret;
 }
@@ -15883,10 +16073,22 @@ static int woal_priv_associate_ssid_bssid(moal_private *priv, t_u8 *respbuf,
 	/* Skip one space between the BSSID and start of the SSID */
 	i++;
 
+	/* After the BSSID parse + space skip, i may have advanced to or past
+	 * buflen. Guard so ssid_len does not underflow and the copy below
+	 * does not read past buf[].
+	 */
+	if (i >= buflen) {
+		PRINTM(MERROR, "Associate: no SSID present in input\n");
+		ret = -EINVAL;
+		goto done;
+	}
+
 	/* Copy the SSID */
-	ssid_bssid->ssid.ssid_len = buflen - i;
+	// coverity[misra_c_2012_rule_10_8_violation:SUPPRESS]
+	ssid_bssid->ssid.ssid_len =
+		MIN((t_u32)(buflen - i), sizeof(ssid_bssid->ssid.ssid));
 	moal_memcpy_ext(priv->phandle, ssid_bssid->ssid.ssid, buf + i,
-			sizeof(ssid_bssid->ssid.ssid),
+			ssid_bssid->ssid.ssid_len,
 			sizeof(ssid_bssid->ssid.ssid));
 
 	PRINTM(MCMND, "iwpriv assoc: AP=[" MACSTR "], ssid(%d)=[%s]\n",
@@ -16292,6 +16494,8 @@ static int woal_priv_cmd53rdwr(moal_private *priv, t_u8 *respbuf,
 	} else {
 		int pos = 0;
 
+		if (cmd_len <= 11)
+			goto done;
 		pattern_len = cmd_len - 11;
 		if (pattern_len > total_len)
 			pattern_len = total_len;
@@ -16789,6 +16993,7 @@ static int woal_priv_bootsleep(moal_private *priv, t_u8 *respbuf,
 	int data[1] = {0};
 	mlan_ioctl_req *req = NULL;
 	mlan_ds_misc_cfg *misc = NULL;
+	mlan_status status = MLAN_STATUS_SUCCESS;
 
 	ENTER();
 
@@ -16826,8 +17031,8 @@ static int woal_priv_bootsleep(moal_private *priv, t_u8 *respbuf,
 		PRINTM(MIOCTL, "boot sleep cfg:%u\n", misc->param.boot_sleep);
 	}
 
-	ret = woal_request_ioctl(priv, req, MOAL_IOCTL_WAIT_TIMEOUT);
-	if (ret != MLAN_STATUS_SUCCESS) {
+	status = woal_request_ioctl(priv, req, MOAL_IOCTL_WAIT_TIMEOUT);
+	if (status != MLAN_STATUS_SUCCESS) {
 		ret = -EFAULT;
 		goto done;
 	}
@@ -16839,7 +17044,13 @@ static int woal_priv_bootsleep(moal_private *priv, t_u8 *respbuf,
 	PRINTM(MIOCTL, "boot sleep cfg: %u\n", misc->param.boot_sleep);
 
 done:
-	if (ret != MLAN_STATUS_PENDING)
+	/* ret is overwritten with -EFAULT or the reply length above, so it can
+	 * no longer report MLAN_STATUS_PENDING. Test the preserved mlan status
+	 * instead: on a PENDING completion mlan still owns the request and
+	 * frees it via moal_ioctl_complete(), so freeing it here is a double
+	 * free plus a use-after-free of a live command.
+	 */
+	if (status != MLAN_STATUS_PENDING)
 		kfree(req);
 	LEAVE();
 	return ret;
@@ -20016,10 +20227,12 @@ int woal_stop_mkeep_alive(moal_private *priv, t_u8 mkeep_alive_id, t_u8 reset,
 		*pkt_len = MIN(misc_keep_alive->pkt_len,
 			       (MKEEP_ALIVE_IP_PKT_MAX - 1));
 		PRINTM(MINFO, "keep alive stop pkt_len is %d\n", *pkt_len);
+
+		if (*pkt_len && ip_pkt)
+			moal_memcpy_ext(priv->phandle, ip_pkt,
+					misc_keep_alive->packet, *pkt_len,
+					*pkt_len);
 	}
-	if (*pkt_len && ip_pkt)
-		moal_memcpy_ext(priv->phandle, ip_pkt, misc_keep_alive->packet,
-				*pkt_len, *pkt_len);
 
 done:
 	if (status != MLAN_STATUS_PENDING)
@@ -20050,6 +20263,7 @@ int woal_priv_save_cloud_keep_alive_params(moal_private *priv,
 	int ret = 0;
 	mlan_ds_misc_keep_alive *keep_alive = NULL;
 	moal_handle *phandle = NULL;
+	mlan_status status = MLAN_STATUS_SUCCESS;
 
 	ENTER();
 
@@ -20081,8 +20295,8 @@ int woal_priv_save_cloud_keep_alive_params(moal_private *priv,
 	misc->param.keep_alive.mkeep_alive_id = mkeep_alive_id;
 	misc->param.keep_alive.enable = true;
 
-	ret = woal_request_ioctl(priv, ioctl_req, MOAL_IOCTL_WAIT);
-	if (ret != MLAN_STATUS_SUCCESS) {
+	status = woal_request_ioctl(priv, ioctl_req, MOAL_IOCTL_WAIT);
+	if (status != MLAN_STATUS_SUCCESS) {
 		ret = -EFAULT;
 		goto done;
 	}
@@ -20115,7 +20329,12 @@ int woal_priv_save_cloud_keep_alive_params(moal_private *priv,
 	}
 
 done:
-	if (ret != MLAN_STATUS_PENDING)
+	/* ret is overwritten with -EFAULT/-EINVAL above and can no longer
+	 * report MLAN_STATUS_PENDING. On a PENDING completion mlan still
+	 * owns the request and frees it via moal_ioctl_complete(), so
+	 * freeing it here is a double free plus a use-after-free.
+	 */
+	if (status != MLAN_STATUS_PENDING)
 		kfree(ioctl_req);
 
 	LEAVE();
@@ -20347,6 +20566,7 @@ int woal_priv_save_cloud_keep_alive_params_rx(moal_private *priv,
 	int ret = 0;
 	mlan_ds_misc_keep_alive_rx *keep_alive_rx = NULL;
 	moal_handle *phandle = NULL;
+	mlan_status status = MLAN_STATUS_SUCCESS;
 
 	ENTER();
 
@@ -20378,8 +20598,8 @@ int woal_priv_save_cloud_keep_alive_params_rx(moal_private *priv,
 	misc->param.keep_alive_rx.mkeep_alive_id = mkeep_alive_id;
 	misc->param.keep_alive_rx.enable = true;
 
-	ret = woal_request_ioctl(priv, ioctl_req, MOAL_IOCTL_WAIT);
-	if (ret != MLAN_STATUS_SUCCESS) {
+	status = woal_request_ioctl(priv, ioctl_req, MOAL_IOCTL_WAIT);
+	if (status != MLAN_STATUS_SUCCESS) {
 		ret = -EFAULT;
 		goto done;
 	}
@@ -20410,7 +20630,12 @@ int woal_priv_save_cloud_keep_alive_params_rx(moal_private *priv,
 	}
 
 done:
-	if (ret != MLAN_STATUS_PENDING)
+	/* ret is overwritten with -EFAULT/-EINVAL above and can no longer
+	 * report MLAN_STATUS_PENDING. On a PENDING completion mlan still
+	 * owns the request and frees it via moal_ioctl_complete(), so
+	 * freeing it here is a double free plus a use-after-free.
+	 */
+	if (status != MLAN_STATUS_PENDING)
 		kfree(ioctl_req);
 
 	LEAVE();
@@ -20993,18 +21218,23 @@ static int woal_priv_led(moal_private *priv, t_u8 *respbuf, t_u32 respbuflen)
 		if (user_data_len > 1) {
 			/* Calculate the number of LED config passed */
 			i = 1;
-			while (i < user_data_len) {
+			/* data[i+1] (and data[i+3] below) must stay within
+			 * the parsed args to avoid an OOB read. */
+			while (i + 1 < user_data_len) {
 				if (data[i + 1] < 5)
 					i += 2;
-				else
+				else {
+					if (i + 3 >= user_data_len)
+						break;
 					i += 4;
+				}
 				config_count++;
 			}
 			misc->param.led_config.led_cfg_len = config_count;
 
 			j = 1;
 			i = 0;
-			while (i < config_count && j < user_data_len) {
+			while (i < config_count && (j + 1) < user_data_len) {
 				if (data[j + 1] < 5) {
 					misc->param.led_config.misc_led_behvr[i]
 						.firmwarestate = data[j];
@@ -21014,6 +21244,8 @@ static int woal_priv_led(moal_private *priv, t_u8 *respbuf, t_u32 respbuflen)
 						.ledargs = 0x0000; // keep empty
 					j += 2;
 				} else {
+					if ((j + 3) >= user_data_len)
+						break;
 					if (data[j + 3] > 4) {
 						PRINTM(MERROR,
 						       "Invalid value passed for Duty cycle index %d!\n",
@@ -21768,14 +22000,77 @@ done:
  *
  *  @return     N/A
  */
+/**
+ *  @brief Enable or disable throughput accounting under the driver lock
+ *
+ *  @param handle       A pointer to moal_handle structure
+ *  @param on           Non-zero to enable accounting
+ *  @param drop_point   Drop point to record when enabling
+ *
+ *  @return             N/A
+ */
+/* HIS COMF/VOCF: this helper centralises the enable/disable sequence so
+ * both writers share one lock; splitting it would reintroduce the race.
+ */
+// coverity[HIS_COMF:SUPPRESS]
+// coverity[HIS_VOCF:SUPPRESS]
+void woal_set_tp_acnt_state(moal_handle *handle, t_u32 on, t_u32 drop_point)
+{
+	unsigned long flags;
+
+	spin_lock_irqsave(&handle->driver_lock, flags);
+	handle->tp_acnt.on = on ? 1 : 0;
+	if (on) {
+		handle->tp_acnt.drop_point = drop_point;
+		if (handle->is_tp_acnt_timer_set == MFALSE) {
+			woal_initialize_timer(&handle->tp_acnt.timer,
+					      woal_tp_acnt_timer_func, handle);
+			handle->is_tp_acnt_timer_set = MTRUE;
+			woal_mod_timer(&handle->tp_acnt.timer, 1000);
+		}
+		spin_unlock_irqrestore(&handle->driver_lock, flags);
+		return;
+	}
+	if (handle->is_tp_acnt_timer_set) {
+		handle->is_tp_acnt_timer_set = MFALSE;
+		spin_unlock_irqrestore(&handle->driver_lock, flags);
+		/* Cancelling waits for a running callback, so it has to happen
+		 * with the lock released; the flag above already stops the
+		 * callback from re-arming.
+		 */
+		woal_cancel_timer(&handle->tp_acnt.timer);
+		spin_lock_irqsave(&handle->driver_lock, flags);
+	}
+	memset((void *)&handle->tp_acnt, 0, sizeof(moal_tp_acnt_t));
+	/* The lock is always held here: either taken at entry and not
+	 * released on this path, or re-taken after cancelling the timer.
+	 */
+	// coverity[LOCK:SUPPRESS]
+	spin_unlock_irqrestore(&handle->driver_lock, flags);
+}
+
+/* HIS RETURN/CALLS: the extra early return and lock calls are required
+ * to make the callback bail safely when a writer tore the block down.
+ */
+// coverity[HIS_RETURN:SUPPRESS]
+// coverity[HIS_CALLS:SUPPRESS]
 void woal_tp_acnt_timer_func(void *context)
 {
 	moal_handle *phandle = (moal_handle *)context;
+	unsigned long flags;
 	int i = 0;
 
 	if (phandle == NULL)
 		return;
 	PRINTM(MDATA, "####### CPU%d: tp acnt timer\n", smp_processor_id());
+	spin_lock_irqsave(&phandle->driver_lock, flags);
+	if (phandle->is_tp_acnt_timer_set == MFALSE) {
+		/* A writer tore the block down while this callback was
+		 * waiting for the lock; do not touch it or re-arm.
+		 */
+		spin_unlock_irqrestore(&phandle->driver_lock, flags);
+		return;
+	}
 	/* Tx TP accounting */
 	for (i = 0; i < MAX_TP_ACCOUNT_DROP_POINT_NUM; i++) {
 		phandle->tp_acnt.tx_bytes_rate[i] =
@@ -21835,6 +22130,7 @@ void woal_tp_acnt_timer_func(void *context)
 
 	/* re-arm timer */
 	woal_mod_timer(&phandle->tp_acnt.timer, 1000);
+	spin_unlock_irqrestore(&phandle->driver_lock, flags);
 }
 
 /**
@@ -21882,7 +22178,7 @@ static int woal_priv_set_tp_state(moal_private *priv, t_u8 *respbuf,
 {
 	moal_handle *handle = priv->phandle;
 	int ret = 0;
-	int data[2];
+	int data[2] = {0};
 	int header_len = 0, user_data_len = 0;
 
 	ENTER();
@@ -21902,31 +22198,34 @@ static int woal_priv_set_tp_state(moal_private *priv, t_u8 *respbuf,
 		goto done;
 	}
 	if (user_data_len) {
-		handle->tp_acnt.on = data[0];
-		/* Enable TP statistics collection */
-		if (data[0] == 1) {
-			handle->tp_acnt.drop_point = data[1];
-			if (handle->is_tp_acnt_timer_set == MFALSE) {
-				woal_initialize_timer(&handle->tp_acnt.timer,
-						      woal_tp_acnt_timer_func,
-						      handle);
-				handle->is_tp_acnt_timer_set = MTRUE;
-				woal_mod_timer(&handle->tp_acnt.timer, 1000);
-			}
-		} else {
-			if (handle->is_tp_acnt_timer_set) {
-				woal_cancel_timer(&handle->tp_acnt.timer);
-				handle->is_tp_acnt_timer_set = MFALSE;
-			}
-			memset((void *)&handle->tp_acnt, 0,
-			       sizeof(moal_tp_acnt_t));
-		}
+		woal_set_tp_acnt_state(handle, (t_u32)data[0],
+				       (data[0] == 1) ? (t_u32)data[1] : 0U);
 		woal_set_tp_state(priv);
 	}
 	/* Get command results */
 	if (user_data_len == 0) {
-		moal_memcpy_ext(handle, respbuf, (t_u8 *)(&handle->tp_acnt),
-				sizeof(handle->tp_acnt), respbuflen);
+		/* handle->tp_acnt embeds a moal_drv_timer with kernel
+		 * pointers; copy via a temp with the timer zeroed so we do
+		 * not disclose kernel addresses (KASLR) to user space.
+		 */
+		moal_tp_acnt_t *tp_acnt_tmp = (moal_tp_acnt_t *)kzalloc(
+			sizeof(moal_tp_acnt_t), GFP_KERNEL);
+		if (!tp_acnt_tmp) {
+			PRINTM(MERROR, "alloc memory for moal_tp_acnt_t error");
+			ret = -ENOMEM;
+			goto done;
+		}
+
+		moal_memcpy_ext(handle, tp_acnt_tmp, (t_u8 *)(&handle->tp_acnt),
+				sizeof(*tp_acnt_tmp), sizeof(*tp_acnt_tmp));
+		/* The copy above brings the embedded timer across, and that
+		 * timer holds kernel addresses. Clear it in the temporary so
+		 * the reply does not carry them to user space.
+		 */
+		memset(&tp_acnt_tmp->timer, 0, sizeof(tp_acnt_tmp->timer));
+		moal_memcpy_ext(handle, respbuf, (t_u8 *)tp_acnt_tmp,
+				sizeof(*tp_acnt_tmp), respbuflen);
+		kfree(tp_acnt_tmp);
 		ret = sizeof(handle->tp_acnt);
 	}
 
@@ -22163,8 +22462,12 @@ static int woal_priv_agcs(moal_private *priv, t_u8 *respbuf, t_u32 respbuflen)
 		goto done;
 	}
 
+	/* Use kzalloc: on GET, fields such as chan_list[] are not populated
+	 * before the whole struct is copied back to user space, so an
+	 * uninitialized kmalloc would disclose heap memory.
+	 */
 	pagcs_info_req =
-		(wlan_agcs_info *)kmalloc(sizeof(wlan_agcs_info), GFP_KERNEL);
+		(wlan_agcs_info *)kzalloc(sizeof(wlan_agcs_info), GFP_KERNEL);
 	if (!pagcs_info_req) {
 		PRINTM(MERROR, "Malloc buffer failed\n");
 		LEAVE();
@@ -22527,7 +22830,12 @@ static int woal_priv_ecsa_cnt_cfg(moal_private *priv, t_u8 *respbuf,
 		ret = sizeof(mlan_ds_ecsa_cfg);
 	}
 done:
-	if (ret != MLAN_STATUS_PENDING)
+	/* The mlan result is kept in 'status'; 'ret' carries the errno or the
+	 * reply length and can never equal MLAN_STATUS_PENDING, so testing it
+	 * here freed a request that mlan still owns on a PENDING completion
+	 * (double free + use-after-free via moal_ioctl_complete()).
+	 */
+	if (status != MLAN_STATUS_PENDING)
 		kfree(req);
 	LEAVE();
 	return ret;
@@ -23390,6 +23698,12 @@ int woal_android_priv_cmd(struct net_device *dev, struct ifreq *req)
 			/* Get the status of the WMM Traffic Streams */
 			len = woal_priv_wmm_ts_status_ioctl(priv, buf,
 							    priv_cmd.total_len);
+			goto handled;
+		} else if (strnicmp(buf + strlen(CMD_NXP), PRIV_CMD_QSTATS,
+				    strlen(PRIV_CMD_QSTATS)) == 0) {
+			/* Get/Set WMM queue statistics */
+			len = woal_priv_wmm_queue_stats_ioctl(
+				priv, buf, priv_cmd.total_len);
 			goto handled;
 #ifdef STA_SUPPORT
 		} else if (strnicmp(buf + strlen(CMD_NXP), PRIV_CMD_QOS_CFG,

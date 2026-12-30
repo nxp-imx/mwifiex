@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: GPL-2.0
 /** @file mlan_pcie.c
  *
  *  @brief This file contains PCI-E specific code
@@ -6,18 +5,28 @@
  *
  *  Copyright 2008-2021, 2025-2026 NXP
  *
- *  This software file (the File) is distributed by NXP
- *  under the terms of the GNU General Public License Version 2, June 1991
- *  (the License).  You may use, redistribute and/or modify the File in
- *  accordance with the terms and conditions of the License, a copy of which
- *  is available by writing to the Free Software Foundation, Inc.,
- *  51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA or on the
- *  worldwide web at http://www.gnu.org/licenses/old-licenses/gpl-2.0.txt.
+ *  NXP CONFIDENTIAL
+ *  The source code contained or described herein and all documents related to
+ *  the source code (Materials) are owned by NXP, its
+ *  suppliers and/or its licensors. Title to the Materials remains with NXP,
+ *  its suppliers and/or its licensors. The Materials contain
+ *  trade secrets and proprietary and confidential information of NXP, its
+ *  suppliers and/or its licensors. The Materials are protected by worldwide
+ *  copyright and trade secret laws and treaty provisions. No part of the
+ *  Materials may be used, copied, reproduced, modified, published, uploaded,
+ *  posted, transmitted, distributed, or disclosed in any way without NXP's
+ *  prior express written permission.
  *
- *  THE FILE IS DISTRIBUTED AS-IS, WITHOUT WARRANTY OF ANY KIND, AND THE
- *  IMPLIED WARRANTIES OF MERCHANTABILITY OR FITNESS FOR A PARTICULAR PURPOSE
- *  ARE EXPRESSLY DISCLAIMED.  The License provides additional details about
- *  this warranty disclaimer.
+ *  No license under any patent, copyright, trade secret or other intellectual
+ *  property right is granted to or conferred upon you by disclosure or delivery
+ *  of the Materials, either expressly, by implication, inducement, estoppel or
+ *  otherwise. Any license under such intellectual property rights must be
+ *  express and approved by NXP in writing.
+ *
+ *  Alternatively, this software may be distributed under the terms of GPL v2.
+ *
+ *  SPDX-License-Identifier: GPL-2.0
+ *
  *
  */
 
@@ -3570,7 +3579,8 @@ static mlan_status wlan_pcie_process_recv_data(mlan_adapter *pmadapter)
 		       pmadapter->pcard_pcie->rxbd_wrptr, rdptr, rx_len,
 		       rx_type);
 
-		if (rx_len && rx_len <= pmadapter->rx_buf_size) {
+		if (rx_len >= PCIE_INTF_HEADER_LEN &&
+		    rx_len <= pmadapter->rx_buf_size) {
 			pmadapter->pcard_pcie->rx_buf_list[rd_index] = MNULL;
 			/* send buffer to host (which will free it) */
 			pmbuf->data_len = rx_len - PCIE_INTF_HEADER_LEN;
@@ -3865,6 +3875,15 @@ static mlan_status wlan_pcie_process_cmd_resp(mlan_adapter *pmadapter)
 	pmadapter->upld_len = wlan_le16_to_cpu(resp_len);
 	wlan_secure_sub(&pmadapter->upld_len, PCIE_INTF_HEADER_LEN,
 			&pmadapter->upld_len, TYPE_UINT32);
+	/* The length is reported by the firmware and becomes the received
+	 * length that every command-response handler is bounded by, so it also
+	 * has to fit the buffer holding the response.
+	 */
+	if (pmadapter->upld_len > MRVDRV_SIZE_OF_CMD_BUFFER) {
+		PRINTM(MERROR, "PCIE: cmd resp len %d exceeds buffer\n",
+		       pmadapter->upld_len);
+		pmadapter->upld_len = MRVDRV_SIZE_OF_CMD_BUFFER;
+	}
 	cmd_buf = pmadapter->pcard_pcie->cmd_buf;
 	if (cmd_buf) {
 		pcb->moal_unmap_memory(pmadapter->pmoal_handle,
@@ -4051,6 +4070,7 @@ static mlan_status wlan_pcie_process_event_ready(mlan_adapter *pmadapter)
 	t_u32 rdptr = 0;
 	t_u32 event;
 	pmlan_callbacks pcb = &pmadapter->callbacks;
+	t_u8 evt_stale = MFALSE;
 #if defined(PCIE8897)
 	mlan_pcie_evt_buf *pevtbd_buf;
 #endif
@@ -4089,12 +4109,33 @@ static mlan_status wlan_pcie_process_event_ready(mlan_adapter *pmadapter)
 
 		PRINTM(MINFO, "EvtRdy: Read Index: %d\n", rd_index);
 		pmbuf_evt = pmadapter->pcard_pcie->evt_buf_list[rd_index];
-
+		/* Guard against a NULL/already-consumed event slot before it
+		 * is dereferenced below.
+		 */
+		if (!pmbuf_evt) {
+			PRINTM(MERROR, "EvtRdy: NULL evt buf at index %d\n",
+			       rd_index);
+			return MLAN_STATUS_FAILURE;
+		}
 		/*unmap the pmbuf for CPU Access*/
 		pcb->moal_unmap_memory(pmadapter->pmoal_handle,
 				       pmbuf_evt->pbuf + pmbuf_evt->data_offset,
 				       pmbuf_evt->buf_pa, MAX_EVENT_SIZE,
 				       PCI_DMA_FROMDEVICE);
+		/* The event header is cleared before a slot is given back to FW
+		 * (wlan_pcie_event_complete). A zero length here means FW
+		 * advanced its read pointer without the event DMA reaching host
+		 * memory (seen after suspend/resume): without the check the
+		 * event of the previous ring round would be processed again
+		 * (e.g. a stale VDLL_IND -> duplicate VDLL block in FW). */
+		if (read_u16_unaligned(
+			    pmadapter,
+			    &pmbuf_evt->pbuf[pmbuf_evt->data_offset]) == 0) {
+			PRINTM(MERROR,
+			       "func%d: event slot %d not written by FW, drop\n",
+			       pmadapter->pcard_pcie->func_num, rd_index);
+			evt_stale = MTRUE;
+		}
 
 		/* Take the pointer and set it to event pointer in adapter
 		 * and will return back after event handling callback
@@ -4151,7 +4192,10 @@ static mlan_status wlan_pcie_process_event_ready(mlan_adapter *pmadapter)
 				   sizeof(pmadapter->event_body));
 
 		pmbuf_evt->data_offset += PCIE_INTF_HEADER_LEN;
-		pmbuf_evt->data_len = evt_len - PCIE_INTF_HEADER_LEN;
+		/* evt_len is 0 for a stale slot; evt_len - PCIE_INTF_HEADER_LEN
+		 * would underflow t_u16->t_u32 to a bogus length, so use 0. */
+		pmbuf_evt->data_len =
+			evt_stale ? 0 : (evt_len - PCIE_INTF_HEADER_LEN);
 		PRINTM(MINFO, "Event length: %d\n", pmbuf_evt->data_len);
 
 		pcb->moal_spin_lock(pmadapter->pmoal_handle,
@@ -4159,6 +4203,10 @@ static mlan_status wlan_pcie_process_event_ready(mlan_adapter *pmadapter)
 		pmadapter->pmlan_buffer_event = pmbuf_evt;
 		pmadapter->event_cause = wlan_le32_to_cpu(event);
 		pmadapter->event_received = MTRUE;
+		/* Stale slot: wlan_process_event() only gives the buffer back
+		 */
+		if (evt_stale)
+			pmadapter->event_cause = MLAN_STALE_EVENT;
 		pcb->moal_spin_unlock(pmadapter->pmoal_handle,
 				      pmadapter->pmlan_event_lock);
 		pmadapter->pcard_pcie->evtbd_rdptr++;
@@ -4303,6 +4351,15 @@ static mlan_status wlan_pcie_event_complete(mlan_adapter *pmadapter,
 	if (!pmadapter->pcard_pcie->evt_buf_list[wrptr]) {
 		pmbuf->data_len = MAX_EVENT_SIZE;
 		pmbuf->data_offset -= PCIE_INTF_HEADER_LEN;
+		/* Clear len/type + event id so a slot that FW does not rewrite
+		 * is detected in wlan_pcie_process_event_ready() instead of
+		 * being processed again as the previous event. Done before
+		 * moal_map_memory(DMA_FROM_DEVICE), which cleans the CPU cache,
+		 * so the zeros reach memory. */
+		// coverity[no_effect:SUPPRESS]
+		// coverity[misra_c_2012_rule_21_18_violation:SUPPRESS]
+		memset(pmadapter, pmbuf->pbuf + pmbuf->data_offset, 0,
+		       MLAN_EVENT_HEADER_LEN);
 
 		if (pcb->moal_map_memory(pmadapter->pmoal_handle,
 					 pmbuf->pbuf + pmbuf->data_offset,

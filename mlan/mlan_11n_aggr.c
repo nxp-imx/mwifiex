@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: GPL-2.0
 /** @file mlan_11n_aggr.c
  *
  *  @brief This file contains functions for 11n Aggregation.
@@ -6,18 +5,28 @@
  *
  *  Copyright 2008-2021, 2025-2026 NXP
  *
- *  This software file (the File) is distributed by NXP
- *  under the terms of the GNU General Public License Version 2, June 1991
- *  (the License).  You may use, redistribute and/or modify the File in
- *  accordance with the terms and conditions of the License, a copy of which
- *  is available by writing to the Free Software Foundation, Inc.,
- *  51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA or on the
- *  worldwide web at http://www.gnu.org/licenses/old-licenses/gpl-2.0.txt.
+ *  NXP CONFIDENTIAL
+ *  The source code contained or described herein and all documents related to
+ *  the source code (Materials) are owned by NXP, its
+ *  suppliers and/or its licensors. Title to the Materials remains with NXP,
+ *  its suppliers and/or its licensors. The Materials contain
+ *  trade secrets and proprietary and confidential information of NXP, its
+ *  suppliers and/or its licensors. The Materials are protected by worldwide
+ *  copyright and trade secret laws and treaty provisions. No part of the
+ *  Materials may be used, copied, reproduced, modified, published, uploaded,
+ *  posted, transmitted, distributed, or disclosed in any way without NXP's
+ *  prior express written permission.
  *
- *  THE FILE IS DISTRIBUTED AS-IS, WITHOUT WARRANTY OF ANY KIND, AND THE
- *  IMPLIED WARRANTIES OF MERCHANTABILITY OR FITNESS FOR A PARTICULAR PURPOSE
- *  ARE EXPRESSLY DISCLAIMED.  The License provides additional details about
- *  this warranty disclaimer.
+ *  No license under any patent, copyright, trade secret or other intellectual
+ *  property right is granted to or conferred upon you by disclosure or delivery
+ *  of the Materials, either expressly, by implication, inducement, estoppel or
+ *  otherwise. Any license under such intellectual property rights must be
+ *  express and approved by NXP in writing.
+ *
+ *  Alternatively, this software may be distributed under the terms of GPL v2.
+ *
+ *  SPDX-License-Identifier: GPL-2.0
+ *
  *
  */
 
@@ -65,6 +74,7 @@
  *
  *  @return         Final packet size
  */
+// coverity[HIS_RETURN:SUPPRESS]
 static int wlan_11n_form_amsdu_pkt(pmlan_adapter pmadapter, t_u8 *amsdu_buf,
 				   t_u8 *data, int pkt_len, int *pad)
 {
@@ -82,6 +92,17 @@ static int wlan_11n_form_amsdu_pkt(pmlan_adapter pmadapter, t_u8 *amsdu_buf,
 	};
 
 	ENTER();
+
+	/* The 14-byte Ethernet header is read unconditionally below, and the
+	 * payload is then copied using pkt_len minus that offset, so a shorter
+	 * frame turns the remainder into a huge unsigned length.
+	 */
+	if (pkt_len < (int)((MLAN_MAC_ADDR_LENGTH)*2 + sizeof(t_u16))) {
+		PRINTM(MDAT_D, "AMSDU: short packet len %d, dropping\n",
+		       pkt_len);
+		LEAVE();
+		return -1;
+	}
 
 	memcpy_ext(pmadapter, amsdu_buf, data, (MLAN_MAC_ADDR_LENGTH)*2,
 		   (MLAN_MAC_ADDR_LENGTH)*2);
@@ -868,6 +889,7 @@ exit:
  *
  *  @return     Final packet size or MLAN_STATUS_FAILURE
  */
+// coverity[HIS_LEVEL:SUPPRESS]
 int wlan_11n_aggregate_pkt(mlan_private *priv, raListTbl *pra_list,
 			   int headroom, int ptrindex)
 {
@@ -886,6 +908,7 @@ int wlan_11n_aggregate_pkt(mlan_private *priv, raListTbl *pra_list,
 #endif
 	t_u32 max_amsdu_size = MIN(pra_list->max_amsdu, pmadapter->tx_buf_size);
 	t_u32 msdu_in_tx_amsdu_cnt = 0;
+	int amsdu_len = 0;
 
 	ENTER();
 
@@ -978,10 +1001,25 @@ int wlan_11n_aggregate_pkt(mlan_private *priv, raListTbl *pra_list,
 			pmadapter->pmoal_handle, priv->wmm.ra_list_spinlock);
 
 		if (pmbuf_src) {
-			pkt_size += wlan_11n_form_amsdu_pkt(
+			amsdu_len = wlan_11n_form_amsdu_pkt(
 				pmadapter, (data + pkt_size),
 				pmbuf_src->pbuf + pmbuf_src->data_offset,
 				pmbuf_src->data_len, &pad);
+			if (amsdu_len <= 0) {
+				/* Source packet is already dequeued and the
+				 * aggregation buffer allocated; release both.
+				 */
+				pmbuf_src->status_code = MLAN_ERROR_PKT_INVALID;
+				wlan_write_data_complete(pmadapter, pmbuf_src,
+							 MLAN_STATUS_FAILURE);
+				pmbuf_aggr->status_code =
+					MLAN_ERROR_PKT_INVALID;
+				wlan_write_data_complete(pmadapter, pmbuf_aggr,
+							 MLAN_STATUS_FAILURE);
+				LEAVE();
+				return MLAN_STATUS_FAILURE;
+			}
+			pkt_size += amsdu_len;
 
 			DBG_HEXDUMP(MDAT_D, "pmbuf_src", pmbuf_src,
 				    sizeof(mlan_buffer));

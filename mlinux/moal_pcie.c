@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: GPL-2.0
 /** @file moal_pcie.c
  *
  *  @brief This file contains PCIE IF (interface) module
@@ -7,18 +6,27 @@
  *
  * Copyright 2008-2022, 2024-2026 NXP
  *
- * This software file (the File) is distributed by NXP
- * under the terms of the GNU General Public License Version 2, June 1991
- * (the License).  You may use, redistribute and/or modify the File in
- * accordance with the terms and conditions of the License, a copy of which
- * is available by writing to the Free Software Foundation, Inc.,
- * 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA or on the
- * worldwide web at http://www.gnu.org/licenses/old-licenses/gpl-2.0.txt.
+ * NXP CONFIDENTIAL
+ * The source code contained or described herein and all documents related to
+ * the source code (Materials) are owned by NXP, its
+ * suppliers and/or its licensors. Title to the Materials remains with NXP,
+ * its suppliers and/or its licensors. The Materials contain
+ * trade secrets and proprietary and confidential information of NXP, its
+ * suppliers and/or its licensors. The Materials are protected by worldwide
+ * copyright and trade secret laws and treaty provisions. No part of the
+ * Materials may be used, copied, reproduced, modified, published, uploaded,
+ * posted, transmitted, distributed, or disclosed in any way without NXP's prior
+ * express written permission.
  *
- * THE FILE IS DISTRIBUTED AS-IS, WITHOUT WARRANTY OF ANY KIND, AND THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY OR FITNESS FOR A PARTICULAR PURPOSE
- * ARE EXPRESSLY DISCLAIMED.  The License provides additional details about
- * this warranty disclaimer.
+ * No license under any patent, copyright, trade secret or other intellectual
+ * property right is granted to or conferred upon you by disclosure or delivery
+ * of the Materials, either expressly, by implication, inducement, estoppel or
+ * otherwise. Any license under such intellectual property rights must be
+ * express and approved by NXP in writing.
+ *
+ *  Alternatively, this software may be distributed under the terms of GPL v2.
+ *
+ *  SPDX-License-Identifier: GPL-2.0
  *
  */
 
@@ -29,6 +37,8 @@
  */
 
 #include <linux/firmware.h>
+/* pm_system_wakeup() */
+#include <linux/suspend.h>
 
 #if defined(STA_CFG80211) || defined(UAP_CFG80211)
 #include "moal_cfg80211.h"
@@ -827,6 +837,7 @@ static int woal_pcie_suspend(struct pci_dev *pdev, pm_message_t state)
 #endif
 	}
 	handle->suspend_fail = MFALSE;
+	handle->hs_irq_abort = MFALSE;
 	if (keep_power == 1) {
 		memset(&pm_info, 0, sizeof(pm_info));
 #define MAX_RETRY_NUM 8
@@ -887,7 +898,7 @@ static int woal_pcie_suspend(struct pci_dev *pdev, pm_message_t state)
 #endif /* LINUX_VERSION_CODE >= KERNEL_VERSION(3, 18, 0) */
 	} else if (!keep_power) {
 		handle->surprise_removed = MTRUE;
-		wifi_status = WIFI_STATUS_NOT_READY;
+		woal_adapter_status_write(handle, WIFI_STATUS_NOT_READY);
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(3, 18, 0)
 		woal_do_flr(handle, true, false);
 #endif
@@ -947,6 +958,7 @@ static int woal_pcie_resume(struct pci_dev *pdev)
 		goto done;
 	}
 	handle->is_suspended = MFALSE;
+	handle->hs_irq_abort = MFALSE;
 
 	if (moal_extflg_isset(handle, EXT_PM_KEEP_POWER))
 		keep_power = 1;
@@ -1202,7 +1214,7 @@ static void woal_pcie_reset_done(struct pci_dev *pdev)
 		if (woal_do_flr(ref_handle, false, true) == MLAN_STATUS_SUCCESS)
 			ref_handle->fw_reseting = MFALSE;
 	}
-	wifi_status = WIFI_STATUS_OK;
+	woal_adapter_status_write(handle, WIFI_STATUS_OK);
 	if (handle)
 		woal_send_auto_recovery_complete_event(handle);
 	LEAVE();
@@ -1282,7 +1294,7 @@ static void woal_pcie_reset_notify(struct pci_dev *pdev, bool prepare)
 			    MLAN_STATUS_SUCCESS)
 				ref_handle->fw_reseting = MFALSE;
 		}
-		wifi_status = WIFI_STATUS_OK;
+		woal_adapter_status_write(handle, WIFI_STATUS_OK);
 		if (handle)
 			woal_send_auto_recovery_complete_event(handle);
 	}
@@ -1448,8 +1460,35 @@ static irqreturn_t woal_pcie_interrupt(int irq, void *dev_id)
 		PRINTM(MINTR, "**\n");
 	else
 		PRINTM(MINTR, "*\n");
-	if (handle->is_suspended)
+	if (handle->is_suspended) {
 		PRINTM(MERROR, "Receive interrupt in hs_suspended\n");
+#if defined(CONFIG_PM_SLEEP)
+		/* FW only interrupts a suspended function after it left host
+		 * sleep (e.g. FW deactivated HS on RX while the link was still
+		 * in L0 and the other function was still suspending) or to wake
+		 * the host. RX is deferred while suspended, so abort the system
+		 * suspend now instead of sleeping with this function out of
+		 * host sleep. Harmless if the system is already resuming.
+		 * hs_irq_abort is only a de-dup flag: with MSI several IRQs can
+		 * hit this window, but one pm_system_wakeup() per suspend is
+		 * enough. It is cleared on suspend entry and in
+		 * woal_pcie_resume(), so the next suspend starts clean. */
+		if (!handle->hs_irq_abort) {
+			handle->hs_irq_abort = MTRUE;
+			PRINTM(MERROR,
+			       "IRQ while suspended, abort system suspend\n");
+			pm_system_wakeup();
+		}
+#endif
+	}
+
+	/* pmlan_adapter can be NULL during remove/suspend (!keep_power)
+	 * outside the FLR reset window; do not pass it to mlan_interrupt.
+	 */
+	if (!handle->pmlan_adapter) {
+		PRINTM(MINFO, "SKIP INTR: pmlan_adapter is NULL\n");
+		return IRQ_HANDLED;
+	}
 
 	ret = mlan_interrupt(0xffff, handle->pmlan_adapter);
 
@@ -1641,11 +1680,16 @@ static mlan_status woal_pcie_register_dev(moal_handle *handle)
 				break;
 			}
 		} else {
+			/* WSW-77899: pci_enable_msi() itself failed
+			 * (Seen with -EINVAL on i.MX95 under PCIe L1 substate
+			 * stress); Log the error and fall through to Legacy
+			 * INTx as before. Root Cause of the WARNINGs is being
+			 * investigated separately.
+			 */
 			PRINTM(MERROR, "pci_enable_msi failed: ret=%d\n", ret);
 		}
-		// follow through
-
 		fallthrough;
+
 	case PCIE_INT_MODE_LEGACY:
 		pcie_int_mode = PCIE_INT_MODE_LEGACY;
 		ret = request_irq(pdev->irq, woal_pcie_interrupt, IRQF_SHARED,
@@ -3230,8 +3274,9 @@ static void woal_pcie_work(struct work_struct *work)
 			if (handle->params.auto_fw_reload &
 			    AUTO_FW_RELOAD_PCIE_PDN_FROM_USERSPACE) {
 				woal_send_auto_recovery_failure_event(handle);
-				wifi_status = WIFI_STATUS_FW_RECOVERY_FAIL;
-				return;
+				woal_adapter_status_write(
+					handle, WIFI_STATUS_FW_RECOVERY_FAIL);
+				goto fail;
 			}
 		}
 	}
@@ -3248,8 +3293,9 @@ static void woal_pcie_work(struct work_struct *work)
 		if (woal_pcie_reset_fw(handle)) {
 			PRINTM(MERROR, "PCIe In-band Reset Fail\n");
 			woal_send_auto_recovery_failure_event(handle);
-			wifi_status = WIFI_STATUS_FW_RECOVERY_FAIL;
-			return;
+			woal_adapter_status_write(handle,
+						  WIFI_STATUS_FW_RECOVERY_FAIL);
+			goto fail;
 		}
 	}
 	handle->surprise_removed = MFALSE;
@@ -3261,8 +3307,8 @@ static void woal_pcie_work(struct work_struct *work)
 		handle->fw_reseting = MFALSE;
 	else {
 		handle = NULL;
-		wifi_status = WIFI_STATUS_FW_RECOVERY_FAIL;
-		return;
+		woal_adapter_status_write(handle, WIFI_STATUS_FW_RECOVERY_FAIL);
+		goto fail;
 	}
 	if (ref_handle) {
 		ref_handle->surprise_removed = MFALSE;
@@ -3274,12 +3320,21 @@ static void woal_pcie_work(struct work_struct *work)
 			ref_handle->fw_reseting = MFALSE;
 	}
 	card->work_flags = MFALSE;
-	wifi_status = WIFI_STATUS_OK;
+	woal_adapter_status_write(handle, WIFI_STATUS_OK);
 	woal_send_auto_recovery_complete_event(handle);
 	if (handle->ind_rst_gpiod)
 		PRINTM(MMSG, "========END OOB GPIO RESET===========\n");
 	else
 		PRINTM(MMSG, "========END IN-BAND RESET===========\n");
+	return;
+
+fail:
+	/* A failed recovery must still clear work_flags, otherwise
+	 * woal_pcie_card_reset()'s "if (!card->work_flags)" gate never
+	 * fires again and firmware auto-recovery is permanently disabled.
+	 * Use 'card' (valid since function entry); 'handle' may be NULL here.
+	 */
+	card->work_flags = MFALSE;
 	return;
 }
 

@@ -1,23 +1,31 @@
-// SPDX-License-Identifier: GPL-2.0
-/**  @file moal_proc.c
+/** @file moal_proc.c
  *
  * @brief This file contains functions for proc file.
  *
  *
  * Copyright 2008-2022, 2024, 2026 NXP
  *
- * This software file (the File) is distributed by NXP
- * under the terms of the GNU General Public License Version 2, June 1991
- * (the License).  You may use, redistribute and/or modify the File in
- * accordance with the terms and conditions of the License, a copy of which
- * is available by writing to the Free Software Foundation, Inc.,
- * 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA or on the
- * worldwide web at http://www.gnu.org/licenses/old-licenses/gpl-2.0.txt.
+ * NXP CONFIDENTIAL
+ * The source code contained or described herein and all documents related to
+ * the source code (Materials) are owned by NXP, its
+ * suppliers and/or its licensors. Title to the Materials remains with NXP,
+ * its suppliers and/or its licensors. The Materials contain
+ * trade secrets and proprietary and confidential information of NXP, its
+ * suppliers and/or its licensors. The Materials are protected by worldwide
+ * copyright and trade secret laws and treaty provisions. No part of the
+ * Materials may be used, copied, reproduced, modified, published, uploaded,
+ * posted, transmitted, distributed, or disclosed in any way without NXP's prior
+ * express written permission.
  *
- * THE FILE IS DISTRIBUTED AS-IS, WITHOUT WARRANTY OF ANY KIND, AND THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY OR FITNESS FOR A PARTICULAR PURPOSE
- * ARE EXPRESSLY DISCLAIMED.  The License provides additional details about
- * this warranty disclaimer.
+ * No license under any patent, copyright, trade secret or other intellectual
+ * property right is granted to or conferred upon you by disclosure or delivery
+ * of the Materials, either expressly, by implication, inducement, estoppel or
+ * otherwise. Any license under such intellectual property rights must be
+ * express and approved by NXP in writing.
+ *
+ *  Alternatively, this software may be distributed under the terms of GPL v2.
+ *
+ *  SPDX-License-Identifier: GPL-2.0
  *
  */
 
@@ -116,12 +124,19 @@ static int woal_info_proc_read(struct seq_file *sfp, void *data)
 
 	ENTER();
 
-	if (priv == NULL)
-		goto exit;
+	/* These null checks run before MODULE_GET; returning here (instead of
+	 * falling through to the MODULE_PUT at function end) avoids a
+	 * MODULE_PUT without a matching MODULE_GET. */
+	if (priv == NULL) {
+		LEAVE();
+		return 0;
+	}
 #ifdef STA_SUPPORT
 	handle = priv->phandle;
-	if (handle == NULL)
-		goto exit;
+	if (handle == NULL) {
+		LEAVE();
+		return 0;
+	}
 #endif
 
 	if (!MODULE_GET) {
@@ -367,7 +382,6 @@ static int woal_info_proc_read(struct seq_file *sfp, void *data)
 		   handle->tp_acnt.rx_paused_cnt);
 	seq_printf(sfp, "Rx rdptr full cnt   : %lu\n",
 		   handle->tp_acnt.rx_rdptr_full_cnt);
-exit:
 	LEAVE();
 	MODULE_PUT;
 	return 0;
@@ -661,6 +675,10 @@ static ssize_t woal_config_write(struct file *f, const char __user *buf,
 	if (handle->fw_reseting) {
 		PRINTM(MERROR,
 		       "Firmware reset in progress, ignore proc file write\n");
+		/* The module reference taken above has to be released on this
+		 * path as well, otherwise the driver can never be unloaded.
+		 */
+		MODULE_PUT;
 		LEAVE();
 		return -EINVAL;
 	}
@@ -669,11 +687,13 @@ static ssize_t woal_config_write(struct file *f, const char __user *buf,
 
 	if (!woal_secure_add(&count, 1, &tmp_count, TYPE_UINT32)) {
 		PRINTM(MERROR, "%s:count param overflow\n", __func__);
+		MODULE_PUT;
 		LEAVE();
 		return -EINVAL;
 	}
 	databuf = kzalloc(tmp_count, flag);
 	if (databuf == NULL) {
+		MODULE_PUT;
 		LEAVE();
 		return -ENOMEM;
 	}
@@ -687,8 +707,12 @@ static ssize_t woal_config_write(struct file *f, const char __user *buf,
 	}
 	databuf[count] = '\0';
 	line = databuf;
+	/* Advance past "<kw>" plus its separator only when a payload actually
+	 * follows; a bare keyword otherwise reads databuf[count+1] (OOB). */
+#define KW_SKIP(kw)                                                            \
+	(strlen(databuf) > strlen(kw) ? (strlen(kw) + 1) : strlen(kw))
 	if (!strncmp(databuf, "soft_reset", strlen("soft_reset"))) {
-		line += strlen("soft_reset") + 1;
+		line += KW_SKIP("soft_reset");
 		config_data = (t_u32)woal_string_to_number(line);
 		PRINTM(MINFO, "soft_reset: %d\n", (int)config_data);
 		if (woal_request_soft_reset(handle) == MLAN_STATUS_SUCCESS)
@@ -697,7 +721,7 @@ static ssize_t woal_config_write(struct file *f, const char __user *buf,
 			PRINTM(MERROR, "Could not perform soft reset\n");
 	}
 	if (!strncmp(databuf, "drv_mode", strlen("drv_mode"))) {
-		line += strlen("drv_mode") + 1;
+		line += KW_SKIP("drv_mode");
 		config_data = (t_u32)woal_string_to_number(line);
 		PRINTM(MINFO, "drv_mode: %d\n", (int)config_data);
 		if (config_data != (t_u32)handle->params.drv_mode)
@@ -782,7 +806,7 @@ static ssize_t woal_config_write(struct file *f, const char __user *buf,
 	}
 	if (!strncmp(databuf, "fw_reload", strlen("fw_reload"))) {
 		if (!strncmp(databuf, "fw_reload=", strlen("fw_reload="))) {
-			line += strlen("fw_reload") + 1;
+			line += KW_SKIP("fw_reload");
 			config_data = (t_u32)woal_string_to_number(line);
 		}
 #ifdef SDIO_MMC
@@ -793,31 +817,14 @@ static ssize_t woal_config_write(struct file *f, const char __user *buf,
 		ret = woal_request_fw_reload(handle, config_data);
 	}
 	if (!strncmp(databuf, "drop_point=", strlen("drop_point="))) {
-		line += strlen("drop_point") + 1;
+		line += KW_SKIP("drop_point");
 		/* line is assigned from databuf, which is checked for NULL
 		 * before use. Therefore, line is guaranteed to be non-NULL at
 		 * this point.
 		 */
 		// coverity[string_null:SUPPRESS]
 		config_data = (t_u32)woal_string_to_number(line);
-		if (config_data) {
-			handle->tp_acnt.on = 1;
-			handle->tp_acnt.drop_point = config_data;
-			if (handle->is_tp_acnt_timer_set == MFALSE) {
-				woal_initialize_timer(&handle->tp_acnt.timer,
-						      woal_tp_acnt_timer_func,
-						      handle);
-				handle->is_tp_acnt_timer_set = MTRUE;
-				woal_mod_timer(&handle->tp_acnt.timer, 1000);
-			}
-		} else {
-			if (handle->is_tp_acnt_timer_set) {
-				woal_cancel_timer(&handle->tp_acnt.timer);
-				handle->is_tp_acnt_timer_set = MFALSE;
-			}
-			memset((void *)&handle->tp_acnt, 0,
-			       sizeof(moal_tp_acnt_t));
-		}
+		woal_set_tp_acnt_state(handle, config_data, config_data);
 		priv = woal_get_priv(handle, MLAN_BSS_ROLE_ANY);
 		if (priv)
 			woal_set_tp_state(priv);
@@ -825,12 +832,12 @@ static ssize_t woal_config_write(struct file *f, const char __user *buf,
 		       handle->tp_acnt.drop_point);
 	}
 	if (!strncmp(databuf, "hssetpara=", strlen("hssetpara="))) {
-		line += strlen("hssetpara") + 1;
+		line += KW_SKIP("hssetpara");
 		PRINTM(MCMND, "hssetpara=%s\n", line);
 		woal_process_proc_hssetpara(handle, line);
 	}
 	if (!strncmp(databuf, "rf_test_mode", strlen("rf_test_mode"))) {
-		line += strlen("rf_test_mode") + 1;
+		line += KW_SKIP("rf_test_mode");
 		config_data = (t_u32)woal_string_to_number(line);
 		PRINTM(MINFO, "RF test mode: %d\n", (int)config_data);
 		if (config_data != (t_u32)handle->rf_test_mode)
@@ -839,32 +846,32 @@ static ssize_t woal_config_write(struct file *f, const char __user *buf,
 				PRINTM(MERROR, "Could not set RF test mode\n");
 	}
 	if (!strncmp(databuf, "tx_antenna", strlen("tx_antenna"))) {
-		line += strlen("tx_antenna") + 1;
+		line += KW_SKIP("tx_antenna");
 		config_data = (t_u32)woal_string_to_number(line);
 		cmd = MFG_CMD_TX_ANT;
 	}
 	if (!strncmp(databuf, "rx_antenna", strlen("rx_antenna"))) {
-		line += strlen("rx_antenna") + 1;
+		line += KW_SKIP("rx_antenna");
 		config_data = (t_u32)woal_string_to_number(line);
 		cmd = MFG_CMD_RX_ANT;
 	}
 	if (!strncmp(databuf, "radio_mode", strlen("radio_mode"))) {
-		line += strlen("radio_mode") + 1;
+		line += KW_SKIP("radio_mode");
 		config_data = (t_u32)woal_string_to_number(line);
 		cmd = MFG_CMD_RADIO_MODE_CFG;
 	}
 	if (!strncmp(databuf, "channel", strlen("channel"))) {
-		line += strlen("channel") + 1;
+		line += KW_SKIP("channel");
 		config_data = (t_u32)woal_string_to_number(line);
 		cmd = MFG_CMD_RF_CHAN;
 	}
 	if (!strncmp(databuf, "band", strlen("band"))) {
-		line += strlen("band") + 1;
+		line += KW_SKIP("band");
 		config_data = (t_u32)woal_string_to_number(line);
 		cmd = MFG_CMD_RF_BAND_AG;
 	}
 	if (!strncmp(databuf, "bw", strlen("bw"))) {
-		line += strlen("bw") + 1;
+		line += KW_SKIP("bw");
 		config_data = (t_u32)woal_string_to_number(line);
 		cmd = MFG_CMD_RF_CHANNELBW;
 	}
@@ -916,11 +923,12 @@ static ssize_t woal_config_write(struct file *f, const char __user *buf,
 		PRINTM(MERROR, "RF test mode is disabled\n");
 
 	if (!strncmp(databuf, "antcfg", strlen("antcfg"))) {
-		line += strlen("antcfg") + 1;
+		line += KW_SKIP("antcfg");
 		if (woal_priv_set_tx_rx_ant(handle, line) !=
 		    MLAN_STATUS_SUCCESS)
 			PRINTM(MERROR, "Could not set Antenna Diversity!!\n");
 	}
+#undef KW_SKIP
 done:
 	MODULE_PUT;
 	kfree(databuf);
@@ -1491,6 +1499,93 @@ static const struct file_operations ssu_dump_fops = {
 #endif
 #endif
 
+/*
+ *  @brief adapter status proc read function
+ *
+ *  @param sfp      pointer to seq_file structure
+ *  @param data
+ *
+ *  @return         number of output data
+ */
+static int woal_adapter_status_read(struct seq_file *sfp, void *data)
+{
+	moal_handle *handle = (moal_handle *)sfp->private;
+	ENTER();
+
+	if (!handle) {
+		PRINTM(MERROR, "handle is NULL\n");
+		LEAVE();
+		return 0;
+	}
+
+	if (!MODULE_GET) {
+		LEAVE();
+		return 0;
+	}
+
+	seq_printf(sfp, "%d\n", handle->adapter_status);
+
+	MODULE_PUT;
+	LEAVE();
+	return 0;
+}
+
+static int woal_adapter_status_proc_open(struct inode *inode, struct file *file)
+{
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 16, 0)
+	return single_open(file, woal_adapter_status_read, pde_data(inode));
+#elif LINUX_VERSION_CODE >= KERNEL_VERSION(3, 10, 0)
+	return single_open(file, woal_adapter_status_read, PDE_DATA(inode));
+#else
+	return single_open(file, woal_adapter_status_read, PDE(inode)->data);
+#endif
+}
+
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 6, 0)
+static const struct proc_ops adapter_status_proc_fops = {
+	.proc_open = woal_adapter_status_proc_open,
+	.proc_read = seq_read,
+	.proc_lseek = seq_lseek,
+	.proc_release = single_release,
+};
+#else
+static const struct file_operations adapter_status_proc_fops = {
+	.owner = THIS_MODULE,
+	.open = woal_adapter_status_proc_open,
+	.read = seq_read,
+	.llseek = seq_lseek,
+	.release = single_release,
+};
+#endif
+
+/**
+ *  @brief adapter status proc write function
+ *
+ *  @param sfp      pointer
+ *  @param data
+ *
+ *  @return         N/A
+ */
+void woal_adapter_status_write(moal_handle *handle, int status)
+{
+	ENTER();
+	wifi_status = status;
+	if (!handle) {
+		LEAVE();
+		return;
+	}
+
+	if (!MODULE_GET) {
+		LEAVE();
+		return;
+	}
+
+	handle->adapter_status = status;
+
+	MODULE_PUT;
+	LEAVE();
+}
+
 /**
  *  @brief wifi status proc read function
  *
@@ -1695,12 +1790,30 @@ void woal_proc_init(moal_handle *handle)
 		goto done;
 	}
 
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(2, 6, 26)
+	r = proc_create_data("wifi_status", S_IRUSR | S_IRGRP | S_IROTH,
+			     handle->proc_wlan, &adapter_status_proc_fops,
+			     handle);
+#else
+	r = create_proc_entry("wifi_status", S_IRUSR | S_IRGRP | S_IROTH,
+			      handle->proc_wlan)
+
+		if (r)
+	{
+		r->data = handle;
+		r->proc_fops = &adapter_status_proc_fops;
+	}
+#endif
+	if (!r)
+		PRINTM(MERROR, "Fail to create proc wifi_status\n");
+
 	moal_strncpy(config_proc_dir, "config", sizeof(config_proc_dir));
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(2, 6, 26)
-	r = proc_create_data(config_proc_dir, 0644, handle->proc_wlan,
-			     &config_proc_fops, handle);
+	r = proc_create_data(config_proc_dir, S_IRUSR | S_IWUSR,
+			     handle->proc_wlan, &config_proc_fops, handle);
 #else
-	r = create_proc_entry(config_proc_dir, 0644, handle->proc_wlan);
+	r = create_proc_entry(config_proc_dir, S_IRUSR | S_IWUSR,
+			      handle->proc_wlan);
 	if (r) {
 		r->data = handle;
 		r->proc_fops = &config_proc_fops;
@@ -1712,10 +1825,11 @@ void woal_proc_init(moal_handle *handle)
 #ifdef DUMP_TO_PROC
 	moal_strncpy(drv_dump_dir, "drv_dump", sizeof(drv_dump_dir));
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(2, 6, 26)
-	r = proc_create_data(drv_dump_dir, 0644, handle->proc_wlan,
+	r = proc_create_data(drv_dump_dir, S_IRUSR | S_IWUSR, handle->proc_wlan,
 			     &drv_dump_fops, handle);
 #else
-	r = create_proc_entry(drv_dump_dir, 0644, handle->proc_wlan);
+	r = create_proc_entry(drv_dump_dir, S_IRUSR | S_IWUSR,
+			      handle->proc_wlan);
 	if (r) {
 		r->data = handle;
 		r->proc_fops = &drv_dump_fops;
@@ -1726,10 +1840,11 @@ void woal_proc_init(moal_handle *handle)
 
 	moal_strncpy(fw_dump_dir, "fw_dump", sizeof(fw_dump_dir));
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(2, 6, 26)
-	r = proc_create_data(fw_dump_dir, 0644, handle->proc_wlan,
+	r = proc_create_data(fw_dump_dir, S_IRUSR | S_IWUSR, handle->proc_wlan,
 			     &fw_dump_fops, handle);
 #else
-	r = create_proc_entry(fw_dump_dir, 0644, handle->proc_wlan);
+	r = create_proc_entry(fw_dump_dir, S_IRUSR | S_IWUSR,
+			      handle->proc_wlan);
 	if (r) {
 		r->data = handle;
 		r->proc_fops = &fw_dump_fops;
@@ -1741,10 +1856,11 @@ void woal_proc_init(moal_handle *handle)
 #if defined(PCIE)
 	moal_strncpy(ssu_dump_dir, "ssu_dump", sizeof(ssu_dump_dir));
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(2, 6, 26)
-	r = proc_create_data(ssu_dump_dir, 0644, handle->proc_wlan,
+	r = proc_create_data(ssu_dump_dir, S_IRUSR | S_IWUSR, handle->proc_wlan,
 			     &ssu_dump_fops, handle);
 #else
-	r = create_proc_entry(ssu_dump_dir, 0644, handle->proc_wlan);
+	r = create_proc_entry(ssu_dump_dir, S_IRUSR | S_IWUSR,
+			      handle->proc_wlan);
 	if (r) {
 		r->data = handle;
 		r->proc_fops = &ssu_dump_fops;
@@ -1781,6 +1897,10 @@ void woal_proc_exit(moal_handle *handle)
 
 	PRINTM(MINFO, "Remove Proc Interface %s\n", handle->proc_wlan_name);
 	if (handle->proc_wlan) {
+		/* remove /proc/mwlan/adapterX/wifi_status created in
+		 * woal_proc_init() before removing the adapter directory
+		 */
+		remove_proc_entry(STATUS_PROC, handle->proc_wlan);
 		moal_strncpy(config_proc_dir, "config",
 			     sizeof(config_proc_dir));
 		remove_proc_entry(config_proc_dir, handle->proc_wlan);

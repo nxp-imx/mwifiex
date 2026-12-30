@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: GPL-2.0
 /** @file moal_ioctl.c
  *
  * @brief This file contains ioctl function to MLAN
@@ -6,18 +5,27 @@
  *
  * Copyright 2008-2026 NXP
  *
- * This software file (the File) is distributed by NXP
- * under the terms of the GNU General Public License Version 2, June 1991
- * (the License).  You may use, redistribute and/or modify the File in
- * accordance with the terms and conditions of the License, a copy of which
- * is available by writing to the Free Software Foundation, Inc.,
- * 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA or on the
- * worldwide web at http://www.gnu.org/licenses/old-licenses/gpl-2.0.txt.
+ * NXP CONFIDENTIAL
+ * The source code contained or described herein and all documents related to
+ * the source code (Materials) are owned by NXP, its
+ * suppliers and/or its licensors. Title to the Materials remains with NXP,
+ * its suppliers and/or its licensors. The Materials contain
+ * trade secrets and proprietary and confidential information of NXP, its
+ * suppliers and/or its licensors. The Materials are protected by worldwide
+ * copyright and trade secret laws and treaty provisions. No part of the
+ * Materials may be used, copied, reproduced, modified, published, uploaded,
+ * posted, transmitted, distributed, or disclosed in any way without NXP's prior
+ * express written permission.
  *
- * THE FILE IS DISTRIBUTED AS-IS, WITHOUT WARRANTY OF ANY KIND, AND THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY OR FITNESS FOR A PARTICULAR PURPOSE
- * ARE EXPRESSLY DISCLAIMED.  The License provides additional details about
- * this warranty disclaimer.
+ * No license under any patent, copyright, trade secret or other intellectual
+ * property right is granted to or conferred upon you by disclosure or delivery
+ * of the Materials, either expressly, by implication, inducement, estoppel or
+ * otherwise. Any license under such intellectual property rights must be
+ * express and approved by NXP in writing.
+ *
+ *  Alternatively, this software may be distributed under the terms of GPL v2.
+ *
+ *  SPDX-License-Identifier: GPL-2.0
  *
  */
 
@@ -2924,6 +2932,10 @@ int woal_send_mon_if_packet(struct net_device *dev, struct ifreq *req)
 		goto done;
 	}
 
+	/* req->ifr_data is kernel memory: the only caller of this function,
+	 * woal_mon_hard_start_xmit(), kmallocs it and fills it in. It is not a
+	 * user pointer, so copy_from_user() must not be used here.
+	 */
 	moal_memcpy_ext(NULL, &packet_len, req->ifr_data, sizeof(packet_len),
 			sizeof(packet_len));
 #define PACKET_HEADER_LEN 8
@@ -3470,15 +3482,24 @@ static mlan_status woal_set_ipv6_ra_offload(moal_handle *handle, t_u8 enable)
 	req->action = MLAN_ACT_SET;
 
 	misc->param.ipv6_ra_offload.enable = enable;
-	misc->param.ipv6_ra_offload.ipv6_addrs_count = priv->ipv6count;
+	/* The interface keeps an unbounded list of addresses and an eight-bit
+	 * counter, while the firmware stores only MAX_IPV6_RA_OFFLOAD_ADDR of
+	 * them. Bound both the declared count and the fill loop by that.
+	 */
+	misc->param.ipv6_ra_offload.ipv6_addrs_count =
+		MIN(priv->ipv6count, MAX_IPV6_RA_OFFLOAD_ADDR);
 	spin_lock_irqsave(&priv->ipv6addr_lock, flags);
 	ipv6_ra = misc->param.ipv6_ra_offload.ipv6_addrs;
+	i = 0;
 	// Coverity violation raised for kernel's API
 	// coverity[cert_arr39_c_violation:SUPPRESS]
 	list_for_each_entry (ipv6_entry, &priv->ipv6_addrses, link) {
+		if (i >= MAX_IPV6_RA_OFFLOAD_ADDR)
+			break;
 		moal_memcpy_ext(priv->phandle, ipv6_ra, ipv6_entry->ipv6_addr,
 				IPADDR_LEN, IPADDR_LEN);
 		ipv6_ra += IPADDR_LEN;
+		i++;
 	}
 	spin_unlock_irqrestore(&priv->ipv6addr_lock, flags);
 
@@ -3680,6 +3701,7 @@ done:
  *  @return               MLAN_STATUS_SUCCESS/MLAN_STATUS_PENDING -- success,
  * otherwise fail
  */
+// coverity[HIS_LEVEL:SUPPRESS]
 static mlan_status woal_set_auto_arp(moal_handle *handle, t_u8 enable)
 {
 	mlan_status ret = MLAN_STATUS_SUCCESS;
@@ -3694,6 +3716,15 @@ static mlan_status woal_set_auto_arp(moal_handle *handle, t_u8 enable)
 	memset(&ipaddr_cfg, 0, sizeof(ipaddr_cfg));
 	for (i = 0; i < handle->priv_num && (priv = handle->priv[i]); i++) {
 		if (priv && priv->ip_addr_type != IPADDR_TYPE_NONE) {
+			/* There can be more addressed interfaces than the
+			 * MAX_IPADDR entries this array holds.
+			 */
+			if (ipaddr_cfg.ip_addr_num >= MAX_IPADDR) {
+				PRINTM(MERROR,
+				       "More than %d addressed interfaces, ignoring the rest\n",
+				       MAX_IPADDR);
+				break;
+			}
 			moal_memcpy_ext(
 				handle,
 				ipaddr_cfg.ip_addr[ipaddr_cfg.ip_addr_num],
@@ -3746,6 +3777,7 @@ done:
  *  @return               MLAN_STATUS_SUCCESS/MLAN_STATUS_PENDING -- success,
  * otherwise fail
  */
+// coverity[HIS_LEVEL:SUPPRESS]
 mlan_status woal_set_auto_arp_ext(moal_handle *handle, t_u8 enable)
 {
 	mlan_status ret = MLAN_STATUS_SUCCESS;
@@ -3763,6 +3795,16 @@ mlan_status woal_set_auto_arp_ext(moal_handle *handle, t_u8 enable)
 	memset(&mef_cfg, 0, sizeof(mef_cfg));
 	for (i = 0; i < handle->priv_num && (priv = handle->priv[i]); i++) {
 		if (priv && priv->ip_addr_type != IPADDR_TYPE_NONE) {
+			/* The loop runs over every interface, of which there
+			 * can be more than the MAX_IPADDR entries this array
+			 * holds.
+			 */
+			if (ip_addr_num >= MAX_IPADDR) {
+				PRINTM(MERROR,
+				       "More than %d addressed interfaces, ignoring the rest\n",
+				       MAX_IPADDR);
+				break;
+			}
 			moal_memcpy_ext(handle, ip_addr[ip_addr_num],
 					priv->ip_addr, IPADDR_LEN, IPADDR_LEN);
 			ip_addr_num++;
@@ -7091,17 +7133,24 @@ mlan_status woal_set_fils_ip_cfg(moal_private *priv, char *data)
 		}
 
 		if (!strncmp(opt, FILS_COUNT_STR, strlen(FILS_COUNT_STR))) {
-			maxClients = ip_cfg.maxClients;
 			if (woal_atoi(&maxClients, end) !=
 			    MLAN_STATUS_SUCCESS) {
 				LEAVE();
 				return -EINVAL;
 			}
+			/* Store the parsed value back into the config. */
+			ip_cfg.maxClients = maxClients;
 			continue;
 		}
 
-		/* Parse and store the IP address */
-		in4_pton(end, strlen(end), ip, ' ', NULL);
+		/* Parse and store the IP address; reject a malformed address
+		 * so uninitialized stack bytes are never sent to FW. */
+		memset(ip, 0, sizeof(ip));
+		if (in4_pton(end, strlen(end), ip, ' ', NULL) != 1) {
+			PRINTM(MERROR, "Invalid IPv4 address\n");
+			LEAVE();
+			return -EINVAL;
+		}
 
 		ip_address =
 			ip[3] | (ip[2] << 8) | (ip[1] << 16) | (ip[0] << 24);
@@ -8598,6 +8647,13 @@ static int parse_radio_mode_string(const char *s, size_t len,
 		return -ENOMEM;
 	}
 
+	/* Guard against a size_t underflow (and the resulting source
+	 * over-read) when the caller string is shorter than the prefix. */
+	if (len <= strlen("radio_mode=")) {
+		kfree(string);
+		LEAVE();
+		return -EINVAL;
+	}
 	copy_len = MIN(len - strlen("radio_mode="), RADIO_MODE_STR_LEN - 1);
 	moal_memcpy_ext(NULL, string, s + strlen("radio_mode="), copy_len,
 			copy_len);

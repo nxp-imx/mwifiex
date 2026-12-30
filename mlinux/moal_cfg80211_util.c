@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: GPL-2.0
 /** @file moal_cfg80211_util.c
  *
  * @brief This file contains the functions for CFG80211 vendor.
@@ -6,18 +5,27 @@
  *
  * Copyright 2015-2022, 2024-2026 NXP
  *
- * This software file (the File) is distributed by NXP
- * under the terms of the GNU General Public License Version 2, June 1991
- * (the License).  You may use, redistribute and/or modify the File in
- * accordance with the terms and conditions of the License, a copy of which
- * is available by writing to the Free Software Foundation, Inc.,
- * 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA or on the
- * worldwide web at http://www.gnu.org/licenses/old-licenses/gpl-2.0.txt.
+ * NXP CONFIDENTIAL
+ * The source code contained or described herein and all documents related to
+ * the source code (Materials) are owned by NXP, its
+ * suppliers and/or its licensors. Title to the Materials remains with NXP,
+ * its suppliers and/or its licensors. The Materials contain
+ * trade secrets and proprietary and confidential information of NXP, its
+ * suppliers and/or its licensors. The Materials are protected by worldwide
+ * copyright and trade secret laws and treaty provisions. No part of the
+ * Materials may be used, copied, reproduced, modified, published, uploaded,
+ * posted, transmitted, distributed, or disclosed in any way without NXP's prior
+ * express written permission.
  *
- * THE FILE IS DISTRIBUTED AS-IS, WITHOUT WARRANTY OF ANY KIND, AND THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY OR FITNESS FOR A PARTICULAR PURPOSE
- * ARE EXPRESSLY DISCLAIMED.  The License provides additional details about
- * this warranty disclaimer.
+ * No license under any patent, copyright, trade secret or other intellectual
+ * property right is granted to or conferred upon you by disclosure or delivery
+ * of the Materials, either expressly, by implication, inducement, estoppel or
+ * otherwise. Any license under such intellectual property rights must be
+ * express and approved by NXP in writing.
+ *
+ *  Alternatively, this software may be distributed under the terms of GPL v2.
+ *
+ *  SPDX-License-Identifier: GPL-2.0
  *
  */
 
@@ -184,8 +192,10 @@ static const struct nla_policy
 };
 
 #define MAX_APF_SIZE 8192u
-static const struct nla_policy
-	woal_packet_filter_policy[ATTR_PACKET_FILTER_MAX_LEN] = {
+static const struct
+	/* Must be sized to match .maxattr (ATTR_PACKET_FILTER_MAX) so the
+	 * nl80211 core never indexes past the array. */
+	nla_policy woal_packet_filter_policy[ATTR_PACKET_FILTER_MAX + 1] = {
 		[ATTR_PACKET_FILTER_TOTAL_LENGTH] = {.type = NLA_U32},
 		[ATTR_PACKET_FILTER_PROGRAM] = {.type = NLA_BINARY,
 						.len = MAX_APF_SIZE},
@@ -2563,11 +2573,29 @@ static int woal_deinit_packet_filter(moal_private *priv)
 	pkt_filter->state = PACKET_FILTER_STATE_INIT;
 	spin_unlock_irqrestore(&pkt_filter->lock, flags);
 
-	vfree(pkt_filter);
-	/* packet_filter is cleared after deinitialization and free, with no
-	 * expected concurrent access, making locking unnecessary */
+	/* Publish the NULL before freeing, not after: RX and vendor command
+	 * paths read priv->packet_filter without holding a lock, so the
+	 * previous order left a window where they could still observe and
+	 * dereference the pointer after vfree(). Ordering it this way means a
+	 * racing reader sees NULL and bails out instead of following a
+	 * dangling pointer.
+	 *
+	 * A narrower window remains and is deliberately left open here: a
+	 * reader that already sampled the pointer before this store can still
+	 * use it while vfree() runs. It cannot be closed locally, because
+	 * pkt_filter->lock lives inside the object being freed and therefore
+	 * cannot guard its own lifetime. A proper fix needs a priv-level lock
+	 * or RCU around the pointer, which would also touch the RX hot path in
+	 * woal_filter_packet(); that is a separate design change.
+	 *
+	 * WRITE_ONCE() keeps the compiler from sinking or splitting the store,
+	 * so a concurrent unlocked reader cannot observe the pointer after
+	 * vfree() has started. It is not a full barrier, which is all the
+	 * remaining window above would require.
+	 */
 	// coverity[LOCK_EVASION:SUPPRESS]
-	priv->packet_filter = NULL;
+	WRITE_ONCE(priv->packet_filter, NULL);
+	vfree(pkt_filter);
 
 	/* Free APF context (allocated in set/get capability paths) */
 	if (priv->apf) {
@@ -2604,6 +2632,7 @@ static int woal_cfg80211_subcmd_set_packet_filter(struct wiphy *wiphy,
 	packet_filter *pkt_filter = NULL;
 	t_u32 packet_filter_len = 0;
 	unsigned long flags;
+	unsigned long flags_ctx;
 	const void *prog_str = NULL;
 	size_t prog_str_len = 0;
 	t_u8 *apf_bin = NULL;
@@ -2677,8 +2706,13 @@ static int woal_cfg80211_subcmd_set_packet_filter(struct wiphy *wiphy,
 				ret = -EINVAL;
 				goto done;
 			}
-			/* Allocate temp buffer for program bytes */
-			apf_bin = kmalloc(apf_len, GFP_KERNEL);
+			/* Allocate temp buffer for program bytes.
+			 * pkt_filter->lock is held with IRQs
+			 * disabled here, so GFP_KERNEL would be a
+			 * sleep-in-atomic context violation; use
+			 * GFP_ATOMIC.
+			 */
+			apf_bin = kmalloc(apf_len, GFP_ATOMIC);
 			if (!apf_bin) {
 				spin_unlock_irqrestore(&pkt_filter->lock,
 						       flags);
@@ -2703,7 +2737,12 @@ static int woal_cfg80211_subcmd_set_packet_filter(struct wiphy *wiphy,
 			if (apf_len > ctx->ram_len)
 				apf_len = ctx->ram_len;
 
-			spin_lock_irqsave(&ctx->lock, flags);
+			/* Use a distinct flags var for the nested lock;
+			 * reusing the outer 'flags' would clobber the
+			 * saved IRQ state and leave hard IRQs disabled
+			 * after the outer restore.
+			 */
+			spin_lock_irqsave(&ctx->lock, flags_ctx);
 
 			/* overwrite only prefix [0..apf_len) */
 			memcpy(ctx->ram, apf_bin, apf_len);
@@ -2719,7 +2758,7 @@ static int woal_cfg80211_subcmd_set_packet_filter(struct wiphy *wiphy,
 			 * tmp copies */
 			ctx->gen++;
 
-			spin_unlock_irqrestore(&ctx->lock, flags);
+			spin_unlock_irqrestore(&ctx->lock, flags_ctx);
 
 			/* Initialize v4-visible mirror slots immediately so CTS
 			 * can read them without needing a packet to be
@@ -3043,6 +3082,17 @@ static u16 apf_icmpv6_csum(const u8 *pkt, u32 len)
 	u16 plen = (ip6[4] << 8) | ip6[5];
 	u32 sum = 0;
 	int i;
+	u32 icmp_avail;
+
+	/* plen is attacker-influenced (APF program writes tx_buf). Bound the
+	 * ICMPv6 payload walk to the bytes actually present in the buffer so
+	 * it cannot read up to ~64 KB past tx_buf.
+	 */
+	if (len < ETH_HLEN + 40)
+		return 0;
+	icmp_avail = len - (ETH_HLEN + 40);
+	if (plen > icmp_avail)
+		plen = (u16)icmp_avail;
 
 	/* pseudoheader: src(16)+dst(16)+len(4)+zero(3)+nh(1) */
 	for (i = 8; i < 40; i += 2)
@@ -3278,6 +3328,18 @@ static int apf_v6_exec(struct apf_v6_ctx *c)
 				 * ---- */
 				case PASSDROP_OPCODE:
 					if (imm) {
+						/* The product below is computed
+						 * in 32 bits and wraps for a
+						 * large operand, which lets the
+						 * check pass and the counter be
+						 * written at an arbitrary
+						 * offset. Bound the operand
+						 * itself first, the way the
+						 * wide load and store opcodes
+						 * in this interpreter already
+						 * do.
+						 */
+						V6_ASSERT_RET(imm <= 0xFFFF);
 						V6_ASSERT_RET(4u * imm <=
 							      c->ram_len);
 						counter[-(t_s32)imm]++;
@@ -4890,6 +4952,7 @@ static void woal_print_scancfg_params(mlan_ds_scan *scan)
  *
  * @return      0: success  -1: fail
  */
+// coverity[HIS_VOCF:SUPPRESS]
 static int woal_parse_vendor_cmd_attributes(t_u8 *data, t_u32 data_len,
 					    t_u32 *user_buff, t_u32 buff_len,
 					    t_u16 *user_data_len)
@@ -4903,6 +4966,11 @@ static int woal_parse_vendor_cmd_attributes(t_u8 *data, t_u32 data_len,
 
 		attr_len = (t_u8) * (data + i);
 		++i;
+		if ((i + attr_len) > data_len) {
+			PRINTM(MERROR, "\nIn parse_args: attr_len overflow\n");
+			*user_data_len = 0;
+			return -1;
+		}
 		if (attr_len > 0) {
 			t_u8 k = 0;
 
@@ -5149,7 +5217,7 @@ woal_memcpy_user_intarray_to_struct(moal_handle *phandle, void *dest_struct,
 	if (!dest_struct || !src_data)
 		PRINTM(MERROR, "dest/src pointer is null\n");
 
-	for (i = 0; (layout[i] > 0 && i < src_data_len); ++i) {
+	for (i = 0; (i < src_data_len && layout[i] > 0); ++i) {
 		moal_memcpy_ext(phandle, dest, src_data, layout[i], layout[i]);
 		dest += layout[i];
 		if (layout[i] > sizeof(t_u32)) {
@@ -5187,7 +5255,7 @@ woal_memcpy_struct_to_user_intarray(moal_handle *phandle, t_u32 *dest_data,
 	if (!dest_data || !src_struct)
 		PRINTM(MERROR, "dest/src pointer is null\n");
 
-	for (i = 0; (layout[i] > 0 && i < dest_data_len); ++i) {
+	for (i = 0; (i < dest_data_len && layout[i] > 0); ++i) {
 		moal_memcpy_ext(phandle, dest_data, src, layout[i], layout[i]);
 		src += layout[i];
 		if (layout[i] > sizeof(t_u32)) {
@@ -5470,6 +5538,20 @@ static int woal_cfg80211_subcmd_hostcmd(struct wiphy *wiphy,
 	req->req_id = MLAN_IOCTL_MISC_CFG;
 	req->action = action;
 	misc_cfg->param.hostcmd.len = woal_le16_to_cpu(cmd_info.size);
+
+	/* cmd_info.size is firmware-command length taken from inside the
+	 * netlink attribute. Guard against it exceeding either the bytes
+	 * actually provided in the attribute (over-read of a shorter buffer)
+	 * or the command buffer size (over-read of the source data).
+	 */
+	if (misc_cfg->param.hostcmd.len > (t_u16)len ||
+	    misc_cfg->param.hostcmd.len > MRVDRV_SIZE_OF_CMD_BUFFER) {
+		PRINTM(MERROR,
+		       "vendor cmd: Invalid hostcmd size=%d, attr len=%d\n",
+		       misc_cfg->param.hostcmd.len, len);
+		ret = -EINVAL;
+		goto done;
+	}
 
 	/* Copy the entire command data into hostcmd cmd buffer */
 	moal_memcpy_ext(priv->phandle, misc_cfg->param.hostcmd.cmd, data_buff,
@@ -6382,6 +6464,10 @@ static int woal_cfg80211_subcmd_set_scan_band(struct wiphy *wiphy,
 		ret = -EFAULT;
 		goto done;
 	}
+	if (nla_len(tb_vendor[ATTR_SCAN_BAND_SET]) < (int)sizeof(u8)) {
+		PRINTM(MERROR, "%s: ATTR_SCAN_BAND_SET too short\n", __func__);
+		return -EINVAL;
+	}
 	priv->scan_setband_mask =
 		*(u8 *)nla_data(tb_vendor[ATTR_SCAN_BAND_SET]);
 	PRINTM(MMSG,
@@ -6596,8 +6682,13 @@ int woal_mkeep_alive_vendor_event(moal_private *priv,
 		goto done;
 	}
 	len = mkeep_alive->pkt_len;
+	/* pkt_len is firmware-supplied; clamp to the source packet buffer so
+	 * the nla_put below does not read past mkeep_alive->packet[].
+	 */
+	if (len > sizeof(mkeep_alive->packet))
+		len = sizeof(mkeep_alive->packet);
 
-	/**allocate skb*/
+		/**allocate skb*/
 #if KERNEL_VERSION(4, 1, 0) <= CFG80211_VERSION_CODE
 	skb = cfg80211_vendor_event_alloc(wiphy, priv->wdev, len + 50,
 #else
@@ -7773,7 +7864,18 @@ mlan_status woal_cfg80211_event_rtt_result(moal_private *priv, t_u8 *data,
 	event_left_len--;
 
 	while (event_left_len > sizeof(wifi_rtt_result_element)) {
+		// rtt_result_elem->len validation done below.
+		//  coverity[integer_overflow:SUPPRESS]
 		rtt_result_elem = (wifi_rtt_result_element *)pos;
+
+		if (rtt_result_elem->len == 0 ||
+		    rtt_result_elem->len > (event_left_len -
+					    sizeof(wifi_rtt_result_element))) {
+			PRINTM(MERROR,
+			       "%s: invalid rtt_result_elem->len=%u, event_left_len=%u\n",
+			       __func__, rtt_result_elem->len, event_left_len);
+			break;
+		}
 
 		nla_put(skb, ATTR_RTT_RESULT_FULL, rtt_result_elem->len,
 			rtt_result_elem->data);
@@ -8979,6 +9081,7 @@ done:
  *
  * @return      0: success  -1: fail
  */
+// coverity[HIS_STMT:SUPPRESS]
 static int woal_cfg80211_subcmd_rtt_set_lci(struct wiphy *wiphy,
 					    struct wireless_dev *wdev,
 					    const void *data, int len)
@@ -9008,6 +9111,12 @@ static int woal_cfg80211_subcmd_rtt_set_lci(struct wiphy *wiphy,
 	if (!tb[ATTR_RTT_LCI_INFO]) {
 		PRINTM(MERROR, "%s: null attr: tb[ATTR_RTT_LCI_INFO]=%p\n",
 		       __func__, tb[ATTR_RTT_LCI_INFO]);
+		err = -EINVAL;
+		goto done;
+	}
+	if (nla_len(tb[ATTR_RTT_LCI_INFO]) < (int)sizeof(*lci_info)) {
+		PRINTM(MERROR, "%s: invalid ATTR_RTT_LCI_INFO len=%d\n",
+		       __func__, nla_len(tb[ATTR_RTT_LCI_INFO]));
 		err = -EINVAL;
 		goto done;
 	}
@@ -9050,6 +9159,7 @@ done:
  *
  * @return      0: success  -1: fail
  */
+// coverity[HIS_STMT:SUPPRESS]
 static int woal_cfg80211_subcmd_rtt_set_lcr(struct wiphy *wiphy,
 					    struct wireless_dev *wdev,
 					    const void *data, int len)
@@ -9079,6 +9189,12 @@ static int woal_cfg80211_subcmd_rtt_set_lcr(struct wiphy *wiphy,
 	if (!tb[ATTR_RTT_LCR_INFO]) {
 		PRINTM(MERROR, "%s: null attr: tb[ATTR_RTT_LCR_INFO]=%p\n",
 		       __func__, tb[ATTR_RTT_LCR_INFO]);
+		err = -EINVAL;
+		goto done;
+	}
+	if (nla_len(tb[ATTR_RTT_LCR_INFO]) < (int)sizeof(*lcr_info)) {
+		PRINTM(MERROR, "%s: invalid ATTR_RTT_LCR_INFO len=%d\n",
+		       __func__, nla_len(tb[ATTR_RTT_LCR_INFO]));
 		err = -EINVAL;
 		goto done;
 	}
@@ -9162,6 +9278,13 @@ static int woal_cfg80211_subcmd_set_csi(struct wiphy *wiphy,
 		);
 		if (!tb_vendor[ATTR_CSI_CONFIG]) {
 			ret = -EFAULT;
+			goto done;
+		}
+		if (nla_len(tb_vendor[ATTR_CSI_CONFIG]) <
+		    (int)sizeof(mlan_ds_csi_params)) {
+			PRINTM(MERROR, "%s: invalid ATTR_CSI_CONFIG len=%d\n",
+			       __func__, nla_len(tb_vendor[ATTR_CSI_CONFIG]));
+			ret = -EINVAL;
 			goto done;
 		}
 		moal_memcpy_ext(priv->phandle, &cfg->param.csi_params,
@@ -10287,11 +10410,14 @@ static t_u16 extractNumericVal(char *str, t_u32 str_len, char *substr,
 	 * operation */
 	// coverity[misra_c_2012_rule_21_13_violation:SUPPRESS]
 	// coverity[overflow_sink:SUPPRESS]
-	while ((j < str_len) && (findStr[j] != '\0') && isdigit(findStr[j])) {
-		/* Loop bounds protected by str_len check and isdigit()
-		 * validation. Buffer overflow prevented by result[6] sizing for
-		 * maximum expected value
+	while ((j < str_len) && (findStr[j] != '\0') && isdigit(findStr[j]) &&
+	       (i < (sizeof(result) - 1))) {
+		/* The index is bounded by the size of result above, so a long
+		 * run of digits in the configuration string stops at the end
+		 * of the buffer instead of writing past it. The terminator
+		 * below then always lands inside the buffer as well.
 		 */
+		// coverity[integer_overflow:SUPPRESS]
 		// coverity[overflow_sink:SUPPRESS]
 		result[i++] = findStr[j];
 		j++;

@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: GPL-2.0
 /** @file mlan_sta_rx.c
  *
  *  @brief This file contains the handling of RX in MLAN
@@ -7,18 +6,28 @@
  *
  *  Copyright 2008-2022, 2024, 2026 NXP
  *
- *  This software file (the File) is distributed by NXP
- *  under the terms of the GNU General Public License Version 2, June 1991
- *  (the License).  You may use, redistribute and/or modify the File in
- *  accordance with the terms and conditions of the License, a copy of which
- *  is available by writing to the Free Software Foundation, Inc.,
- *  51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA or on the
- *  worldwide web at http://www.gnu.org/licenses/old-licenses/gpl-2.0.txt.
+ *  NXP CONFIDENTIAL
+ *  The source code contained or described herein and all documents related to
+ *  the source code (Materials) are owned by NXP, its
+ *  suppliers and/or its licensors. Title to the Materials remains with NXP,
+ *  its suppliers and/or its licensors. The Materials contain
+ *  trade secrets and proprietary and confidential information of NXP, its
+ *  suppliers and/or its licensors. The Materials are protected by worldwide
+ *  copyright and trade secret laws and treaty provisions. No part of the
+ *  Materials may be used, copied, reproduced, modified, published, uploaded,
+ *  posted, transmitted, distributed, or disclosed in any way without NXP's
+ *  prior express written permission.
  *
- *  THE FILE IS DISTRIBUTED AS-IS, WITHOUT WARRANTY OF ANY KIND, AND THE
- *  IMPLIED WARRANTIES OF MERCHANTABILITY OR FITNESS FOR A PARTICULAR PURPOSE
- *  ARE EXPRESSLY DISCLAIMED.  The License provides additional details about
- *  this warranty disclaimer.
+ *  No license under any patent, copyright, trade secret or other intellectual
+ *  property right is granted to or conferred upon you by disclosure or delivery
+ *  of the Materials, either expressly, by implication, inducement, estoppel or
+ *  otherwise. Any license under such intellectual property rights must be
+ *  express and approved by NXP in writing.
+ *
+ *  Alternatively, this software may be distributed under the terms of GPL v2.
+ *
+ *  SPDX-License-Identifier: GPL-2.0
+ *
  *
  */
 
@@ -456,9 +465,11 @@ void wlan_rxpdinfo_to_radiotapinfo(pmlan_private priv, RxPD *prx_pd,
 		rt_info_tmp.rate_info.rate_info =
 			(ldpc << 5) | (format << 3) | (bw << 1) | gi;
 	rt_info_tmp.rate_info.bitrate =
-		wlan_index_to_data_rate(priv->adapter, prx_pd->rx_rate,
-					prx_pd->rate_info, ext_rate_info,
-					ext_rate_info & MBIT(6));
+		(t_u16)(wlan_index_to_data_rate(priv->adapter, prx_pd->rx_rate,
+						prx_pd->rate_info,
+						ext_rate_info,
+						ext_rate_info & MBIT(6)) /
+			RADIOTAP_RATE_UNIT_KBPS);
 
 	if (prx_pd->flags & RXPD_FLAG_EXTRA_HEADER)
 		memcpy_ext(priv->adapter, &rt_info_tmp.extra_info,
@@ -536,13 +547,15 @@ mlan_status wlan_process_rx_packet(pmlan_adapter pmadapter, pmlan_buffer pmbuf)
 	HEXDUMP("RX Data: Src", prx_pkt->eth803_hdr.src_addr,
 		sizeof(prx_pkt->eth803_hdr.src_addr));
 
+	/* Use Eth803Hdr_t as minimum size; BAR packets have no Rfc1042 header
+	 */
 	if (prx_pd->rx_pkt_offset < Rx_PD_SIZEOF(pmadapter) ||
-	    ((t_u32)prx_pd->rx_pkt_offset + sizeof(RxPacketHdr_t)) >
+	    ((t_u32)prx_pd->rx_pkt_offset + sizeof(Eth803Hdr_t)) >
 		    (t_u32)pmbuf->data_len) {
 		PRINTM(MERROR,
-		       "STA Rx drop: invalid pkt len=%d, rx_pkt_offset=%d, rx_pkt_length=%d\n",
+		       "STA Rx drop: invalid pkt len=%d, rx_pkt_offset=%d, rx_pkt_length=%d, rx_pkt_type=0x%x\n",
 		       pmbuf->data_len, prx_pd->rx_pkt_offset,
-		       prx_pd->rx_pkt_length);
+		       prx_pd->rx_pkt_length, prx_pd->rx_pkt_type);
 		pmbuf->status_code = MLAN_ERROR_PKT_SIZE_INVALID;
 		ret = MLAN_STATUS_FAILURE;
 		goto done;
@@ -767,15 +780,17 @@ mlan_status wlan_ops_sta_process_rx_packet(t_void *adapter, pmlan_buffer pmbuf)
 	}
 	prx_pkt = (RxPacketHdr_t *)((t_u8 *)prx_pd + prx_pd->rx_pkt_offset);
 
+	/* Use Eth803Hdr_t as minimum size; BAR packets have no Rfc1042 header
+	 */
 	if (((t_u32)prx_pd->rx_pkt_offset + (t_u32)prx_pd->rx_pkt_length) !=
 		    (t_u32)pmbuf->data_len ||
 	    prx_pd->rx_pkt_offset < Rx_PD_SIZEOF(pmadapter) ||
-	    ((t_u32)prx_pd->rx_pkt_offset + sizeof(RxPacketHdr_t)) >
+	    ((t_u32)prx_pd->rx_pkt_offset + sizeof(Eth803Hdr_t)) >
 		    (t_u32)pmbuf->data_len) {
 		PRINTM(MERROR,
-		       "Wrong rx packet: len=%d, rx_pkt_offset=%d, rx_pkt_length=%d\n",
+		       "Wrong rx packet: len=%d, rx_pkt_offset=%d, rx_pkt_length=%d, rx_pkt_type=0x%x\n",
 		       pmbuf->data_len, prx_pd->rx_pkt_offset,
-		       prx_pd->rx_pkt_length);
+		       prx_pd->rx_pkt_length, rx_pkt_type);
 		pmbuf->status_code = MLAN_ERROR_PKT_SIZE_INVALID;
 		ret = MLAN_STATUS_FAILURE;
 		pmadapter->ops.data_complete(pmadapter, pmbuf, ret);
@@ -877,12 +892,51 @@ mlan_status wlan_ops_sta_process_rx_packet(t_void *adapter, pmlan_buffer pmbuf)
 			if (frmctl->sub_type & QOS_DATA)
 				hdr_len += 2;
 
+			/* hdr_len is derived from air-controlled frame-control
+			 * bits while rx_pkt_length is an unsigned 16-bit
+			 * field, so subtracting a header larger than the frame
+			 * wraps it to ~64 KB and the walk below runs far past
+			 * the RX buffer. The two branches consume different
+			 * amounts, so each is checked against what it actually
+			 * needs rather than against a common worst case.
+			 */
+			if (prx_pd->rx_pkt_length < hdr_len) {
+				pmbuf->status_code =
+					MLAN_ERROR_PKT_SIZE_INVALID;
+				ret = MLAN_STATUS_FAILURE;
+				PRINTM(MERROR,
+				       "Drop short unicast sniffer pkt, rx_pkt_length=%d hdr_len=%d\n",
+				       prx_pd->rx_pkt_length, hdr_len);
+				pmadapter->ops.data_complete(pmadapter, pmbuf,
+							     ret);
+				goto done;
+			}
+
 			if (prx_pd->rx_pkt_type == PKT_TYPE_AMSDU) {
 				/* no need to generate 802.3 hdr, update pkt
 				 * offset */
 				prx_pd->rx_pkt_offset += hdr_len;
 				prx_pd->rx_pkt_length -= hdr_len;
 			} else {
+				/* This branch reads the RFC1042/SNAP header at
+				 * +hdr_len and, on a match, skips all 8 bytes
+				 * of it. Require those bytes to be present
+				 * before the memcmp, otherwise it reads past
+				 * the frame and the subsequent subtraction
+				 * underflows.
+				 */
+				if (prx_pd->rx_pkt_length <
+				    (hdr_len + sizeof(Rfc1042Hdr_t))) {
+					pmbuf->status_code =
+						MLAN_ERROR_PKT_SIZE_INVALID;
+					ret = MLAN_STATUS_FAILURE;
+					PRINTM(MERROR,
+					       "Drop sniffer pkt too short for SNAP, rx_pkt_length=%d hdr_len=%d\n",
+					       prx_pd->rx_pkt_length, hdr_len);
+					pmadapter->ops.data_complete(
+						pmadapter, pmbuf, ret);
+					goto done;
+				}
 				/* skip 6-byte snap and 2-byte type */
 				if (memcmp(pmadapter,
 					   (t_u8 *)pwlan_hdr + hdr_len,
@@ -919,7 +973,7 @@ mlan_status wlan_ops_sta_process_rx_packet(t_void *adapter, pmlan_buffer pmbuf)
 			       "Drop invalid unicast sniffer pkt, subType=0x%x, flag=0x%x, pkt_type=%d\n",
 			       frmctl->sub_type, prx_pd->flags,
 			       prx_pd->rx_pkt_type);
-			wlan_free_mlan_buffer(pmadapter, pmbuf);
+			pmadapter->ops.data_complete(pmadapter, pmbuf, ret);
 			goto done;
 		}
 	}

@@ -1,4 +1,3 @@
-/* SPDX-License-Identifier: GPL-2.0 */
 /** @file mlan_ioctl.h
  *
  *  @brief This file declares the IOCTL data structures and APIs.
@@ -6,18 +5,28 @@
  *
  *  Copyright 2008-2026 NXP
  *
- *  This software file (the File) is distributed by NXP
- *  under the terms of the GNU General Public License Version 2, June 1991
- *  (the License).  You may use, redistribute and/or modify the File in
- *  accordance with the terms and conditions of the License, a copy of which
- *  is available by writing to the Free Software Foundation, Inc.,
- *  51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA or on the
- *  worldwide web at http://www.gnu.org/licenses/old-licenses/gpl-2.0.txt.
+ *  NXP CONFIDENTIAL
+ *  The source code contained or described herein and all documents related to
+ *  the source code (Materials) are owned by NXP, its
+ *  suppliers and/or its licensors. Title to the Materials remains with NXP,
+ *  its suppliers and/or its licensors. The Materials contain
+ *  trade secrets and proprietary and confidential information of NXP, its
+ *  suppliers and/or its licensors. The Materials are protected by worldwide
+ *  copyright and trade secret laws and treaty provisions. No part of the
+ *  Materials may be used, copied, reproduced, modified, published, uploaded,
+ *  posted, transmitted, distributed, or disclosed in any way without NXP's
+ *  prior express written permission.
  *
- *  THE FILE IS DISTRIBUTED AS-IS, WITHOUT WARRANTY OF ANY KIND, AND THE
- *  IMPLIED WARRANTIES OF MERCHANTABILITY OR FITNESS FOR A PARTICULAR PURPOSE
- *  ARE EXPRESSLY DISCLAIMED.  The License provides additional details about
- *  this warranty disclaimer.
+ *  No license under any patent, copyright, trade secret or other intellectual
+ *  property right is granted to or conferred upon you by disclosure or delivery
+ *  of the Materials, either expressly, by implication, inducement, estoppel or
+ *  otherwise. Any license under such intellectual property rights must be
+ *  express and approved by NXP in writing.
+ *
+ *  Alternatively, this software may be distributed under the terms of GPL v2.
+ *
+ *  SPDX-License-Identifier: GPL-2.0
+ *
  *
  */
 
@@ -2273,6 +2282,30 @@ typedef struct MLAN_PACK_START _ExtCap_t {
 	t_u8 rsvdBit82 : 1; /* bit 82 */
 	t_u8 rsvdBit81 : 1; /* bit 81 */
 	t_u8 rsvdBit80 : 1; /* bit 80 */
+	t_u8 rsvdBit95 : 1; /* bit 95 */ /* Byte 12 */
+	t_u8 rsvdBit94 : 1; /* bit 94 */
+	t_u8 rsvdBit93 : 1; /* bit 93 */
+	t_u8 rsvdBit92 : 1; /* bit 92 */
+	t_u8 rsvdBit91 : 1; /* bit 91 */
+	t_u8 rsvdBit90 : 1; /* bit 90 */
+	t_u8 rsvdBit89 : 1; /* bit 89 */
+	t_u8 rsvdBit88 : 1; /* bit 88 */
+	t_u8 rsvdBit103 : 1; /* bit 103 */ /* Byte 13 */
+	t_u8 rsvdBit102 : 1; /* bit 102 */
+	t_u8 rsvdBit101 : 1; /* bit 101 */
+	t_u8 p2p_twt : 1; /* bit 100 */
+	t_u8 rsvdBit99 : 1; /* bit 99 */
+	t_u8 rsvdBit98 : 1; /* bit 98 */
+	t_u8 rsvdBit97 : 1; /* bit 97 */
+	t_u8 rsvdBit96 : 1; /* bit 96 */
+	t_u8 rsvdBit111 : 1; /* bit 111 */ /* Byte 14 */
+	t_u8 rsvdBit110 : 1; /* bit 110 */
+	t_u8 rsvdBit109 : 1; /* bit 109 */
+	t_u8 rsvdBit108 : 1; /* bit 108 */
+	t_u8 rsvdBit107 : 1; /* bit 107 */
+	t_u8 rsvdBit106 : 1; /* bit 106 */
+	t_u8 rsvdBit105 : 1; /* bit 105 */
+	t_u8 ChannelUsageSupport : 1; /* bit 104 */
 } MLAN_PACK_END ExtCap_t, *pExtCap_t;
 #else
 /** Extended Capabilities Data */
@@ -2366,6 +2399,30 @@ typedef struct MLAN_PACK_START _ExtCap_t {
 	t_u8 rsvdBit85 : 1; /* bit 85 */
 	t_u8 rsvdBit86 : 1; /* bit 86 */
 	t_u8 rsvdBit87 : 1; /* bit 87 */
+	t_u8 rsvdBit88 : 1; /* bit 88 */ /* Byte 12 */
+	t_u8 rsvdBit89 : 1; /* bit 89 */
+	t_u8 rsvdBit90 : 1; /* bit 90 */
+	t_u8 rsvdBit91 : 1; /* bit 91 */
+	t_u8 rsvdBit92 : 1; /* bit 92 */
+	t_u8 rsvdBit93 : 1; /* bit 93 */
+	t_u8 rsvdBit94 : 1; /* bit 94 */
+	t_u8 rsvdBit95 : 1; /* bit 95 */
+	t_u8 rsvdBit96 : 1; /* bit 96  */ /* Byte 13 */
+	t_u8 rsvdBit97 : 1; /* bit 97 */
+	t_u8 rsvdBit98 : 1; /* bit 98 */
+	t_u8 rsvdBit99 : 1; /* bit 99 */
+	t_u8 p2p_twt : 1; /* bit 100 */
+	t_u8 rsvdBit101 : 1; /* bit 101 */
+	t_u8 rsvdBit102 : 1; /* bit 102 */
+	t_u8 rsvdBit103 : 1; /* bit 103 */
+	t_u8 ChannelUsageSupport : 1; /* bit 104 */ /* Byte 14 */
+	t_u8 rsvdBit105 : 1; /* bit 105 */
+	t_u8 rsvdBit106 : 1; /* bit 106 */
+	t_u8 rsvdBit107 : 1; /* bit 107 */
+	t_u8 rsvdBit108 : 1; /* bit 108 */
+	t_u8 rsvdBit109 : 1; /* bit 109 */
+	t_u8 rsvdBit110 : 1; /* bit 110 */
+	t_u8 rsvdBit111 : 1; /* bit 111 */
 } MLAN_PACK_END ExtCap_t, *pExtCap_t;
 #endif
 
@@ -3736,15 +3793,18 @@ typedef struct {
 	t_u16 policed_time;
 	/** Queue Delay Histogram; number of packets per queue delay range
 	 *
-	 *  [0] -  0ms <= delay < 5ms
-	 *  [1] -  5ms <= delay < 10ms
-	 *  [2] - 10ms <= delay < 20ms
-	 *  [3] - 20ms <= delay < 30ms
-	 *  [4] - 30ms <= delay < 40ms
-	 *  [5] - 40ms <= delay < 50ms
-	 *  [6] - 50ms <= delay < msduLifetime (TUs)
+	 *  (0-5ms not binned; derive as pkt_count - sum(all 7 bins))
+	 *  [0] -   5ms <= delay <  10ms
+	 *  [1] -  10ms <= delay <  20ms
+	 *  [2] -  20ms <= delay <  30ms
+	 *  [3] -  30ms <= delay <  50ms
+	 *  [4] -  50ms <= delay < 100ms
+	 *  [5] - 100ms <= delay < 200ms
+	 *  [6] - 200ms <= delay < msduLifetime (TUs)
 	 */
 	t_u16 delay_histogram[MLAN_WMM_STATS_PKTS_HIST_BINS];
+	/** NEW: 0=read-only get, 1=clear stats after read */
+	t_u8 clear_flag;
 } wlan_ioctl_wmm_queue_stats_t,
 	/** Type definition of mlan_ds_wmm_queue_stats
 	 *  for MLAN_OID_WMM_CFG_QUEUE_STATS
@@ -5165,6 +5225,13 @@ typedef struct _mlan_ds_misc_ipaddr_cfg {
 	t_u8 ip_addr[MAX_IPADDR][IPADDR_LEN];
 } mlan_ds_misc_ipaddr_cfg;
 
+/** Maximum number of IPv6 addresses the router-advertisement offload carries.
+ *  This matches MAX_IPV6_SUPPORT in the firmware handler, which stores the
+ *  first five addresses and drops the rest, so sending more has no effect.
+ *  Both sides bound the count by this value.
+ */
+#define MAX_IPV6_RA_OFFLOAD_ADDR 5
+
 /** Type definnition of mlan_ds_misc_ipv6_ra_offload for
  * MLAN_OID_MISC_IPV6_RA_OFFLOAD
  */
@@ -5991,6 +6058,8 @@ typedef struct _mlan_ds_misc_chan_trpc_cfg {
 	t_u16 sub_band;
 	/** length */
 	t_u16 length;
+	/** power table base version */
+	t_u8 pt_base_version;
 	/** buf */
 	t_u8 trpc_buf[2048];
 } mlan_ds_misc_chan_trpc_cfg;

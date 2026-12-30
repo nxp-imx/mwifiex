@@ -1,23 +1,34 @@
-// SPDX-License-Identifier: GPL-2.0
 /** @file mlan_11ax.c
  *
- *  @brief This file contains the functions for 11ax related features.
+ *  @brief This file defines the private and adapter data
+ *  structures and declares global function prototypes used
+ *  in MLAN module.
  *
  *
  *  Copyright 2018-2022, 2025-2026 NXP
  *
- *  This software file (the File) is distributed by NXP
- *  under the terms of the GNU General Public License Version 2, June 1991
- *  (the License).  You may use, redistribute and/or modify the File in
- *  accordance with the terms and conditions of the License, a copy of which
- *  is available by writing to the Free Software Foundation, Inc.,
- *  51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA or on the
- *  worldwide web at http://www.gnu.org/licenses/old-licenses/gpl-2.0.txt.
+ *  NXP CONFIDENTIAL
+ *  The source code contained or described herein and all documents related to
+ *  the source code (Materials) are owned by NXP, its
+ *  suppliers and/or its licensors. Title to the Materials remains with NXP,
+ *  its suppliers and/or its licensors. The Materials contain
+ *  trade secrets and proprietary and confidential information of NXP, its
+ *  suppliers and/or its licensors. The Materials are protected by worldwide
+ *  copyright and trade secret laws and treaty provisions. No part of the
+ *  Materials may be used, copied, reproduced, modified, published, uploaded,
+ *  posted, transmitted, distributed, or disclosed in any way without NXP's
+ *  prior express written permission.
  *
- *  THE FILE IS DISTRIBUTED AS-IS, WITHOUT WARRANTY OF ANY KIND, AND THE
- *  IMPLIED WARRANTIES OF MERCHANTABILITY OR FITNESS FOR A PARTICULAR PURPOSE
- *  ARE EXPRESSLY DISCLAIMED.  The License provides additional details about
- *  this warranty disclaimer.
+ *  No license under any patent, copyright, trade secret or other intellectual
+ *  property right is granted to or conferred upon you by disclosure or delivery
+ *  of the Materials, either expressly, by implication, inducement, estoppel or
+ *  otherwise. Any license under such intellectual property rights must be
+ *  express and approved by NXP in writing.
+ *
+ *  Alternatively, this software may be distributed under the terms of GPL v2.
+ *
+ *  SPDX-License-Identifier: GPL-2.0
+ *
  *
  */
 
@@ -1047,8 +1058,25 @@ mlan_status wlan_cmd_11ax_cfg(pmlan_private pmpriv, HostCmd_DS_COMMAND *cmd,
 				  (hecfg->he_cap.ext_id == HE_6G_CAPABILITY))) {
 		tlv = (MrvlIEtypes_Extension_t *)pos;
 		tlv->type = wlan_cpu_to_le16(hecfg->he_cap.id);
+		/* The length comes from the caller and has to be bounded by
+		 * both the bytes that exist in the source structure after
+		 * ext_id and the room left in the command buffer. Bounding it
+		 * by the command buffer alone lets a large value read past the
+		 * source and leave cmd->size past the end of the buffer, which
+		 * makes the remaining room negative for any later element.
+		 */
 		hecfg->he_cap.len = MIN(hecfg->he_cap.len,
-					MRVDRV_SIZE_OF_CMD_BUFFER - cmd->size);
+					sizeof(mlan_ds_11ax_he_capa) -
+						sizeof(MrvlIEtypesHeader_t));
+		if (cmd->size + sizeof(MrvlIEtypesHeader_t) >
+		    MRVDRV_SIZE_OF_CMD_BUFFER) {
+			PRINTM(MERROR, "11ax cfg: no room for HE capability\n");
+			LEAVE();
+			return MLAN_STATUS_FAILURE;
+		}
+		hecfg->he_cap.len = MIN(hecfg->he_cap.len,
+					MRVDRV_SIZE_OF_CMD_BUFFER - cmd->size -
+						sizeof(MrvlIEtypesHeader_t));
 		tlv->len = wlan_cpu_to_le16(hecfg->he_cap.len);
 		/* he_cap.len is already bounded using MIN function above. */
 		// coverity[cert_arr30_c_violation:SUPPRESS]
@@ -1059,20 +1087,32 @@ mlan_status wlan_cmd_11ax_cfg(pmlan_private pmpriv, HostCmd_DS_COMMAND *cmd,
 		cmd->size += hecfg->he_cap.len + sizeof(MrvlIEtypesHeader_t);
 		pos += hecfg->he_cap.len + sizeof(MrvlIEtypesHeader_t);
 	}
-	hecap = (mlan_ds_11ax_he_capa *)((t_u8 *)&hecfg->he_cap +
-					 hecfg->he_cap.len +
-					 sizeof(MrvlIEtypesHeader_t));
+	/* The second element sits directly after the first one in the caller's
+	 * structure. Deriving its address from the length written above kept
+	 * the two in step, but that length is caller-controlled, so the address
+	 * is taken from the structure member instead.
+	 */
+	hecap = (mlan_ds_11ax_he_capa *)&hecfg->he_6g_cap;
 
-	/* hecap will not access memory beyond cmd size */
-	// coverity[cert_arr30_c_violation:SUPPRESS]
-	// coverity[overrun-local:SUPPRESS]
-	// coverity[cert_str31_c_violation:SUPPRESS]
 	if (hecap->len && ((hecap->ext_id == HE_CAPABILITY) ||
 			   (hecap->ext_id == HE_6G_CAPABILITY))) {
 		tlv = (MrvlIEtypes_Extension_t *)pos;
 		tlv->type = wlan_cpu_to_le16(hecap->id);
+		/* Bounded by the bytes present in the 6 GHz capability member
+		 * and then by the room left in the command buffer.
+		 */
 		hecap->len =
-			MIN(hecap->len, MRVDRV_SIZE_OF_CMD_BUFFER - cmd->size);
+			MIN(hecap->len, sizeof(mlan_ds_11ax_he_6g_capa) -
+						sizeof(MrvlIEtypesHeader_t));
+		if (cmd->size + sizeof(MrvlIEtypesHeader_t) >
+		    MRVDRV_SIZE_OF_CMD_BUFFER) {
+			PRINTM(MERROR, "11ax cfg: no room for 6G capability\n");
+			LEAVE();
+			return MLAN_STATUS_FAILURE;
+		}
+		hecap->len =
+			MIN(hecap->len, MRVDRV_SIZE_OF_CMD_BUFFER - cmd->size -
+						sizeof(MrvlIEtypesHeader_t));
 		tlv->len = wlan_cpu_to_le16(hecap->len);
 		/* he_cap->len is already bounded using MIN function above */
 		// coverity[cert_arr30_c_violation:SUPPRESS]
@@ -1140,7 +1180,10 @@ mlan_status wlan_ret_11ax_cfg(pmlan_private pmpriv, HostCmd_DS_COMMAND *resp,
 					MCMD_D, "FW HECAP", tlv,
 					tlv_len + sizeof(MrvlIEtypesHeader_t));
 				hecap->id = tlv_type;
-				hecap->len = tlv_len;
+				hecap->len = MIN(
+					tlv_len,
+					sizeof(mlan_ds_11ax_he_capa) -
+						sizeof(MrvlIEtypesHeader_t));
 				memcpy_ext(pmadapter, (t_u8 *)&hecap->ext_id,
 					   (t_u8 *)&tlv->ext_id, tlv_len,
 					   sizeof(mlan_ds_11ax_he_capa) -
@@ -1177,15 +1220,23 @@ mlan_status wlan_ret_11ax_cfg(pmlan_private pmpriv, HostCmd_DS_COMMAND *resp,
 				}
 				break;
 			case HE_6G_CAPABILITY:
-				he_6g_cap =
-					(mlan_ds_11ax_he_6g_capa
-						 *)((t_u8 *)hecap + hecap->len +
-						    sizeof(MrvlIEtypesHeader_t));
+				/* The 6 GHz capability sits directly after the
+				 * HE capability in the caller's structure.
+				 * Deriving its address from the length stored
+				 * above let a firmware length place it past the
+				 * request buffer, so it is taken from the
+				 * structure member instead.
+				 */
+				he_6g_cap = &cfg->param.he_cfg.he_6g_cap;
 				he_6g_cap->id = tlv_type;
 				he_6g_cap->len = MIN(
 					tlv_len,
-					sizeof(mlan_ds_11ax_he_capa) -
+					sizeof(mlan_ds_11ax_he_6g_capa) -
 						sizeof(MrvlIEtypesHeader_t));
+				/* The copy spans the members that follow ext_id
+				 * inside this structure and is bounded by the
+				 * length clamped just above.
+				 */
 				// coverity[cert_arr30_c_violation:SUPPRESS]
 				// coverity[overrun-buffer-arg:SUPPRESS]
 				// coverity[cert_str31_c_violation:SUPPRESS]
@@ -1365,10 +1416,16 @@ mlan_status wlan_cmd_11ax_cmd(pmlan_private pmpriv, HostCmd_DS_COMMAND *cmd,
 	case MLAN_11AXCMD_SR_SUBID:
 		tlv = (MrvlIEtypes_Data_t *)axcmd->val;
 		tlv->header.type = wlan_cpu_to_le16(sr_cmd->type);
+		/* The length comes from the caller and is used as both the
+		 * copy length and its own limit, so it is first capped at the
+		 * parameter it copies from.
+		 */
+		if (sr_cmd->len > sizeof(sr_cmd->param))
+			sr_cmd->len = sizeof(sr_cmd->param);
 		tlv->header.len = wlan_cpu_to_le16(sr_cmd->len);
 		memcpy_ext(pmadapter, tlv->data,
 			   &sr_cmd->param.obss_pd_offset.offset, sr_cmd->len,
-			   sr_cmd->len);
+			   sizeof(sr_cmd->param));
 		cmd->size += sizeof(MrvlIEtypesHeader_t) + sr_cmd->len;
 		break;
 	case MLAN_11AXCMD_BEAM_SUBID:

@@ -1,23 +1,62 @@
-// SPDX-License-Identifier: GPL-2.0
 /** @file mlan_shim.c
  *
  *  @brief This file contains APIs to MOAL module.
  *
+ *  Copyright 2008-2021, 2024-2026 NXP
+ *
+ *  NXP CONFIDENTIAL
+ *  The source code contained or described herein and all documents related to
+ *  the source code (Materials) are owned by NXP, its
+ *  suppliers and/or its licensors. Title to the Materials remains with NXP,
+ *  its suppliers and/or its licensors. The Materials contain
+ *  trade secrets and proprietary and confidential information of NXP, its
+ *  suppliers and/or its licensors. The Materials are protected by worldwide
+ *  copyright and trade secret laws and treaty provisions. No part of the
+ *  Materials may be used, copied, reproduced, modified, published, uploaded,
+ *  posted, transmitted, distributed, or disclosed in any way without NXP's
+ *  prior express written permission.
+ *
+ *  No license under any patent, copyright, trade secret or other intellectual
+ *  property right is granted to or conferred upon you by disclosure or delivery
+ *  of the Materials, either expressly, by implication, inducement, estoppel or
+ *  otherwise. Any license under such intellectual property rights must be
+ *  express and approved by NXP in writing.
+ *
+ *  Alternatively, this software may be distributed under the terms of GPL v2.
+ *
+ *  SPDX-License-Identifier: GPL-2.0
+ *
+ *
+ */
+
+/**
+ *  @mainpage MLAN Driver
+ *
+ *  @section overview_sec Overview
+ *
+ *  The MLAN is an OS independent WLAN driver for NXP 802.11
+ *  embedded chipset.
+ *
  *
  *  Copyright 2008-2021, 2024-2026 NXP
  *
- *  This software file (the File) is distributed by NXP
- *  under the terms of the GNU General Public License Version 2, June 1991
- *  (the License).  You may use, redistribute and/or modify the File in
- *  accordance with the terms and conditions of the License, a copy of which
- *  is available by writing to the Free Software Foundation, Inc.,
- *  51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA or on the
- *  worldwide web at http://www.gnu.org/licenses/old-licenses/gpl-2.0.txt.
+ *  NXP CONFIDENTIAL
+ *  The source code contained or described herein and all documents related to
+ *  the source code (Materials) are owned by NXP, its
+ *  suppliers and/or its licensors. Title to the Materials remains with NXP,
+ *  its suppliers and/or its licensors. The Materials contain
+ *  trade secrets and proprietary and confidential information of NXP, its
+ *  suppliers and/or its licensors. The Materials are protected by worldwide
+ *  copyright and trade secret laws and treaty provisions. No part of the
+ *  Materials may be used, copied, reproduced, modified, published, uploaded,
+ *  posted, transmitted, distributed, or disclosed in any way without NXP's
+ *  prior express written permission.
  *
- *  THE FILE IS DISTRIBUTED AS-IS, WITHOUT WARRANTY OF ANY KIND, AND THE
- *  IMPLIED WARRANTIES OF MERCHANTABILITY OR FITNESS FOR A PARTICULAR PURPOSE
- *  ARE EXPRESSLY DISCLAIMED.  The License provides additional details about
- *  this warranty disclaimer.
+ *  No license under any patent, copyright, trade secret or other intellectual
+ *  property right is granted to or conferred upon you by disclosure or delivery
+ *  of the Materials, either expressly, by implication, inducement, estoppel or
+ *  otherwise. Any license under such intellectual property rights must be
+ *  express and approved by NXP in writing.
  *
  */
 
@@ -202,6 +241,57 @@ static void wlan_process_pending_ioctl(mlan_adapter *pmadapter)
 	}
 	LEAVE();
 }
+
+/**
+ *  @brief This function checks if all necessary callbacks are set.
+ *
+ *  @param pmadapter  A pointer to mlan_adapter structure
+ *  @param pcb        A pointer to mlan_callbacks structure
+ *
+ *  @return           MLAN_STATUS_SUCCESS
+ *                        All callbacks are set.
+ *                    MLAN_STATUS_FAILURE
+ *                        Callbacks are missed.
+ */
+static mlan_status mlan_check_adapter_callbacks(pmlan_adapter pmadapter,
+						pmlan_callbacks pcb)
+{
+	if (!pcb->moal_get_hw_spec_complete || !pcb->moal_init_fw_complete ||
+	    !pcb->moal_shutdown_fw_complete ||
+	    !pcb->moal_send_packet_complete || !pcb->moal_recv_packet ||
+	    !pcb->moal_recv_event || !pcb->moal_ioctl_complete) {
+		return MLAN_STATUS_FAILURE;
+	}
+
+#if defined(SDIO) || defined(PCIE)
+	if (!IS_USB(pmadapter->card_type)) {
+		if (!pcb->moal_write_reg || !pcb->moal_read_reg ||
+		    !pcb->moal_alloc_mlan_buffer ||
+		    !pcb->moal_free_mlan_buffer) {
+			return MLAN_STATUS_FAILURE;
+		}
+	}
+#endif
+
+	if (!pcb->moal_get_vdll_data) {
+		return MLAN_STATUS_FAILURE;
+	}
+
+	if (!pcb->moal_write_data_sync || !pcb->moal_read_data_sync ||
+	    !pcb->moal_mfree || !pcb->moal_memcpy || !pcb->moal_memcpy_ext ||
+	    !pcb->moal_memcmp || !pcb->moal_get_system_time ||
+	    !pcb->moal_init_timer || !pcb->moal_free_timer ||
+	    !pcb->moal_get_boot_ktime || !pcb->moal_start_timer ||
+	    !pcb->moal_stop_timer || !pcb->moal_init_lock ||
+	    !pcb->moal_free_lock || !pcb->moal_spin_lock ||
+	    !pcb->moal_spin_unlock || !pcb->moal_hist_data_add ||
+	    !pcb->moal_updata_peer_signal || !pcb->moal_do_div) {
+		return MLAN_STATUS_FAILURE;
+	}
+
+	return MLAN_STATUS_SUCCESS;
+}
+
 /********************************************************
  * Global Functions
  ********************************************************
@@ -242,8 +332,9 @@ mlan_status mlan_register(pmlan_device pmdevice, t_void **ppmlan_adapter)
 	t_u8 i = 0;
 	t_u32 j = 0;
 
-	if (!pmdevice || !ppmlan_adapter)
+	if (!pmdevice || !ppmlan_adapter || !pmdevice->callbacks.moal_print) {
 		return MLAN_STATUS_FAILURE;
+	}
 	MASSERT(ppmlan_adapter);
 	MASSERT(pmdevice->callbacks.moal_print);
 #ifdef DEBUG_LEVEL1
@@ -264,11 +355,12 @@ mlan_status mlan_register(pmlan_device pmdevice, t_void **ppmlan_adapter)
 	if (!pmdevice->callbacks.moal_malloc ||
 	    !pmdevice->callbacks.moal_mfree ||
 	    !pmdevice->callbacks.moal_memset ||
+	    !pmdevice->callbacks.moal_memmove ||
 	    !pmdevice->callbacks.moal_udelay ||
-	    !pmdevice->callbacks.moal_usleep_range ||
-	    !pmdevice->callbacks.moal_memmove) {
-		LEAVE();
-		return MLAN_STATUS_FAILURE;
+	    !pmdevice->callbacks.moal_usleep_range) {
+		PRINTM(MERROR, "MLAN device callbacks missed\n");
+		ret = MLAN_STATUS_FAILURE;
+		goto exit_register;
 	}
 	if (pmdevice->callbacks.moal_recv_amsdu_packet)
 		PRINTM(MMSG, "Enable moal_recv_amsdu_packet\n");
@@ -344,6 +436,13 @@ mlan_status mlan_register(pmlan_device pmdevice, t_void **ppmlan_adapter)
 	MASSERT(pcb->moal_unaligned_access.moal_write_u32);
 
 	MASSERT(pcb->moal_random);
+	if (mlan_check_adapter_callbacks(pmadapter, pcb) !=
+	    MLAN_STATUS_SUCCESS) {
+		PRINTM(MERROR, "MLAN adapter callbacks missed\n");
+		ret = MLAN_STATUS_FAILURE;
+		goto error;
+	}
+
 	/* Save pmoal_handle */
 	pmadapter->pmoal_handle = pmdevice->pmoal_handle;
 
@@ -361,6 +460,7 @@ mlan_status mlan_register(pmlan_device pmdevice, t_void **ppmlan_adapter)
 	pmadapter->init_para.pref_dbc = pmdevice->pref_dbc;
 
 	pmadapter->init_para.probe_req_rand_sn = pmdevice->probe_req_rand_sn;
+	pmadapter->init_para.ibtm = pmdevice->ibtm;
 
 	if (pmadapter->callbacks.moal_memcpy_ext == MNULL) {
 		ret = MLAN_STATUS_FAILURE;
@@ -418,6 +518,13 @@ mlan_status mlan_register(pmlan_device pmdevice, t_void **ppmlan_adapter)
 		MASSERT(pcb->moal_mfree_consistent);
 		MASSERT(pcb->moal_map_memory);
 		MASSERT(pcb->moal_unmap_memory);
+		if (!pcb->moal_malloc_consistent ||
+		    !pcb->moal_mfree_consistent || !pcb->moal_map_memory ||
+		    !pcb->moal_unmap_memory) {
+			PRINTM(MERROR, "MLAN PCIE callback missed\n");
+			ret = MLAN_STATUS_FAILURE;
+			goto error;
+		}
 		PRINTM(MMSG,
 		       "Attach mlan adapter operations.card_type is 0x%x.\n",
 		       pmdevice->card_type);
@@ -452,6 +559,11 @@ mlan_status mlan_register(pmlan_device pmdevice, t_void **ppmlan_adapter)
 	if (IS_USB(pmadapter->card_type)) {
 		MASSERT(pcb->moal_write_data_async);
 		MASSERT(pcb->moal_recv_complete);
+		if (!pcb->moal_write_data_async || !pcb->moal_recv_complete) {
+			PRINTM(MERROR, "MLAN USB callback missed\n");
+			ret = MLAN_STATUS_FAILURE;
+			goto error;
+		}
 		PRINTM(MMSG,
 		       "Attach mlan adapter operations.card_type is 0x%x.\n",
 		       pmdevice->card_type);
@@ -694,6 +806,10 @@ mlan_status mlan_unregister(t_void *padapter)
 	t_s32 i = 0;
 
 	MASSERT(padapter);
+	if (!padapter) {
+		PRINTM(MERROR, "%s: null adpater pointer\n", __FUNCTION__);
+		return MLAN_STATUS_FAILURE;
+	}
 
 	ENTER();
 
@@ -781,6 +897,17 @@ mlan_status mlan_read_meta_data(mlan_adapter *pmadapter, pmlan_fw_image pmfw)
 		return ret;
 	}
 
+	/* len is read from the (untrusted) FW image. Upper-bound it so the
+	 * header/meta_payload pointers computed below stay within the buffer
+	 * and the CRC walks do not read wildly before/after it.
+	 */
+	if (len + sizeof(FWHeader) > pmfw->fw_len) {
+		PRINTM(MERROR, "Meta data len 0x%x exceeds fw image len 0x%x\n",
+		       len, pmfw->fw_len);
+		LEAVE();
+		return ret;
+	}
+
 	/** check if metadata starts with command 24 */
 	header = (const FWHeader *)((pmfw->pfw_buf + pmfw->fw_len) -
 				    (len + sizeof(FWHeader)));
@@ -815,7 +942,7 @@ mlan_status mlan_read_meta_data(mlan_adapter *pmadapter, pmlan_fw_image pmfw)
 	}
 
 	/* parse metadata for mandatory fields for Wi-Fi */
-	while (offset <= len) {
+	while (offset + sizeof(FWMetaData) <= len) {
 		data = (const FWMetaData *)(meta_payload + offset);
 		if (data->flag == TLV_FLAG_WIFI) {
 			if (data->id == TLV_ID_UUID) {
@@ -872,6 +999,11 @@ mlan_status mlan_dnld_fw(t_void *padapter, pmlan_fw_image pmfw)
 
 	ENTER();
 	MASSERT(padapter);
+	if (!padapter) {
+		PRINTM(MERROR, "%s: null adpater pointer\n", __FUNCTION__);
+		LEAVE();
+		return MLAN_STATUS_FAILURE;
+	}
 
 	if (!pmadapter->second_mac)
 		if (mlan_read_meta_data(pmadapter, pmfw) != MLAN_STATUS_SUCCESS)
@@ -909,6 +1041,11 @@ mlan_status mlan_disable_host_int(t_void *padapter)
 
 	ENTER();
 	MASSERT(padapter);
+	if (!padapter) {
+		PRINTM(MERROR, "%s: null adpater pointer\n", __FUNCTION__);
+		LEAVE();
+		return MLAN_STATUS_FAILURE;
+	}
 
 	/* mask host interrupt from firmware */
 	if (pmadapter->ops.disable_host_int) {
@@ -943,6 +1080,11 @@ mlan_status mlan_enable_host_int(t_void *padapter)
 
 	ENTER();
 	MASSERT(padapter);
+	if (!padapter) {
+		PRINTM(MERROR, "%s: null adpater pointer\n", __FUNCTION__);
+		LEAVE();
+		return MLAN_STATUS_FAILURE;
+	}
 
 	/* unmask host interrupt from firmware */
 	if (pmadapter->ops.enable_host_int) {
@@ -976,6 +1118,11 @@ mlan_status mlan_set_init_param(t_void *padapter, pmlan_init_param pparam)
 
 	ENTER();
 	MASSERT(padapter);
+	if (!padapter) {
+		PRINTM(MERROR, "%s: null adpater pointer\n", __FUNCTION__);
+		LEAVE();
+		return MLAN_STATUS_FAILURE;
+	}
 
 	/** Save DPD data in MLAN */
 	if ((pparam->pdpd_data_buf) || (pparam->dpd_data_len > 0)) {
@@ -1016,6 +1163,11 @@ mlan_status mlan_init_fw(t_void *padapter)
 
 	ENTER();
 	MASSERT(padapter);
+	if (!padapter) {
+		PRINTM(MERROR, "%s: null adpater pointer\n", __FUNCTION__);
+		LEAVE();
+		return MLAN_STATUS_FAILURE;
+	}
 
 	pmadapter->hw_status = WlanHardwareStatusGetHwSpec;
 
@@ -1051,6 +1203,12 @@ mlan_status mlan_shutdown_fw(t_void *padapter)
 	ENTER();
 
 	MASSERT(padapter);
+	if (!padapter) {
+		PRINTM(MERROR, "%s: null adpater pointer\n", __FUNCTION__);
+		LEAVE();
+		return MLAN_STATUS_FAILURE;
+	}
+
 	/* MLAN already shutdown */
 	if (pmadapter->hw_status == WlanHardwareStatusNotReady) {
 		LEAVE();
@@ -1268,6 +1426,12 @@ mlan_status mlan_rx_process(t_void *padapter, t_u8 *rx_pkts)
 	ENTER();
 
 	MASSERT(padapter);
+	if (!padapter) {
+		PRINTM(MERROR, "%s: null adpater pointer\n", __FUNCTION__);
+		LEAVE();
+		return MLAN_STATUS_FAILURE;
+	}
+
 	pcb = &pmadapter->callbacks;
 	pcb->moal_spin_lock(pmadapter->pmoal_handle, pmadapter->prx_proc_lock);
 	if (pmadapter->mlan_rx_processing || pmadapter->rx_lock_flag) {
@@ -1462,6 +1626,11 @@ mlan_status mlan_main_process(t_void *padapter)
 	ENTER();
 
 	MASSERT(padapter);
+	if (!padapter) {
+		PRINTM(MERROR, "%s: null adpater pointer\n", __FUNCTION__);
+		LEAVE();
+		return MLAN_STATUS_FAILURE;
+	}
 
 	pcb = &pmadapter->callbacks;
 
@@ -1983,12 +2152,23 @@ mlan_status mlan_send_packet(t_void *padapter, pmlan_buffer pmbuf)
 	t_u8 msg_type = 0;
 
 	ENTER();
-	MASSERT(padapter && pmbuf);
 
-	if (!padapter || !pmbuf)
+	MASSERT(padapter && pmbuf);
+	if (!padapter || !pmbuf) {
+		PRINTM(MERROR, "%s: null pointer, adapter=%p, mbuf=%p\n",
+		       __FUNCTION__, padapter, pmbuf);
+		LEAVE();
 		return MLAN_STATUS_FAILURE;
+	}
 
 	MASSERT(pmbuf->bss_index < pmadapter->priv_num);
+	if (pmbuf->bss_index >= pmadapter->priv_num) {
+		PRINTM(MERROR, "%s: Unexpected bss_index=%d (priv_num=%d)\n",
+		       __FUNCTION__, pmbuf->bss_index, pmadapter->priv_num);
+		LEAVE();
+		return MLAN_STATUS_FAILURE;
+	}
+
 	pmbuf->flags |= MLAN_BUF_FLAG_MOAL_TX_BUF;
 	pmpriv = pmadapter->priv[pmbuf->bss_index];
 	if (!pmpriv)
@@ -2215,6 +2395,12 @@ mlan_status mlan_recv(t_void *padapter, pmlan_buffer pmbuf, t_u32 port)
 	ENTER();
 
 	MASSERT(padapter && pmbuf);
+	if (!padapter || !pmbuf) {
+		PRINTM(MERROR, "%s: null pointer, adapter=%p, mbuf=%p\n",
+		       __FUNCTION__, padapter, pmbuf);
+		LEAVE();
+		return MLAN_STATUS_FAILURE;
+	}
 
 	if (pmadapter->hs_activated == MTRUE)
 		wlan_process_hs_config(pmadapter);
@@ -2223,6 +2409,14 @@ mlan_status mlan_recv(t_void *padapter, pmlan_buffer pmbuf, t_u32 port)
 
 	MASSERT(len >= MLAN_TYPE_LEN);
 	recv_type = read_u32_unaligned(pmadapter, pbuf);
+	if (len < MLAN_TYPE_LEN) {
+		PRINTM(MERROR, "%s: Unexpected data len %d\n", __FUNCTION__,
+		       len);
+		LEAVE();
+		return MLAN_STATUS_FAILURE;
+	}
+
+	recv_type = *(t_u32 *)pbuf;
 	recv_type = wlan_le32_to_cpu(recv_type);
 	pbuf += MLAN_TYPE_LEN;
 	len -= MLAN_TYPE_LEN;
@@ -2268,6 +2462,14 @@ mlan_status mlan_recv(t_void *padapter, pmlan_buffer pmbuf, t_u32 port)
 			break;
 		case MLAN_USB_TYPE_EVENT:
 			MASSERT(len >= sizeof(t_u32));
+			if (len < sizeof(t_u32)) {
+				PRINTM(MERROR,
+				       "%s: Unexpected data len %d when processing event\n",
+				       __FUNCTION__, len);
+				LEAVE();
+				return MLAN_STATUS_FAILURE;
+			}
+
 			memmove(pmadapter, &event_cause, pbuf, sizeof(t_u32));
 			pmadapter->event_cause = wlan_le32_to_cpu(event_cause);
 			PRINTM_GET_SYS_TIME(MEVENT, &sec, &usec);

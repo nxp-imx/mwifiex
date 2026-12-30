@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: GPL-2.0
 /** @file mlan_join.c
  *
  *  @brief Functions implementing wlan infrastructure and adhoc join routines
@@ -10,18 +9,28 @@
  *
  *  Copyright 2008-2026 NXP
  *
- *  This software file (the File) is distributed by NXP
- *  under the terms of the GNU General Public License Version 2, June 1991
- *  (the License).  You may use, redistribute and/or modify the File in
- *  accordance with the terms and conditions of the License, a copy of which
- *  is available by writing to the Free Software Foundation, Inc.,
- *  51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA or on the
- *  worldwide web at http://www.gnu.org/licenses/old-licenses/gpl-2.0.txt.
+ *  NXP CONFIDENTIAL
+ *  The source code contained or described herein and all documents related to
+ *  the source code (Materials) are owned by NXP, its
+ *  suppliers and/or its licensors. Title to the Materials remains with NXP,
+ *  its suppliers and/or its licensors. The Materials contain
+ *  trade secrets and proprietary and confidential information of NXP, its
+ *  suppliers and/or its licensors. The Materials are protected by worldwide
+ *  copyright and trade secret laws and treaty provisions. No part of the
+ *  Materials may be used, copied, reproduced, modified, published, uploaded,
+ *  posted, transmitted, distributed, or disclosed in any way without NXP's
+ *  prior express written permission.
  *
- *  THE FILE IS DISTRIBUTED AS-IS, WITHOUT WARRANTY OF ANY KIND, AND THE
- *  IMPLIED WARRANTIES OF MERCHANTABILITY OR FITNESS FOR A PARTICULAR PURPOSE
- *  ARE EXPRESSLY DISCLAIMED.  The License provides additional details about
- *  this warranty disclaimer.
+ *  No license under any patent, copyright, trade secret or other intellectual
+ *  property right is granted to or conferred upon you by disclosure or delivery
+ *  of the Materials, either expressly, by implication, inducement, estoppel or
+ *  otherwise. Any license under such intellectual property rights must be
+ *  express and approved by NXP in writing.
+ *
+ *  Alternatively, this software may be distributed under the terms of GPL v2.
+ *
+ *  SPDX-License-Identifier: GPL-2.0
+ *
  *
  */
 
@@ -141,30 +150,42 @@ static int wlan_cmd_append_generic_ie(mlan_private *priv, t_u8 **ppbuffer)
  */
 static int wlan_cmd_append_pass_through_ie(mlan_private *priv,
 					   IEEEtypes_Generic_t *ie,
-					   t_u8 **ppbuffer)
+					   t_u8 **ppbuffer, t_u8 *pcmd_end)
 {
 	int ret_len = 0;
 	MrvlIEtypesHeader_t ie_header;
+	t_u16 ie_body_len;
 
 	ENTER();
 
 	/* Null Checks */
-	if (ppbuffer == MNULL) {
+	if (ppbuffer == MNULL || *ppbuffer == MNULL) {
 		LEAVE();
 		return 0;
 	}
-	if (*ppbuffer == MNULL) {
-		LEAVE();
-		return 0;
-	}
+
 	if (ie->ieee_hdr.len) {
+		/* Cap the copied body to a sane IE size */
+		ie_body_len = ie->ieee_hdr.len + sizeof(IEEEtypes_Header_t);
+
+		/* Ensure the TLV header and IE body fit within the remaining
+		 * command buffer before copying (same bound as the RSNX path).
+		 */
+		if (pcmd_end &&
+		    (*ppbuffer + sizeof(ie_header) + ie_body_len > pcmd_end)) {
+			PRINTM(MERROR,
+			       "Pass-through IE too large for hostcmd buffer: len=%d\n",
+			       ie->ieee_hdr.len);
+			LEAVE();
+			return 0;
+		}
+
 		PRINTM(MINFO, "append generic IE %d to %p\n", ie->ieee_hdr.len,
 		       *ppbuffer);
 
 		/* Wrap the generic IE buffer with a pass through TLV type */
 		ie_header.type = wlan_cpu_to_le16(TLV_TYPE_PASSTHROUGH);
-		ie_header.len = wlan_cpu_to_le16(ie->ieee_hdr.len +
-						 sizeof(IEEEtypes_Header_t));
+		ie_header.len = wlan_cpu_to_le16(ie_body_len);
 		memcpy_ext(priv->adapter, *ppbuffer, &ie_header,
 			   sizeof(ie_header), sizeof(ie_header));
 
@@ -176,14 +197,13 @@ static int wlan_cmd_append_pass_through_ie(mlan_private *priv,
 		/* Copy the generic IE buffer to the output buffer, advance
 		 * pointer
 		 */
-		memcpy_ext(priv->adapter, *ppbuffer, ie,
-			   ie->ieee_hdr.len + sizeof(IEEEtypes_Header_t),
-			   ie->ieee_hdr.len + sizeof(IEEEtypes_Header_t));
+		memcpy_ext(priv->adapter, *ppbuffer, ie, ie_body_len,
+			   ie_body_len);
 
 		/* Increment the return size and the return buffer pointer param
 		 */
-		*ppbuffer += ie->ieee_hdr.len + sizeof(IEEEtypes_Header_t);
-		ret_len += ie->ieee_hdr.len + sizeof(IEEEtypes_Header_t);
+		*ppbuffer += ie_body_len;
+		ret_len += ie_body_len;
 	}
 	/* return the length appended to the buffer */
 	LEAVE();
@@ -610,7 +630,10 @@ static t_u16 wlan_get_rsn_cap(mlan_private *pmpriv, t_u8 *data, t_u8 len)
 	ptr = (t_u16 *)(data + sizeof(t_u16) + 4 * sizeof(t_u8) +
 			sizeof(t_u16) +
 			pairwise_cipher_count * PAIRWISE_CIPHER_SUITE_LEN);
-	if ((pairwise_cipher_count == 0) || (ptr >= end_ptr)) {
+	/* Reading akm_suite_count dereferences 2 bytes at ptr, so the
+	 * whole u16 (ptr + 2) must stay within the IE, not just ptr. */
+	if ((pairwise_cipher_count == 0) ||
+	    ((t_u8 *)ptr + sizeof(t_u16) > (t_u8 *)end_ptr)) {
 		PRINTM(MERROR, "RSNE: PAIRWISE_CIPHER not correct\n");
 		goto done;
 	}
@@ -907,6 +930,29 @@ static int wlan_update_rsn_ie(mlan_private *pmpriv,
 		    (end_ptr >= (ptr + pmkid_count * PMKID_LEN))) {
 			pmkid_list_ptr = ptr;
 			ptr += pmkid_count * PMKID_LEN;
+		} else if (pmkid_count) {
+			/* The IE announces more PMKIDs than it carries. The
+			 * elements after PMKID Count are positionally defined
+			 * (IEEE 802.11 9.4.2.24), so once the count disagrees
+			 * with the element length the rest of the RSNE cannot
+			 * be parsed. Reject, matching how this function
+			 * already handles an inconsistent pairwise or AKM
+			 * count.
+			 *
+			 * Continuing instead would be unsafe: the composer
+			 * below advances ptr by pmkid_count * PMKID_LEN even
+			 * when the copy is skipped (the copy itself is a
+			 * no-op, as moal_memcpy_ext() ignores a NULL source).
+			 * That leaves ptr far past end_ptr, so the group-mgmt
+			 * memcpy_ext() receives a negative (end_ptr - ptr) as
+			 * its t_u32 dest_size, which converts to a huge value
+			 * and defeats the only bound on that write. The
+			 * returned *rsn_ie_len would be equally wrong.
+			 */
+			PRINTM(MERROR,
+			       "RSNE: PMKID count %d does not fit in IE\n",
+			       pmkid_count);
+			return MLAN_STATUS_FAILURE;
 		}
 	}
 	// Group Mgmt Cipher Suite
@@ -1043,18 +1089,22 @@ static t_u8 wlan_find_ie(t_u8 *ie, t_u8 ie_len, t_u8 ie_type)
 {
 	IEEEtypes_Header_t *pheader = MNULL;
 	t_u8 *pos = MNULL;
-	t_s8 ret_len;
+	int ret_len;
 	t_u8 ret = MFALSE;
-	t_u8 len = 0;
+	int len = 0;
 
 	ENTER();
 
 	pos = (t_u8 *)ie;
-	ret_len = ie_len;
+	ret_len = (int)ie_len;
 	while (ret_len >= 2) {
 		pheader = (IEEEtypes_Header_t *)pos;
-		len = pheader->len + sizeof(IEEEtypes_Header_t);
-		if ((t_s8)len > ret_len) {
+		/* Compute in int to avoid t_u8 wrap of (len + 2) and the
+		 * t_s8 truncation that let a crafted IE bypass the bound and
+		 * walk past the gen_ie_buf[256] buffer.
+		 */
+		len = (int)pheader->len + (int)sizeof(IEEEtypes_Header_t);
+		if (len > ret_len) {
 			PRINTM(MMSG, "invalid IE length = %d left len %d\n",
 			       pheader->len, ret_len);
 			break;
@@ -1063,8 +1113,8 @@ static t_u8 wlan_find_ie(t_u8 *ie, t_u8 ie_len, t_u8 ie_type)
 			ret = MTRUE;
 			break;
 		}
-		ret_len -= pheader->len + sizeof(IEEEtypes_Header_t);
-		pos += pheader->len + sizeof(IEEEtypes_Header_t);
+		ret_len -= len;
+		pos += len;
 	}
 
 	LEAVE();
@@ -1612,7 +1662,8 @@ mlan_status wlan_cmd_802_11_associate(mlan_private *pmpriv, t_u8 link_idx,
 
 	if (ft_akm && pbss_desc->pmd_ie)
 		wlan_cmd_append_pass_through_ie(
-			pmpriv, (IEEEtypes_Generic_t *)pbss_desc->pmd_ie, &pos);
+			pmpriv, (IEEEtypes_Generic_t *)pbss_desc->pmd_ie, &pos,
+			(t_u8 *)cmd + MRVDRV_SIZE_OF_CMD_BUFFER);
 	wlan_cmd_append_tsf_tlv(pmpriv, &pos, pbss_desc);
 
 	if (pmpriv->links[link_idx].curr_bss_params.host_mlme) {
@@ -1681,12 +1732,20 @@ mlan_status wlan_cmd_802_11_associate(mlan_private *pmpriv, t_u8 link_idx,
 			pvhtcap = (MrvlIETypes_VHTCap_t *)pos;
 			pvhtcap->header.type = wlan_cpu_to_le16(VHT_CAPABILITY);
 			pvhtcap->header.len = sizeof(VHT_capa_t);
+			/* The source is a VHT capabilities element taken off
+			 * the air. It is a fixed-size element, so only the copy
+			 * length is bounded, by the length the element
+			 * declares, so a short element cannot make the copy
+			 * read past it.
+			 */
 			memcpy_ext(pmadapter,
 				   (t_u8 *)pvhtcap +
 					   sizeof(MrvlIEtypesHeader_t),
 				   (t_u8 *)pbss_desc->pvht_cap +
 					   sizeof(IEEEtypes_Header_t),
-				   sizeof(VHT_capa_t), sizeof(VHT_capa_t));
+				   MIN(pbss_desc->pvht_cap->ieee_hdr.len,
+				       sizeof(VHT_capa_t)),
+				   sizeof(VHT_capa_t));
 			pos += ie_len;
 			pvhtcap->header.len =
 				wlan_cpu_to_le16(pvhtcap->header.len);
@@ -1694,18 +1753,20 @@ mlan_status wlan_cmd_802_11_associate(mlan_private *pmpriv, t_u8 link_idx,
 
 		/* append AP he cap tlv */
 		if (pbss_desc->phe_cap) {
-			ie_len = sizeof(MrvlIEtypesHeader_t) +
-				 pbss_desc->phe_cap->ieee_hdr.len;
-			papInfo_tlv->len += ie_len;
 			phecap = (MrvlIEtypes_He_cap_t *)pos;
 			phecap->type = wlan_cpu_to_le16(EXTENSION);
-			phecap->len = pbss_desc->phe_cap->ieee_hdr.len;
+			phecap->len = MIN(pbss_desc->phe_cap->ieee_hdr.len,
+					  sizeof(IEEEtypes_HECap_t) -
+						  sizeof(IEEEtypes_Header_t));
+			ie_len = sizeof(MrvlIEtypesHeader_t) + phecap->len;
+			papInfo_tlv->len += ie_len;
 			memcpy_ext(pmadapter,
 				   (t_u8 *)phecap + sizeof(MrvlIEtypesHeader_t),
 				   (t_u8 *)pbss_desc->phe_cap +
 					   sizeof(IEEEtypes_Header_t),
-				   pbss_desc->phe_cap->ieee_hdr.len,
-				   pbss_desc->phe_cap->ieee_hdr.len);
+				   phecap->len,
+				   sizeof(IEEEtypes_HECap_t) -
+					   sizeof(IEEEtypes_Header_t));
 			pos += ie_len;
 			phecap->len = wlan_cpu_to_le16(phecap->len);
 		}
@@ -2246,6 +2307,7 @@ mlan_status wlan_ret_802_11_associate(mlan_private *pmpriv, t_u8 link_idx,
 	} else
 		wlan_ralist_add(pmpriv, new_mac);
 
+	// coverity[cert_str32_c_violation:SUPPRESS]
 	wlan_recv_event(pmpriv, link_idx, MLAN_EVENT_ID_DRV_CONNECTED, pevent);
 #ifdef UAP_SUPPORT
 	if (pmpriv->adapter->dfs_mode)

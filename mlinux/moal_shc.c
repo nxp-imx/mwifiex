@@ -5,18 +5,26 @@
  *
  * Copyright 2025-2026 NXP
  *
- * This software file (the File) is distributed by NXP
- * under the terms of the GNU General Public License Version 2, June 1991
- * (the License).  You may use, redistribute and/or modify the File in
- * accordance with the terms and conditions of the License, a copy of which
- * is available by writing to the Free Software Foundation, Inc.,
- * 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA or on the
- * worldwide web at http://www.gnu.org/licenses/old-licenses/gpl-2.0.txt.
+ * NXP CONFIDENTIAL
+ * The source code contained or described herein and all documents related to
+ * the source code (Materials) are owned by NXP, its
+ * suppliers and/or its licensors. Title to the Materials remains with NXP,
+ * its suppliers and/or its licensors. The Materials contain
+ * trade secrets and proprietary and confidential information of NXP, its
+ * suppliers and/or its licensors. The Materials are protected by worldwide
+ * copyright and trade secret laws and treaty provisions. No part of the
+ * Materials may be used, copied, reproduced, modified, published, uploaded,
+ * posted, transmitted, distributed, or disclosed in any way without NXP's prior
+ * express written permission.
  *
- * THE FILE IS DISTRIBUTED AS-IS, WITHOUT WARRANTY OF ANY KIND, AND THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY OR FITNESS FOR A PARTICULAR PURPOSE
- * ARE EXPRESSLY DISCLAIMED.  The License provides additional details about
- * this warranty disclaimer.
+ * No license under any patent, copyright, trade secret or other intellectual
+ * property right is granted to or conferred upon you by disclosure or delivery
+ * of the Materials, either expressly, by implication, inducement, estoppel or
+ * otherwise. Any license under such intellectual property rights must be
+ * express and approved by NXP in writing.
+ *
+ *  Alternatively, this software may be distributed under the terms of GPL v2.
+ *  SPDX-License-Identifier:    GPL-2.0
  *
  */
 
@@ -190,6 +198,14 @@ mlan_status moal_secure_host_device_hello_rcvd(t_void *pmoal, t_void *msg)
 	int ret = 0;
 	moal_handle *handle = (moal_handle *)pmoal;
 	secure_host_t *secure = (secure_host_t *)handle->secure;
+
+	if (!secure) {
+		PRINTM(MERROR, "device hello: secure host not init\n");
+		return MLAN_STATUS_FAILURE;
+	}
+	/* Free any previous allocation to avoid a leak on re-handshake */
+	if (secure->device_hello)
+		kfree(secure->device_hello);
 	secure->device_hello =
 		kzalloc(sizeof(struct nanotls_device_hello), GFP_KERNEL);
 	if (!secure->device_hello) {
@@ -222,6 +238,14 @@ mlan_status moal_secure_host_do_finished(t_void *pmoal, t_void **msg)
 	int ret = 0;
 	moal_handle *handle = (moal_handle *)pmoal;
 	secure_host_t *secure = (secure_host_t *)handle->secure;
+
+	if (!secure) {
+		PRINTM(MERROR, "host finished: secure host not init\n");
+		return MLAN_STATUS_FAILURE;
+	}
+	/* Free any previous allocation to avoid a leak on re-handshake */
+	if (secure->host_finished)
+		kfree(secure->host_finished);
 	secure->host_finished =
 		kzalloc(sizeof(struct nanotls_host_finished), GFP_KERNEL);
 	if (!secure->host_finished) {
@@ -262,6 +286,13 @@ mlan_status moal_secure_host_derive_traffic_keys(t_void *pmoal)
 	t_u8 idx = 0;
 
 	idx = handle->second_mac;
+	if (!secure) {
+		PRINTM(MERROR, "derive keys: secure host not init\n");
+		return MLAN_STATUS_FAILURE;
+	}
+	/* Free any previous allocation to avoid a leak on re-handshake */
+	if (secure->host_keys[idx])
+		kfree(secure->host_keys[idx]);
 	secure->host_keys[idx] =
 		kzalloc(sizeof(struct nanotls_traffic_keys), GFP_KERNEL);
 	if (!secure->host_keys[idx]) {
@@ -291,6 +322,13 @@ mlan_status moal_secure_host_data_ctx_init(t_void *pmoal)
 	secure_host_t *secure = (secure_host_t *)handle->secure;
 	t_u8 idx = 0;
 	idx = handle->second_mac;
+	if (!secure) {
+		PRINTM(MERROR, "data ctx init: secure host not init\n");
+		return MLAN_STATUS_FAILURE;
+	}
+	/* Free any previous allocation to avoid a leak on re-handshake */
+	if (secure->data_ctx[idx])
+		kfree(secure->data_ctx[idx]);
 	secure->data_ctx[idx] =
 		kzalloc(sizeof(struct nanotls_ctx_data), GFP_KERNEL);
 	if (!secure->data_ctx[idx]) {
@@ -331,6 +369,10 @@ mlan_status moal_secure_host_data_encrypt(t_void *pmoal, t_void **enc_data,
 	}
 
 	idx = handle->second_mac;
+	if (!secure->data_ctx[idx]) {
+		PRINTM(MERROR, "encrypt: data ctx not initialized\n");
+		return MLAN_STATUS_FAILURE;
+	}
 	ret = nanotls_data_write(secure->data_ctx[idx], *enc_data, *payload,
 				 len, tag);
 	if (!ret) {
@@ -370,6 +412,10 @@ mlan_status moal_secure_host_data_decrypt(t_void *pmoal, t_void **dec_data,
 
 	idx = handle->second_mac;
 
+	if (!secure->data_ctx[idx]) {
+		PRINTM(MERROR, "decrypt: data ctx not initialized\n");
+		return MLAN_STATUS_FAILURE;
+	}
 	ret = nanotls_data_read(secure->data_ctx[idx], *dec_data, *payload,
 				len - NANOTLS_AES_GCM_TAG_SIZE,
 				*payload + (len - NANOTLS_AES_GCM_TAG_SIZE));

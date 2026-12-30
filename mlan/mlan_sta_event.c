@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: GPL-2.0
 /** @file mlan_sta_event.c
  *
  *  @brief This file contains MLAN event handling.
@@ -6,18 +5,28 @@
  *
  *  Copyright 2008-2022, 2024-2026 NXP
  *
- *  This software file (the File) is distributed by NXP
- *  under the terms of the GNU General Public License Version 2, June 1991
- *  (the License).  You may use, redistribute and/or modify the File in
- *  accordance with the terms and conditions of the License, a copy of which
- *  is available by writing to the Free Software Foundation, Inc.,
- *  51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA or on the
- *  worldwide web at http://www.gnu.org/licenses/old-licenses/gpl-2.0.txt.
+ *  NXP CONFIDENTIAL
+ *  The source code contained or described herein and all documents related to
+ *  the source code (Materials) are owned by NXP, its
+ *  suppliers and/or its licensors. Title to the Materials remains with NXP,
+ *  its suppliers and/or its licensors. The Materials contain
+ *  trade secrets and proprietary and confidential information of NXP, its
+ *  suppliers and/or its licensors. The Materials are protected by worldwide
+ *  copyright and trade secret laws and treaty provisions. No part of the
+ *  Materials may be used, copied, reproduced, modified, published, uploaded,
+ *  posted, transmitted, distributed, or disclosed in any way without NXP's
+ *  prior express written permission.
  *
- *  THE FILE IS DISTRIBUTED AS-IS, WITHOUT WARRANTY OF ANY KIND, AND THE
- *  IMPLIED WARRANTIES OF MERCHANTABILITY OR FITNESS FOR A PARTICULAR PURPOSE
- *  ARE EXPRESSLY DISCLAIMED.  The License provides additional details about
- *  this warranty disclaimer.
+ *  No license under any patent, copyright, trade secret or other intellectual
+ *  property right is granted to or conferred upon you by disclosure or delivery
+ *  of the Materials, either expressly, by implication, inducement, estoppel or
+ *  otherwise. Any license under such intellectual property rights must be
+ *  express and approved by NXP in writing.
+ *
+ *  Alternatively, this software may be distributed under the terms of GPL v2.
+ *
+ *  SPDX-License-Identifier: GPL-2.0
+ *
  *
  */
 
@@ -77,6 +86,7 @@ static t_void wlan_handle_disconnect_event(pmlan_private pmpriv, t_u8 link_idx)
  *
  *  @return         N/A
  */
+// coverity[HIS_PATH:SUPPRESS]
 static void wlan_parse_tdls_event(pmlan_private priv, t_u8 link_idx,
 				  pmlan_buffer pevent)
 {
@@ -122,10 +132,38 @@ static void wlan_parse_tdls_event(pmlan_private priv, t_u8 link_idx,
 
 	case TDLS_EVENT_TYPE_LINK_ESTABLISHED:
 		if (sta_ptr) {
+			t_u32 ie_offset = 0;
+
 			sta_ptr->status = TDLS_SETUP_COMPLETE;
 			/* parse the TLV for station's capability */
 			ie_len = wlan_le16_to_cpu(
 				tdls_event->u.ie_data.ie_length);
+			/* The element length is supplied by the firmware and
+			 * the length check made when this event was dispatched
+			 * only covers the fixed part, so limit the walk to the
+			 * bytes that actually follow the element pointer.
+			 */
+			/* Both operands point inside the same event buffer, and
+			 * the check right after this rejects an offset that is
+			 * not valid for the event. The cast is the standard way
+			 * to form a byte length from a pointer difference.
+			 */
+			// coverity[misra_c_2012_rule_10_8_violation:SUPPRESS]
+			ie_offset = (t_u32)(tdls_event->u.ie_data.ie_ptr -
+					    (t_u8 *)tdls_event);
+			if (pevent->data_len <
+			    (ie_offset + sizeof(mlan_event_id))) {
+				PRINTM(MERROR,
+				       "TDLS link established: no room for IEs\n");
+				ie_len = 0;
+			} else if (ie_len > (pevent->data_len - ie_offset -
+					     sizeof(mlan_event_id))) {
+				PRINTM(MERROR,
+				       "TDLS link established: ie_len %d past event\n",
+				       ie_len);
+				ie_len = pevent->data_len - ie_offset -
+					 sizeof(mlan_event_id);
+			}
 			if (ie_len) {
 				pht_cap = (IEEEtypes_HTCap_t *)
 					wlan_get_specific_ie(
@@ -210,6 +248,7 @@ static void wlan_parse_tdls_event(pmlan_private priv, t_u8 link_idx,
 					   MLAN_MAC_ADDR_LENGTH);
 				tdls_evt->reason_code = wlan_le16_to_cpu(
 					tdls_event->u.reason_code);
+				// coverity[cert_str32_c_violation:SUPPRESS]
 				wlan_recv_event(
 					priv, link_idx,
 					MLAN_EVENT_ID_DRV_TDLS_TEARDOWN_REQ,
@@ -336,6 +375,7 @@ static void wlan_send_tdls_tear_down_request(pmlan_private priv, t_u8 link_idx)
 				   MLAN_MAC_ADDR_LENGTH);
 			tdls_evt->reason_code =
 				MLAN_REASON_TDLS_TEARDOWN_UNSPECIFIED;
+			// coverity[cert_str32_c_violation:SUPPRESS]
 			wlan_recv_event(priv, link_idx,
 					MLAN_EVENT_ID_DRV_TDLS_TEARDOWN_REQ,
 					ptdls_event);
@@ -386,10 +426,18 @@ static void wlan_process_nan_event(pmlan_private pmpriv, t_u8 link_idx,
 	    wlan_le16_to_cpu(nan_event->event_sub_type) ==
 		    NAN_EVT_SUBTYPE_SDF_TX_DONE) {
 		pevent->event_id = MLAN_EVENT_ID_DRV_PASSTHRU;
-		pevent->event_len = pmbuf->data_len;
+		/* event_buf is the flexible member of mlan_event, so only
+		 * MAX_EVENT_SIZE - sizeof(mlan_event) bytes of the allocation
+		 * are usable. A near-maximum event would otherwise overflow the
+		 * heap allocation by the size of the event header.
+		 */
+		pevent->event_len =
+			MIN(pmbuf->data_len,
+			    (t_u32)(MAX_EVENT_SIZE - sizeof(mlan_event)));
 		memcpy_ext(pmadapter, (t_u8 *)pevent->event_buf,
 			   pmbuf->pbuf + pmbuf->data_offset, pevent->event_len,
 			   pevent->event_len);
+		// coverity[cert_str32_c_violation:SUPPRESS]
 		wlan_recv_event(pmpriv, link_idx, pevent->event_id, pevent);
 		pcb->moal_mfree(pmadapter->pmoal_handle, evt_buf);
 	} else {
@@ -406,6 +454,7 @@ static void wlan_process_nan_event(pmlan_private pmpriv, t_u8 link_idx,
 				   .curr_bss_params.bss_descriptor.mac_address,
 			   test_mac, MLAN_MAC_ADDR_LENGTH,
 			   MLAN_MAC_ADDR_LENGTH);
+		// coverity[cert_str32_c_violation:SUPPRESS]
 		wlan_recv_event(pmpriv, link_idx, MLAN_EVENT_ID_DRV_CONNECTED,
 				pevent);
 		if (pmpriv->port_ctrl_mode == MTRUE)
@@ -557,6 +606,7 @@ t_void wlan_reset_connect_state(pmlan_private priv, t_u8 link_idx,
 	memcpy_ext(priv->adapter, pevent->event_buf,
 		   &priv->disconnect_reason_code, pevent->event_len,
 		   pevent->event_len);
+	// coverity[cert_str32_c_violation:SUPPRESS]
 	wlan_recv_event(priv, link_idx, MLAN_EVENT_ID_FW_DISCONNECTED, pevent);
 	priv->disconnect_reason_code = 0;
 	priv->delay_link_lost = MFALSE;
@@ -618,6 +668,7 @@ t_void wlan_2040_coex_event(pmlan_private pmpriv, t_u8 link_idx)
 				   .poverlap_bss_scan_param->obss_scan_param,
 			   ele_len,
 			   (t_u32)(sizeof(event_buf) - sizeof(mlan_event)));
+		// coverity[cert_str32_c_violation:SUPPRESS]
 		wlan_recv_event(pmpriv, link_idx,
 				MLAN_EVENT_ID_DRV_OBSS_SCAN_PARAM, pevent);
 	}
@@ -1039,8 +1090,17 @@ mlan_status wlan_ops_sta_process_event(t_void *priv, t_u8 link_idx)
 			   pmbuf->pbuf + pmbuf->data_offset +
 				   sizeof(eventcause),
 			   pevent->event_len, pevent->event_len);
-		PRINTM(MEVENT, "EVENT: FW Debug Info %s\n",
-		       (t_u8 *)pevent->event_buf);
+		/* The buffer holds event_len bytes copied from firmware with
+		 * no guarantee of a null terminator, so print it with an
+		 * explicit, buffer-bounded length rather than as a C string.
+		 * This both avoids reading past the data and keeps the static
+		 * analysis from treating the event buffer as a string. */
+		{
+			t_u32 dbg_len = MIN(pevent->event_len, MAX_EVENT_SIZE);
+			PRINTM(MEVENT, "EVENT: FW Debug Info %.*s\n",
+			       (int)dbg_len, (char *)pevent->event_buf);
+		}
+		// coverity[cert_str32_c_violation:SUPPRESS]
 		wlan_recv_event(pmpriv, link_idx, pevent->event_id, pevent);
 		break;
 
@@ -1161,6 +1221,7 @@ mlan_status wlan_ops_sta_process_event(t_void *priv, t_u8 link_idx)
 					->center_chan = wlan_get_center_freq_idx(
 					priv, pchan_band_info->bandcfg.chanBand,
 					pchan_info->channel, band_width);
+			// coverity[cert_str32_c_violation:SUPPRESS]
 			wlan_recv_event(pmpriv, link_idx,
 					MLAN_EVENT_ID_FW_CHAN_SWITCH_COMPLETE,
 					pevent);
@@ -1185,6 +1246,7 @@ mlan_status wlan_ops_sta_process_event(t_void *priv, t_u8 link_idx)
 		memcpy_ext(pmadapter, (t_u8 *)pevent->event_buf,
 			   pmbuf->pbuf + pmbuf->data_offset, pevent->event_len,
 			   pevent->event_len);
+		// coverity[cert_str32_c_violation:SUPPRESS]
 		wlan_recv_event(pmpriv, link_idx, pevent->event_id, pevent);
 
 		if (pmadapter->state_rdh.stage == RDH_OFF) {
@@ -1219,6 +1281,7 @@ mlan_status wlan_ops_sta_process_event(t_void *priv, t_u8 link_idx)
 		memcpy_ext(pmadapter, (t_u8 *)pevent->event_buf,
 			   pmbuf->pbuf + pmbuf->data_offset, pevent->event_len,
 			   pevent->event_len);
+		// coverity[cert_str32_c_violation:SUPPRESS]
 		wlan_recv_event(pmpriv, link_idx, pevent->event_id, pevent);
 		/* Send up this Event to unblock MOAL waitqueue */
 		wlan_recv_event(pmpriv, link_idx, MLAN_EVENT_ID_DRV_MEAS_REPORT,
@@ -1272,6 +1335,7 @@ mlan_status wlan_ops_sta_process_event(t_void *priv, t_u8 link_idx)
 		memcpy_ext(pmadapter, (t_u8 *)pevent->event_buf,
 			   (t_u8 *)&pmadapter->event_body, pevent->event_len,
 			   pevent->event_len);
+		// coverity[cert_str32_c_violation:SUPPRESS]
 		wlan_recv_event(pmpriv, link_idx, pevent->event_id, pevent);
 		break;
 	case EVENT_SNR_LOW:
@@ -1293,6 +1357,7 @@ mlan_status wlan_ops_sta_process_event(t_void *priv, t_u8 link_idx)
 		memcpy_ext(pmadapter, (t_u8 *)pevent->event_buf,
 			   (t_u8 *)&pmadapter->event_body, pevent->event_len,
 			   pevent->event_len);
+		// coverity[cert_str32_c_violation:SUPPRESS]
 		wlan_recv_event(pmpriv, link_idx, pevent->event_id, pevent);
 		break;
 	case EVENT_SNR_HIGH:
@@ -1395,6 +1460,7 @@ mlan_status wlan_ops_sta_process_event(t_void *priv, t_u8 link_idx)
 		memcpy_ext(pmadapter, (t_u8 *)pevent->event_buf,
 			   pmadapter->event_body, pevent->event_len,
 			   pevent->event_len);
+		// coverity[cert_str32_c_violation:SUPPRESS]
 		wlan_recv_event(pmpriv, link_idx, MLAN_EVENT_ID_FW_WEP_ICV_ERR,
 				pevent);
 		break;
@@ -1412,9 +1478,60 @@ mlan_status wlan_ops_sta_process_event(t_void *priv, t_u8 link_idx)
 		if (pmadapter->dfs_repeater)
 			wlan_dfs_rep_bw_change(pmadapter, link_idx);
 #endif
+		// coverity[cert_str32_c_violation:SUPPRESS]
 		wlan_recv_event(pmpriv, link_idx, MLAN_EVENT_ID_FW_BW_CHANGED,
 				pevent);
 		break;
+
+	/*
+	 * EVENT_DYN_BW_WAR_CHANGE (WSW-67379)
+	 *
+	 * The FW BW-20 WAR has internally overridden or restored the dyn_bw
+	 * setting for a fixed-rate 20 MHz / HE-ER106 PPDU.
+	 *
+	 * Payload: 1 byte — current effective dyn_bw value.
+	 *   BIT0 → HostCmd_ACT_MAC_STATIC_DYNAMIC_BW_ENABLE (curr_pkt_filter)
+	 *   BIT3 → HostCmd_ACT_MAC_DYNAMIC_BW              (curr_pkt_filter)
+	 *
+	 * We sync curr_pkt_filter here so the driver's view of the MAC-control
+	 * filter stays consistent with the FW-internal state, even though no
+	 * CMD_DYN_BW SET response was issued.  This is an internal driver-state
+	 * sync only; the event is NOT forwarded to user space.
+	 */
+	case EVENT_DYN_BW_WAR_CHANGE: {
+		t_u8 dyn_bw_val = 0;
+		PRINTM(MEVENT, "EVENT: DYN_BW WAR Change\n");
+
+		if (pmbuf->data_len > sizeof(eventcause)) {
+			/* event_body starts after the 4-byte eventcause word */
+			dyn_bw_val = *(t_u8 *)(pmadapter->event_body);
+		}
+
+		PRINTM(MCMND, "DYN_BW_WAR event: effective dyn_bw=0x%x\n",
+		       dyn_bw_val);
+
+		/*
+		 * Sync MAC-control filter bits:
+		 *   BIT0 (BwIndEnable) →
+		 * HostCmd_ACT_MAC_STATIC_DYNAMIC_BW_ENABLE BIT3
+		 * (MacBwIndModeDyn) → HostCmd_ACT_MAC_DYNAMIC_BW
+		 */
+		if (dyn_bw_val & MBIT(0))
+			pmpriv->curr_pkt_filter |=
+				HostCmd_ACT_MAC_STATIC_DYNAMIC_BW_ENABLE;
+		else
+			pmpriv->curr_pkt_filter &=
+				~HostCmd_ACT_MAC_STATIC_DYNAMIC_BW_ENABLE;
+
+		if (dyn_bw_val & MBIT(3))
+			pmpriv->curr_pkt_filter |= HostCmd_ACT_MAC_DYNAMIC_BW;
+		else
+			pmpriv->curr_pkt_filter &= ~HostCmd_ACT_MAC_DYNAMIC_BW;
+
+		PRINTM(MCMND, "DYN_BW_WAR: updated curr_pkt_filter=0x%x\n",
+		       pmpriv->curr_pkt_filter);
+		break;
+	}
 
 #ifdef WIFI_DIRECT_SUPPORT
 	case EVENT_WIFIDIRECT_GENERIC_EVENT:
@@ -1426,6 +1543,7 @@ mlan_status wlan_ops_sta_process_event(t_void *priv, t_u8 link_idx)
 		memcpy_ext(pmadapter, (t_u8 *)pevent->event_buf,
 			   pmbuf->pbuf + pmbuf->data_offset, pevent->event_len,
 			   MAX_EVENT_SIZE);
+		// coverity[cert_str32_c_violation:SUPPRESS]
 		wlan_recv_event(pmpriv, link_idx, pevent->event_id, pevent);
 		break;
 	case EVENT_WIFIDIRECT_SERVICE_DISCOVERY:
@@ -1438,6 +1556,7 @@ mlan_status wlan_ops_sta_process_event(t_void *priv, t_u8 link_idx)
 		memcpy_ext(pmadapter, (t_u8 *)pevent->event_buf,
 			   pmbuf->pbuf + pmbuf->data_offset, pevent->event_len,
 			   pevent->event_len);
+		// coverity[cert_str32_c_violation:SUPPRESS]
 		wlan_recv_event(pmpriv, link_idx, pevent->event_id, pevent);
 		break;
 #endif /* WIFI_DIRECT_SUPPORT */
@@ -1463,6 +1582,7 @@ mlan_status wlan_ops_sta_process_event(t_void *priv, t_u8 link_idx)
 			pmpriv->delay_link_lost = MFALSE;
 			wlan_handle_disconnect_event(pmpriv, link_idx);
 		}
+		// coverity[cert_str32_c_violation:SUPPRESS]
 		wlan_recv_event(pmpriv, link_idx,
 				MLAN_EVENT_ID_FW_REMAIN_ON_CHAN_EXPIRED,
 				pevent);
@@ -1478,6 +1598,7 @@ mlan_status wlan_ops_sta_process_event(t_void *priv, t_u8 link_idx)
 		memcpy_ext(pmadapter, (t_u8 *)pevent->event_buf,
 			   pmbuf->pbuf + pmbuf->data_offset, pevent->event_len,
 			   pevent->event_len);
+		// coverity[cert_str32_c_violation:SUPPRESS]
 		wlan_recv_event(pmpriv, link_idx, pevent->event_id, pevent);
 		break;
 
@@ -1516,6 +1637,7 @@ mlan_status wlan_ops_sta_process_event(t_void *priv, t_u8 link_idx)
 		memcpy_ext(pmadapter, (t_u8 *)pevent->event_buf,
 			   pmbuf->pbuf + pmbuf->data_offset, pevent->event_len,
 			   pevent->event_len);
+		// coverity[cert_str32_c_violation:SUPPRESS]
 		wlan_recv_event(pmpriv, link_idx, pevent->event_id, pevent);
 		break;
 	case EVENT_TX_STATUS_REPORT:
@@ -1528,6 +1650,7 @@ mlan_status wlan_ops_sta_process_event(t_void *priv, t_u8 link_idx)
 			   pmbuf->pbuf + pmbuf->data_offset, pevent->event_len,
 			   pevent->event_len);
 
+		// coverity[cert_str32_c_violation:SUPPRESS]
 		wlan_recv_event(pmpriv, link_idx, pevent->event_id, pevent);
 		break;
 	case EVENT_BT_COEX_WLAN_PARA_CHANGE:
@@ -1572,6 +1695,7 @@ mlan_status wlan_ops_sta_process_event(t_void *priv, t_u8 link_idx)
 		pevent->event_len = MLAN_SSU_BUF_SIZE;
 		*(t_ptr *)pevent->event_buf = (t_ptr)pmadapter->ssu_buf->pbuf +
 					      pmadapter->ssu_buf->data_offset;
+		// coverity[cert_str32_c_violation:SUPPRESS]
 		wlan_recv_event(pmpriv, link_idx, pevent->event_id, pevent);
 		wlan_free_ssu_pcie_buf(pmadapter);
 		break;
@@ -1610,9 +1734,9 @@ mlan_status wlan_ops_sta_process_event(t_void *priv, t_u8 link_idx)
 			wlan_convert_to_wifi_rtt_result_v3(pmpriv, event_ftm,
 							   pmbuf->data_len,
 							   pevent, is_failure);
+			// coverity[cert_str32_c_violation:SUPPRESS]
 			wlan_recv_event(pmpriv, link_idx, pevent->event_id,
 					pevent);
-			break;
 		}
 		pevent->event_id = MLAN_EVENT_ID_DRV_PASSTHRU;
 		// Ensure event_len does not exceed buffer size
@@ -1620,6 +1744,8 @@ mlan_status wlan_ops_sta_process_event(t_void *priv, t_u8 link_idx)
 		memcpy_ext(pmadapter, (t_u8 *)pevent->event_buf,
 			   pmbuf->pbuf + pmbuf->data_offset, pevent->event_len,
 			   pevent->event_len);
+		// coverity[cert_str32_c_violation:SUPPRESS]
+		// coverity[STRING_NULL:SUPPRESS]
 		wlan_recv_event(pmpriv, link_idx, pevent->event_id, pevent);
 		break;
 	case EVENT_VDLL_IND:
@@ -1684,6 +1810,7 @@ mlan_status wlan_ops_sta_process_event(t_void *priv, t_u8 link_idx)
 		memcpy_ext(pmadapter, (t_u8 *)pevent->event_buf,
 			   pmbuf->pbuf + pmbuf->data_offset, pevent->event_len,
 			   pevent->event_len);
+		// coverity[cert_str32_c_violation:SUPPRESS]
 		wlan_recv_event(pmpriv, link_idx, pevent->event_id, pevent);
 		break;
 	case EVENT_DPD_CAL:
@@ -1732,6 +1859,7 @@ mlan_status wlan_ops_sta_process_event(t_void *priv, t_u8 link_idx)
 				   sizeof(psta_reg_info->bandcfg));
 			psta_reg_info->channel = psta_info->channel;
 			psta_reg_info->regInfo = psta_info->regInfo;
+			// coverity[cert_str32_c_violation:SUPPRESS]
 			wlan_recv_event(pmpriv, link_idx,
 					MLAN_EVENT_ID_FW_CHAN_SWITCH_REGINFO,
 					pevent);
@@ -1751,13 +1879,20 @@ mlan_status wlan_ops_sta_process_event(t_void *priv, t_u8 link_idx)
 		       eventcause);
 		pevent->event_id = MLAN_EVENT_ID_FW_WIFI_CHANNEL_AVOID_LIST;
 		pevent->bss_index = pmpriv->bss_index;
-		pevent->event_len = pmbuf->data_len;
+		/* The allocation is MAX_EVENT_SIZE + sizeof(mlan_event), but
+		 * the memset above only clears MAX_EVENT_SIZE and event_buf
+		 * starts after the header, so clamp to the payload capacity.
+		 */
+		pevent->event_len =
+			MIN(pmbuf->data_len,
+			    (t_u32)(MAX_EVENT_SIZE - sizeof(mlan_event)));
 		// coverity[cert_arr30_c_violation:SUPPRESS]
 		memcpy_ext(pmadapter, (t_u8 *)pevent->event_buf,
 			   pmbuf->pbuf + pmbuf->data_offset, pevent->event_len,
 			   pevent->event_len);
 		DBG_HEXDUMP(MCMD_D, "WiFi channel avoid list",
 			    (t_u8 *)pevent->event_buf, pevent->event_len);
+		// coverity[cert_str32_c_violation:SUPPRESS]
 		wlan_recv_event(pmpriv, link_idx, pevent->event_id, pevent);
 		break;
 	case EVENT_EAPOL_M4_TX_COMPLETE:

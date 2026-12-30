@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: GPL-2.0
 /** @file moal_uap_cfg80211.c
  *
  * @brief This file contains the functions for uAP CFG80211.
@@ -6,18 +5,27 @@
  *
  * Copyright 2011-2026 NXP
  *
- * This software file (the File) is distributed by NXP
- * under the terms of the GNU General Public License Version 2, June 1991
- * (the License).  You may use, redistribute and/or modify the File in
- * accordance with the terms and conditions of the License, a copy of which
- * is available by writing to the Free Software Foundation, Inc.,
- * 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA or on the
- * worldwide web at http://www.gnu.org/licenses/old-licenses/gpl-2.0.txt.
+ * NXP CONFIDENTIAL
+ * The source code contained or described herein and all documents related to
+ * the source code (Materials) are owned by NXP, its
+ * suppliers and/or its licensors. Title to the Materials remains with NXP,
+ * its suppliers and/or its licensors. The Materials contain
+ * trade secrets and proprietary and confidential information of NXP, its
+ * suppliers and/or its licensors. The Materials are protected by worldwide
+ * copyright and trade secret laws and treaty provisions. No part of the
+ * Materials may be used, copied, reproduced, modified, published, uploaded,
+ * posted, transmitted, distributed, or disclosed in any way without NXP's prior
+ * express written permission.
  *
- * THE FILE IS DISTRIBUTED AS-IS, WITHOUT WARRANTY OF ANY KIND, AND THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY OR FITNESS FOR A PARTICULAR PURPOSE
- * ARE EXPRESSLY DISCLAIMED.  The License provides additional details about
- * this warranty disclaimer.
+ * No license under any patent, copyright, trade secret or other intellectual
+ * property right is granted to or conferred upon you by disclosure or delivery
+ * of the Materials, either expressly, by implication, inducement, estoppel or
+ * otherwise. Any license under such intellectual property rights must be
+ * express and approved by NXP in writing.
+ *
+ *  Alternatively, this software may be distributed under the terms of GPL v2.
+ *
+ *  SPDX-License-Identifier: GPL-2.0
  *
  */
 
@@ -36,6 +44,7 @@
  ********************************************************
  */
 extern const struct net_device_ops woal_uap_netdev_ops;
+#if CFG80211_VERSION_CODE >= KERNEL_VERSION(5, 8, 0)
 /* Handling for 6E Indoor/Outdoor Mode */
 #define UAP_MODE_IND HE_6G_REG_MODE_IND
 #define UAP_MODE_SP HE_6G_REG_MODE_SP
@@ -90,6 +99,7 @@ static rmp_table_t rmp_table_uap_6G[] = {
 		mode_psd_uap_JP_6G,
 	},
 };
+#endif
 
 #ifdef UAP_SUPPORT
 typedef enum {
@@ -742,6 +752,7 @@ static t_u8 woal_check_rsn_ie(const IEEEtypes_Rsn_t *rsn_ie,
 	int left = 0;
 	int count = 0;
 	int i = 0;
+	size_t pairwise_len = 0;
 	const wpa_suite_auth_key_mgmt_t *key_mgmt = NULL;
 
 	left = rsn_ie->len + 2;
@@ -763,6 +774,9 @@ static t_u8 woal_check_rsn_ie(const IEEEtypes_Rsn_t *rsn_ie,
 	}
 	count = woal_le16_to_cpu(rsn_ie->pairwise_cipher.count);
 	if (count < 1)
+		return MFALSE;
+	pairwise_len = (size_t)count * sizeof(wpa_suite);
+	if ((left - (int)sizeof(IEEEtypes_Rsn_t)) < (int)pairwise_len)
 		return MFALSE;
 
 	for (i = 0; i < count; i++) {
@@ -827,6 +841,7 @@ static t_u8 woal_check_wpa_ie(const IEEEtypes_Wpa_t *wpa_ie,
 	int left = 0;
 	int count = 0;
 	int i = 0;
+	size_t pairwise_len = 0;
 	const wpa_suite_auth_key_mgmt_t *key_mgmt = NULL;
 
 	left = wpa_ie->len + 2;
@@ -846,6 +861,9 @@ static t_u8 woal_check_wpa_ie(const IEEEtypes_Wpa_t *wpa_ie,
 	}
 	count = woal_le16_to_cpu(wpa_ie->pairwise_cipher.count);
 	if (count < 1)
+		return MFALSE;
+	pairwise_len = (size_t)count * sizeof(wpa_suite);
+	if ((left - (int)sizeof(IEEEtypes_Wpa_t)) < (int)pairwise_len)
 		return MFALSE;
 
 	for (i = 0; i < count; i++) {
@@ -1198,7 +1216,11 @@ static t_u16 woal_get_htcap_info(const t_u8 *ie, int len)
 
 	htcap_ie = (const IEEEtypes_HTCap_t *)woal_parse_ie_tlv(ie, len,
 								HT_CAPABILITY);
-	if (htcap_ie) {
+	/* Ensure the IE actually carries a full HTCap struct before the
+	 * cast dereferences fixed offsets past a short beacon-tail IE. */
+	if (htcap_ie &&
+	    htcap_ie->ieee_hdr.len >=
+		    (sizeof(IEEEtypes_HTCap_t) - sizeof(IEEEtypes_Header_t))) {
 		/* hostap has converted ht_cap_info to little endian, here
 		 * conver to host endian
 		 */
@@ -1223,6 +1245,9 @@ static const IEEEtypes_VHTCap_t *woal_get_vhtcap_info(const t_u8 *ie, int len)
 
 	vhtcap_ie = (const IEEEtypes_VHTCap_t *)woal_parse_ie_tlv(
 		ie, len, VHT_CAPABILITY);
+	if (vhtcap_ie && vhtcap_ie->ieee_hdr.len < (sizeof(IEEEtypes_VHTCap_t) -
+						    sizeof(IEEEtypes_Header_t)))
+		vhtcap_ie = NULL;
 	if (vhtcap_ie)
 		PRINTM(MMSG, "Get vht_cap from beacon ies: 0x%x\n",
 		       vhtcap_ie->vht_cap.vht_cap_info);
@@ -1244,6 +1269,10 @@ static const IEEEtypes_VHTOprat_t *woal_get_vht_oprat_ie(const t_u8 *ie,
 
 	vht_oprat_ie = (const IEEEtypes_VHTOprat_t *)woal_parse_ie_tlv(
 		ie, len, VHT_OPERATION);
+	if (vht_oprat_ie &&
+	    vht_oprat_ie->ieee_hdr.len <
+		    (sizeof(IEEEtypes_VHTOprat_t) - sizeof(IEEEtypes_Header_t)))
+		vht_oprat_ie = NULL;
 	if (vht_oprat_ie)
 		PRINTM(MMSG,
 		       "Get vht_oprat_ie from beacon ies: chan_width=%d\n",
@@ -1429,6 +1458,7 @@ static void woal_set_uap_rates(moal_private *priv, mlan_uap_bss_param *bss_cfg,
 	DBG_HEXDUMP(MCMD_D, "rates", bss_cfg->rates, sizeof(bss_cfg->rates));
 }
 
+#if CFG80211_VERSION_CODE >= KERNEL_VERSION(5, 8, 0)
 /**
  * @brief Parses the 6E Regulatory info from HE Oper IE and downloads
  *        the correct MODE-PSD-REGION table to FW
@@ -1442,8 +1472,10 @@ void woal_dnld_uap_6e_psd_table(moal_private *priv, const t_u8 *beacon_buf,
 				t_u32 buf_len)
 {
 	const IEEEtypes_HeOp_t *heoper_ie = NULL;
+	const IEEEtypes_He6GOpInfo_t *he6gop_ie = NULL;
 	mode_psd_t *mode_psd_6G = NULL;
 	t_u8 country_code[COUNTRY_CODE_LEN];
+	t_u8 reg_mode = 0;
 	char tmp[64] = {0};
 	ENTER();
 	/* Set the Country Code */
@@ -1455,16 +1487,32 @@ void woal_dnld_uap_6e_psd_table(moal_private *priv, const t_u8 *beacon_buf,
 	heoper_ie = (const IEEEtypes_HeOp_t *)woal_parse_ext_ie_tlv(
 		beacon_buf, buf_len, HE_OPERATION);
 
-	if (heoper_ie && heoper_ie->he_op_param.he_6g_op_info_present) {
-		PRINTM(MMSG, "===== 6E Reg Mode: %x =====",
-		       ((heoper_ie->option[1] & HE_OPER_CTRL_MASK) >> 3));
+	/* The full HeOp struct length is required for 6GHz Op Info parsing. */
+	if (heoper_ie &&
+	    heoper_ie->ieee_hdr.len >=
+		    (sizeof(IEEEtypes_HeOp_t) - sizeof(IEEEtypes_Header_t) -
+		     sizeof(heoper_ie->option)) &&
+	    heoper_ie->he_op_param.he_6g_op_info_present) {
+		/* Use helper to locate 6GHz Op Info at the correct variable
+		 * offset (past optional VHT Op Info / Max Co-Hosted BSSID
+		 * Indicator) and read the already-decoded regulatory_info
+		 * 3-bit bitfield directly */
+		he6gop_ie = woal_extract_he_6ghz_oper_ie(heoper_ie);
+		if (he6gop_ie) {
+			reg_mode = he6gop_ie->control.regulatory_info;
+		} else {
+			PRINTM(MERROR,
+			       "6E PSD: could not extract 6GHz Op Info "
+			       "(malformed/truncated HE Op IE); defaulting reg_mode=IND\n");
+		}
+		PRINTM(MMSG, "===== 6E Reg Mode: %x =====", reg_mode);
 		memset(priv->phandle->mode_psd_string, 0,
 		       sizeof(priv->phandle->mode_psd_string));
 		memset(priv->phandle->pwr_offset_string, 0,
 		       sizeof(priv->phandle->pwr_offset_string));
 		memset(priv->phandle->ru_string, 0,
 		       sizeof(priv->phandle->ru_string));
-		switch ((heoper_ie->option[1] & HE_OPER_CTRL_MASK) >> 3) {
+		switch (reg_mode) {
 		/* Indoor Mode */
 		case UAP_MODE_IND: {
 			/* Copy the initial Reg power string */
@@ -1695,6 +1743,7 @@ done:
 	LEAVE();
 	return;
 }
+#endif
 
 /**
  * @brief Configure uAP link information per BSS
@@ -1813,8 +1862,11 @@ static int woal_cfg80211_beacon_config(moal_private *priv,
 #endif
 	t_u8 wpa3_sae = 0;
 	const t_u8 *rsnx_ie = NULL;
+#if CFG80211_VERSION_CODE >= KERNEL_VERSION(5, 8, 0)
 	const IEEEtypes_HeOp_t *heoper_ie = NULL;
+	const IEEEtypes_He6GOpInfo_t *he6gop_ie = NULL;
 	t_u8 reg_mode = 0, chan_6g = 0;
+#endif
 	t_u8 link_idx = priv->link_idx;
 
 	ENTER();
@@ -2179,7 +2231,8 @@ static int woal_cfg80211_beacon_config(moal_private *priv,
 	if ((params->crypto.wpa_versions & NL80211_WPA_VERSION_1) &&
 	    (params->crypto.wpa_versions & NL80211_WPA_VERSION_2))
 		sys_config->protocol = PROTOCOL_WPA | PROTOCOL_WPA2;
-	else if (params->crypto.wpa_versions & NL80211_WPA_VERSION_2)
+	else if (params->crypto.wpa_versions &
+		 (NL80211_WPA_VERSION_2 | NL80211_WPA_VERSION_3))
 		sys_config->protocol = PROTOCOL_WPA2;
 	else if (params->crypto.wpa_versions & NL80211_WPA_VERSION_1)
 		sys_config->protocol = PROTOCOL_WPA;
@@ -2242,7 +2295,8 @@ static int woal_cfg80211_beacon_config(moal_private *priv,
 			if (params->crypto.wpa_versions & NL80211_WPA_VERSION_1)
 				sys_config->wpa_cfg.pairwise_cipher_wpa |=
 					CIPHER_TKIP;
-			if (params->crypto.wpa_versions & NL80211_WPA_VERSION_2)
+			if (params->crypto.wpa_versions &
+			    (NL80211_WPA_VERSION_2 | NL80211_WPA_VERSION_3))
 				sys_config->wpa_cfg.pairwise_cipher_wpa2 |=
 					CIPHER_TKIP;
 			break;
@@ -2250,7 +2304,8 @@ static int woal_cfg80211_beacon_config(moal_private *priv,
 			if (params->crypto.wpa_versions & NL80211_WPA_VERSION_1)
 				sys_config->wpa_cfg.pairwise_cipher_wpa |=
 					CIPHER_AES_CCMP;
-			if (params->crypto.wpa_versions & NL80211_WPA_VERSION_2)
+			if (params->crypto.wpa_versions &
+			    (NL80211_WPA_VERSION_2 | NL80211_WPA_VERSION_3))
 				sys_config->wpa_cfg.pairwise_cipher_wpa2 |=
 					CIPHER_AES_CCMP;
 			break;
@@ -2434,6 +2489,7 @@ static int woal_cfg80211_beacon_config(moal_private *priv,
 					 sizeof(IEEEtypes_Header_t)),
 					sizeof(IEEEtypes_HECap_t));
 		}
+#if CFG80211_VERSION_CODE >= KERNEL_VERSION(5, 8, 0)
 		/* Spectrum prioritization for 6E uAP in US-FCC region:
 		 * For BSS started on frequencies below 6.105GHz and in VLP reg
 		 * mode, don't start the BSS */
@@ -2444,17 +2500,20 @@ static int woal_cfg80211_beacon_config(moal_private *priv,
 				(const IEEEtypes_HeOp_t *)woal_parse_ext_ie_tlv(
 					ie, ie_len, HE_OPERATION);
 			if (heoper_ie)
-				DBG_HEXDUMP(MCMD_D, "HE Oper",
-					    (const t_u8 *)heoper_ie, 14);
+				DBG_HEXDUMP(MCMD_D, "==== HE Oper ====",
+					    (const t_u8 *)heoper_ie,
+					    woal_calculate_he_oper_size(
+						    (const t_u8 *)heoper_ie));
 
 			// Extract the reg mode and primary channel for the BSS
-			if (heoper_ie &&
-			    heoper_ie->he_op_param.he_6g_op_info_present) {
-				reg_mode = (heoper_ie->option[1] &
-					    HE_OPER_CTRL_MASK) >>
-					   3;
-				chan_6g = heoper_ie->option[0];
-				PRINTM(MCMND, "===== 6E Reg Mode: %x %d =====",
+			he6gop_ie = woal_extract_he_6ghz_oper_ie(heoper_ie);
+			if (he6gop_ie) {
+				/* regulatory_info is already a 3-bit bitfield
+				 * in IEEEtypes_6G_control_t; no further
+				 * mask/shift needed */
+				reg_mode = he6gop_ie->control.regulatory_info;
+				chan_6g = he6gop_ie->primary_channel;
+				PRINTM(MCMND, "==== 6E Reg Mode: %x %d ====\n",
 				       reg_mode, chan_6g);
 			}
 
@@ -2483,6 +2542,7 @@ static int woal_cfg80211_beacon_config(moal_private *priv,
 			memset(priv->phandle->ru_string, 0,
 			       sizeof(priv->phandle->ru_string));
 		}
+#endif
 
 #if CFG80211_VERSION_CODE > KERNEL_VERSION(5, 3, 0)
 		if (params->twt_responder == MFALSE) {
@@ -2859,6 +2919,9 @@ static int woal_cfg80211_add_vlan_vir_if(struct wiphy *wiphy,
 	ret = dev_alloc_name(ndev, ndev->name);
 	if (ret < 0) {
 		PRINTM(MFATAL, "Net device alloc name fail.\n");
+		/* Not registered yet, so needs_free_netdev will not fire;
+		 * free it here to avoid leaking the netdev. */
+		free_netdev(ndev);
 		ret = -EFAULT;
 		goto fail;
 	}
@@ -3235,7 +3298,13 @@ int woal_cfg80211_add_virt_if(struct wiphy *wiphy,
 #endif
 	if (!new_priv->mclist_workqueue) {
 		PRINTM(MERROR, "cannot alloc mclist workqueue\n");
-		return -EFAULT;
+		/* Roll back the interface accounting/allocation done above so
+		 * priv_num and the priv[] slot stay in sync with intf_num. */
+		handle->priv[new_priv->bss_index] = NULL;
+		handle->priv_num--;
+		free_netdev(new_priv->netdev);
+		ret = -EFAULT;
+		goto done;
 	}
 	MLAN_INIT_WORK(&new_priv->mclist_work, woal_mclist_work_queue);
 
@@ -3825,6 +3894,16 @@ int woal_cfg80211_del_virtual_intf(struct wiphy *wiphy,
 		if (netif_carrier_ok(dev))
 			netif_carrier_off(dev);
 		vlan_priv = (moal_private *)netdev_priv(dev);
+		/* The slot this points into is released when the station goes
+		 * away, and the back pointer is not cleared with it, so it has
+		 * to be checked before it is followed.
+		 */
+		if (!vlan_priv->vlan_sta_ptr) {
+			PRINTM(MERROR,
+			       "AP_VLAN: no station attached to this interface\n");
+			LEAVE();
+			return -EINVAL;
+		}
 		aid = vlan_priv->vlan_sta_ptr->aid;
 		PRINTM(MCMND, "wlan: Easymesh del Vlan aid=%d\n", aid);
 		vlan_sta_list =
@@ -5140,6 +5219,133 @@ void woal_cac_timer_func(void *context)
 }
 
 /**
+ * @brief Free the driver-owned deep copy of beacon_after buffers
+ *
+ * @param priv   a pointer to moal_private
+ *
+ * @return       N/A
+ */
+// coverity[HIS_COMF:SUPPRESS]
+// coverity[HIS_VOCF:SUPPRESS]
+static void woal_free_beacon_after(moal_private *priv)
+{
+	struct cfg80211_beacon_data *b = &priv->beacon_after;
+
+	if (b->head)
+		kfree(b->head);
+#if CFG80211_VERSION_CODE >= KERNEL_VERSION(3, 4, 0)
+	if (b->tail)
+		kfree(b->tail);
+	if (b->beacon_ies)
+		kfree(b->beacon_ies);
+	if (b->proberesp_ies)
+		kfree(b->proberesp_ies);
+	if (b->assocresp_ies)
+		kfree(b->assocresp_ies);
+#else
+	if (b->tail)
+		kfree(b->tail);
+	if (b->proberesp_ies)
+		kfree(b->proberesp_ies);
+	if (b->assocresp_ies)
+		kfree(b->assocresp_ies);
+#endif
+	memset(b, 0, sizeof(*b));
+}
+
+/**
+ * @brief Deep-copy a cfg80211_beacon_data into priv->beacon_after
+ *
+ * The kernel sets the head/tail and *_ies pointers to skb-owned memory that is
+ * freed as soon as the netlink handler returns. The deferred CSA work runs
+ * after that, so the buffers must be duplicated into driver-owned memory to
+ * avoid a use-after-free.
+ *
+ * @param priv   a pointer to moal_private
+ * @param src    a pointer to the source cfg80211_beacon_data
+ *
+ * @return       0 on success, -ENOMEM on allocation failure
+ */
+// coverity[HIS_COMF:SUPPRESS]
+// coverity[HIS_VOCF:SUPPRESS]
+// coverity[HIS_GOTO:SUPPRESS]
+// coverity[HIS_RETURN:SUPPRESS]
+static int woal_dup_beacon_after(moal_private *priv,
+				 struct cfg80211_beacon_data *src)
+{
+	struct cfg80211_beacon_data *dst = &priv->beacon_after;
+
+	/* Release any previously stored copy first. */
+	woal_free_beacon_after(priv);
+	/* Copy the scalar members (lengths, csa fields, etc.). */
+	moal_memcpy_ext(priv->phandle, dst, src,
+			sizeof(struct cfg80211_beacon_data), sizeof(*dst));
+	/* NULL the pointers so a partial failure frees cleanly. */
+	dst->head = NULL;
+	dst->tail = NULL;
+#if CFG80211_VERSION_CODE >= KERNEL_VERSION(3, 4, 0)
+	dst->beacon_ies = NULL;
+#endif
+	dst->proberesp_ies = NULL;
+	dst->assocresp_ies = NULL;
+
+	if (src->head && src->head_len) {
+		dst->head = kmalloc(src->head_len, GFP_KERNEL);
+		if (!dst->head)
+			goto nomem;
+		// coverity[misra_c_2012_rule_11_8_violation:SUPPRESS]
+		moal_memcpy_ext(priv->phandle, (void *)dst->head, src->head,
+				src->head_len, src->head_len);
+	}
+	if (src->tail && src->tail_len) {
+		dst->tail = kmalloc(src->tail_len, GFP_KERNEL);
+		if (!dst->tail)
+			goto nomem;
+		// coverity[misra_c_2012_rule_11_8_violation:SUPPRESS]
+		moal_memcpy_ext(priv->phandle, (void *)dst->tail, src->tail,
+				src->tail_len, src->tail_len);
+	}
+#if CFG80211_VERSION_CODE >= KERNEL_VERSION(3, 4, 0)
+	if (src->beacon_ies && src->beacon_ies_len) {
+		dst->beacon_ies = kmalloc(src->beacon_ies_len, GFP_KERNEL);
+		if (!dst->beacon_ies)
+			goto nomem;
+		// coverity[misra_c_2012_rule_11_8_violation:SUPPRESS]
+		moal_memcpy_ext(priv->phandle, (void *)dst->beacon_ies,
+				src->beacon_ies, src->beacon_ies_len,
+				src->beacon_ies_len);
+	}
+#endif
+	if (src->proberesp_ies && src->proberesp_ies_len) {
+		dst->proberesp_ies =
+			kmalloc(src->proberesp_ies_len, GFP_KERNEL);
+		if (!dst->proberesp_ies)
+			goto nomem;
+		// coverity[misra_c_2012_rule_11_8_violation:SUPPRESS]
+		moal_memcpy_ext(priv->phandle, (void *)dst->proberesp_ies,
+				src->proberesp_ies, src->proberesp_ies_len,
+				src->proberesp_ies_len);
+	}
+	if (src->assocresp_ies && src->assocresp_ies_len) {
+		dst->assocresp_ies =
+			kmalloc(src->assocresp_ies_len, GFP_KERNEL);
+		if (!dst->assocresp_ies)
+			goto nomem;
+		// coverity[misra_c_2012_rule_11_8_violation:SUPPRESS]
+		moal_memcpy_ext(priv->phandle, (void *)dst->assocresp_ies,
+				src->assocresp_ies, src->assocresp_ies_len,
+				src->assocresp_ies_len);
+	}
+	return 0;
+
+nomem:
+	PRINTM(MERROR, "%s: failed to duplicate beacon_after buffers\n",
+	       __func__);
+	woal_free_beacon_after(priv);
+	return -ENOMEM;
+}
+
+/**
  * @brief This function switch AP's channel
  *        1. clear mgmt IEs		2. stop uAP
  *	  3. set beacon after		4. set new channel
@@ -5266,6 +5472,9 @@ cfg80211_ch_switch_notify(priv->netdev, &priv->links[link_idx].chan);
 		priv->uap_tx_blocked = MFALSE;
 	}
 done:
+	/* Release the driver-owned deep copy of the beacon_after buffers
+	 * now that set_beacon has consumed them. */
+	woal_free_beacon_after(priv);
 	LEAVE();
 	return;
 }
@@ -5547,6 +5756,7 @@ int woal_cfg80211_channel_switch(struct wiphy *wiphy, struct net_device *dev,
 		ret = -EINVAL;
 		goto done;
 	}
+#if CFG80211_VERSION_CODE >= KERNEL_VERSION(5, 8, 0)
 	if (priv->phandle->dfs_region == NXP_DFS_FCC &&
 	    priv->uap_vlp_reg_mode == UAP_MODE_VLP &&
 	    params->chandef.chan->band == NL80211_BAND_6GHZ) {
@@ -5560,6 +5770,7 @@ int woal_cfg80211_channel_switch(struct wiphy *wiphy, struct net_device *dev,
 			goto done;
 		}
 	}
+#endif
 	bss_cfg = kzalloc(sizeof(mlan_uap_bss_param), GFP_ATOMIC);
 	if (!bss_cfg) {
 		PRINTM(MERROR, "Fail to alloc memory for mlan_uap_bss_param\n");
@@ -5588,10 +5799,14 @@ int woal_cfg80211_channel_switch(struct wiphy *wiphy, struct net_device *dev,
 	moal_memcpy_ext(priv->phandle, &priv->csa_chan, &params->chandef,
 			sizeof(struct cfg80211_chan_def),
 			sizeof(priv->csa_chan));
-	moal_memcpy_ext(priv->phandle, &priv->beacon_after,
-			&params->beacon_after,
-			sizeof(struct cfg80211_beacon_data),
-			sizeof(priv->beacon_after));
+	/* Deep-copy beacon_after into driver-owned memory. The kernel frees
+	 * the netlink skb (and thus params->beacon_after.head/tail and *_ies)
+	 * as soon as this handler returns, so a shallow struct copy would leave
+	 * dangling pointers for the deferred csa_work to dereference. */
+	if (woal_dup_beacon_after(priv, &params->beacon_after)) {
+		ret = -ENOMEM;
+		goto done;
+	}
 #if CFG80211_VERSION_CODE < KERNEL_VERSION(6, 7, 0)
 	/* ECSA Handling: Send updated beacon_after from cfg80211 to FW */
 	if (priv->beacon_after.tail && priv->beacon_after.tail_len &&
@@ -5600,6 +5815,7 @@ int woal_cfg80211_channel_switch(struct wiphy *wiphy, struct net_device *dev,
 					     &params->beacon_after)) {
 			PRINTM(MERROR, "%s: Setting beacon_after ies failed\n",
 			       __func__);
+			ret = -ENOTSUPP;
 			goto done;
 		}
 	}
@@ -5616,8 +5832,16 @@ int woal_cfg80211_channel_switch(struct wiphy *wiphy, struct net_device *dev,
 		chsw_msec = params->count * bss_cfg->beacon_period;
 		queue_delayed_work(priv->csa_workqueue, &priv->csa_work,
 				   msecs_to_jiffies(chsw_msec));
+	} else {
+		/* Deferred path not taken (FW ECSA offload handles the switch);
+		 * the deep copy is no longer needed here, so free it to avoid a
+		 * leak. */
+		woal_free_beacon_after(priv);
 	}
 done:
+	/* On any error before the switch consumes it, drop the deep copy. */
+	if (ret)
+		woal_free_beacon_after(priv);
 	kfree(bss_cfg);
 	LEAVE();
 	return ret;

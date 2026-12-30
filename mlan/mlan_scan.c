@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: GPL-2.0
 /** @file mlan_scan.c
  *
  *  @brief Functions implementing wlan scan IOCTL and firmware command APIs
@@ -9,18 +8,28 @@
  *
  *  Copyright 2008-2026 NXP
  *
- *  This software file (the File) is distributed by NXP
- *  under the terms of the GNU General Public License Version 2, June 1991
- *  (the License).  You may use, redistribute and/or modify the File in
- *  accordance with the terms and conditions of the License, a copy of which
- *  is available by writing to the Free Software Foundation, Inc.,
- *  51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA or on the
- *  worldwide web at http://www.gnu.org/licenses/old-licenses/gpl-2.0.txt.
+ *  NXP CONFIDENTIAL
+ *  The source code contained or described herein and all documents related to
+ *  the source code (Materials) are owned by NXP, its
+ *  suppliers and/or its licensors. Title to the Materials remains with NXP,
+ *  its suppliers and/or its licensors. The Materials contain
+ *  trade secrets and proprietary and confidential information of NXP, its
+ *  suppliers and/or its licensors. The Materials are protected by worldwide
+ *  copyright and trade secret laws and treaty provisions. No part of the
+ *  Materials may be used, copied, reproduced, modified, published, uploaded,
+ *  posted, transmitted, distributed, or disclosed in any way without NXP's
+ *  prior express written permission.
  *
- *  THE FILE IS DISTRIBUTED AS-IS, WITHOUT WARRANTY OF ANY KIND, AND THE
- *  IMPLIED WARRANTIES OF MERCHANTABILITY OR FITNESS FOR A PARTICULAR PURPOSE
- *  ARE EXPRESSLY DISCLAIMED.  The License provides additional details about
- *  this warranty disclaimer.
+ *  No license under any patent, copyright, trade secret or other intellectual
+ *  property right is granted to or conferred upon you by disclosure or delivery
+ *  of the Materials, either expressly, by implication, inducement, estoppel or
+ *  otherwise. Any license under such intellectual property rights must be
+ *  express and approved by NXP in writing.
+ *
+ *  Alternatively, this software may be distributed under the terms of GPL v2.
+ *
+ *  SPDX-License-Identifier: GPL-2.0
+ *
  *
  */
 
@@ -673,8 +682,9 @@ wlan_scan_rnr_coloc_ap_ssid_match(mlan_adapter *pmadapter,
 			    (*pscan_cfg->ssid_list[ssid_idx].ssid ||
 			     pscan_cfg->ssid_list[ssid_idx].max_len));
 	     ssid_idx++) {
-		ssid_len = wlan_strlen(
-			(const char *)pscan_cfg->ssid_list[ssid_idx].ssid);
+		ssid_len = wlan_strnlen(
+			(const char *)pscan_cfg->ssid_list[ssid_idx].ssid,
+			MLAN_MAX_SSID_LENGTH);
 
 		/* Wildcard ssid in the scan request */
 		if (!ssid_len) {
@@ -810,7 +820,9 @@ static t_u16 wlan_fill_6g_scan_params(mlan_private *pmpriv, t_u8 *ptlv_pos,
 	t_u16 tlv_len = 0;
 	t_u8 i;
 
-	for (i = 0; i < pscan_cfg_out->num_6g_scan_params; i++) {
+	for (i = 0; i < MIN(pscan_cfg_out->num_6g_scan_params,
+			    WLAN_MAX_6G_SCAN_PARAMS_LIST);
+	     i++) {
 		if (pscan_cfg_out->scan_param_list[i].channel == channel) {
 			p6g_scan_params =
 				(MrvlIEtypes_6g_scan_params_t *)(ptlv_pos +
@@ -1817,27 +1829,42 @@ static mlan_status wlan_scan_setup_scan_config(
 
 		if (pmadapter->ext_scan) {
 			if (puser_scan_in->bssid_num) {
+				t_u8 bssid_num = puser_scan_in->bssid_num;
+
+				/* bssid_list[] holds MAX_BSSID_FILTER_LIST
+				 * entries. The count comes from the scan
+				 * request as a single byte, so without this
+				 * cap the copy reads past the list and the
+				 * cursor is advanced past the command buffer.
+				 */
+				if (bssid_num > MAX_BSSID_FILTER_LIST)
+					bssid_num = MAX_BSSID_FILTER_LIST;
 				pbssid_tlv =
 					(MrvlIEtypes_Bssid_List_t *)ptlv_pos;
 				pbssid_tlv->header.type = TLV_TYPE_BSSID;
 				pbssid_tlv->header.len = wlan_cpu_to_le16(
-					MLAN_MAC_ADDR_LENGTH *
-					puser_scan_in->bssid_num);
+					MLAN_MAC_ADDR_LENGTH * bssid_num);
+				/* The destination is declared as a single
+				 * entry, but it sits inside the wider scan
+				 * configuration allocation whose size the union
+				 * configures for the whole TLV list. The count
+				 * is already limited to the list size above, so
+				 * the copy stays inside the command buffer.
+				 */
+				// coverity[overrun:SUPPRESS]
+				// coverity[cert_str31_c_violation:SUPPRESS]
+				// coverity[cert_arr30_c_violation:SUPPRESS]
 				memcpy_ext(pmadapter, pbssid_tlv->bssid,
 					   puser_scan_in->bssid_list,
-					   MLAN_MAC_ADDR_LENGTH *
-						   puser_scan_in->bssid_num,
-					   MLAN_MAC_ADDR_LENGTH *
-						   puser_scan_in->bssid_num);
+					   MLAN_MAC_ADDR_LENGTH * bssid_num,
+					   sizeof(puser_scan_in->bssid_list));
 				ptlv_pos += sizeof(MrvlIEtypesHeader_t) +
-					    MLAN_MAC_ADDR_LENGTH *
-						    puser_scan_in->bssid_num;
-				DBG_HEXDUMP(
-					MCMD_D, "scan bssid filter", pbssid_tlv,
-					sizeof(MrvlIEtypesHeader_t) +
-						MLAN_MAC_ADDR_LENGTH *
-							puser_scan_in
-								->bssid_num);
+					    MLAN_MAC_ADDR_LENGTH * bssid_num;
+				DBG_HEXDUMP(MCMD_D, "scan bssid filter",
+					    pbssid_tlv,
+					    sizeof(MrvlIEtypesHeader_t) +
+						    MLAN_MAC_ADDR_LENGTH *
+							    bssid_num);
 			} else if (memcmp(pmadapter,
 					  pscan_cfg_out->specific_bssid,
 					  &zero_mac, sizeof(zero_mac))) {
@@ -1859,8 +1886,9 @@ static mlan_status wlan_scan_setup_scan_config(
 		      (*puser_scan_in->ssid_list[ssid_idx].ssid ||
 		       puser_scan_in->ssid_list[ssid_idx].max_len));
 		     ssid_idx++) {
-			ssid_len = wlan_strlen(
-				(char *)puser_scan_in->ssid_list[ssid_idx].ssid);
+			ssid_len = wlan_strnlen(
+				(char *)puser_scan_in->ssid_list[ssid_idx].ssid,
+				MLAN_MAX_SSID_LENGTH);
 
 			pwildcard_ssid_tlv =
 				(MrvlIEtypes_WildCardSsIdParamSet_t *)ptlv_pos;
@@ -3145,6 +3173,8 @@ static mlan_status wlan_interpret_bss_desc_with_ie(pmlan_adapter pmadapter,
 			}
 			break;
 		case HT_CAPABILITY:
+			if (element_len < sizeof(HTCap_t))
+				break;
 			pbss_entry->pht_cap = (IEEEtypes_HTCap_t *)pcurrent_ptr;
 			offset = pcurrent_ptr - pbss_entry->pbeacon_buf;
 			pbss_entry->ht_cap_offset = (t_u16)(offset);
@@ -5855,6 +5885,7 @@ static t_bool wlan_scan_6g_network(mlan_private *pmpriv,
  *
  *  @return             MLAN_STATUS_SUCCESS or MLAN_STATUS_FAILURE
  */
+// coverity[HIS_PATH:SUPPRESS]
 mlan_status wlan_ret_802_11_scan(mlan_private *pmpriv, t_u8 link_idx,
 				 HostCmd_DS_COMMAND *resp, t_void *pioctl_buf)
 {
@@ -5908,6 +5939,30 @@ mlan_status wlan_ret_802_11_scan(mlan_private *pmpriv, t_u8 link_idx,
 
 	scan_resp_size = resp->size;
 
+	/* Every walk below is bounded only by these two firmware numbers, so
+	 * they have to describe the reply that was actually received. The
+	 * descriptor block must fit inside the reply, after the fixed fields
+	 * and the response header.
+	 */
+	if (scan_resp_size < (sizeof(pscan_rsp->bss_descript_size) +
+			      sizeof(pscan_rsp->number_of_sets) + S_DS_GEN)) {
+		PRINTM(MERROR, "SCAN_RESP: resp size %d too short\n",
+		       scan_resp_size);
+		status_code = MLAN_ERROR_CMD_SCAN_FAIL;
+		ret = MLAN_STATUS_FAILURE;
+		goto done;
+	}
+	if (bytes_left >
+	    (scan_resp_size - (sizeof(pscan_rsp->bss_descript_size) +
+			       sizeof(pscan_rsp->number_of_sets) + S_DS_GEN))) {
+		PRINTM(MERROR,
+		       "SCAN_RESP: bss_descript_size %d exceeds resp size %d\n",
+		       bytes_left, scan_resp_size);
+		status_code = MLAN_ERROR_CMD_SCAN_FAIL;
+		ret = MLAN_STATUS_FAILURE;
+		goto done;
+	}
+
 	PRINTM(MINFO, "SCAN_RESP: returned %d APs before parsing\n",
 	       pscan_rsp->number_of_sets);
 
@@ -5952,6 +6007,17 @@ mlan_status wlan_ret_802_11_scan(mlan_private *pmpriv, t_u8 link_idx,
 	wlan_ret_802_11_scan_get_tlv_ptrs(pmadapter, ptlv, tlv_buf_size,
 					  TLV_TYPE_TSFTIMESTAMP,
 					  (MrvlIEtypes_Data_t **)&ptsf_tlv);
+	/* Validate the TSF TLV actually carries number_of_sets entries before
+	 * it is indexed per-BSS below; otherwise a short FW TLV over-reads.
+	 */
+	if (ptsf_tlv &&
+	    wlan_le16_to_cpu(ptsf_tlv->header.len) <
+		    // coverity[misra_c_2012_rule_10_8_violation:SUPPRESS]
+		    (t_u16)(pscan_rsp->number_of_sets * TSF_DATA_SIZE)) {
+		PRINTM(MERROR, "SCAN_RESP: Incorrect size of TSF TLV %d.\n",
+		       wlan_le16_to_cpu(ptsf_tlv->header.len));
+		ptsf_tlv = MNULL;
+	}
 
 	/*
 	 * Search the TLV buffer space in the scan response
@@ -5960,6 +6026,17 @@ mlan_status wlan_ret_802_11_scan(mlan_private *pmpriv, t_u8 link_idx,
 	wlan_ret_802_11_scan_get_tlv_ptrs(
 		pmadapter, ptlv, tlv_buf_size, TLV_TYPE_CHANNELBANDLIST,
 		(MrvlIEtypes_Data_t **)&pchan_band_tlv);
+	/* Validate the chan-band TLV carries number_of_sets entries before it
+	 * is indexed per-BSS below; otherwise a short FW TLV over-reads.
+	 */
+	if (pchan_band_tlv && wlan_le16_to_cpu(pchan_band_tlv->header.len) <
+				      (t_u16)(pscan_rsp->number_of_sets *
+					      sizeof(ChanBandParamSet_t))) {
+		PRINTM(MERROR,
+		       "SCAN_RESP: Incorrect size of chan-band TLV %d.\n",
+		       wlan_le16_to_cpu(pchan_band_tlv->header.len));
+		pchan_band_tlv = MNULL;
+	}
 	wlan_ret_802_11_scan_get_tlv_ptrs(
 		pmadapter, ptlv, tlv_buf_size, TLV_TYPE_CHANNEL_STATS,
 		(MrvlIEtypes_Data_t **)&pchanstats_tlv);
@@ -6344,6 +6421,7 @@ mlan_status wlan_cmd_802_11_scan_ext(mlan_private *pmpriv,
  *
  *  @return             MLAN_STATUS_SUCCESS or MLAN_STATUS_FAILURE
  */
+// coverity[HIS_STMT:SUPPRESS]
 mlan_status wlan_ret_802_11_scan_ext(mlan_private *pmpriv,
 				     HostCmd_DS_COMMAND *resp,
 				     t_void *pioctl_buf)
@@ -6392,6 +6470,16 @@ mlan_status wlan_ret_802_11_scan_ext(mlan_private *pmpriv,
 		return MLAN_STATUS_SUCCESS;
 	}
 	tlv = (MrvlIEtypesHeader_t *)pext_scan_cmd->tlv_buffer;
+	/* The subtraction below is stored in an unsigned 16-bit counter, so a
+	 * reply shorter than the fixed part wraps it to about 65000 and the
+	 * walk then runs past the reply buffer.
+	 */
+	if (resp->size < (sizeof(HostCmd_DS_802_11_SCAN_EXT) - 1 + S_DS_GEN)) {
+		PRINTM(MERROR, "SCAN_EXT resp too short, size=%d\n",
+		       resp->size);
+		LEAVE();
+		return MLAN_STATUS_FAILURE;
+	}
 	tlv_buf_left = resp->size -
 		       (sizeof(HostCmd_DS_802_11_SCAN_EXT) - 1 + S_DS_GEN);
 	while (tlv_buf_left >= sizeof(MrvlIEtypesHeader_t)) {
@@ -6870,6 +6958,8 @@ static mlan_status wlan_update_nonTx_bss_desc(mlan_adapter *pmadapter,
 					    sizeof(IEEEtypes_Header_t));
 			break;
 		case HT_CAPABILITY:
+			if (element_len < sizeof(HTCap_t))
+				break;
 			pnew_entry->pht_cap = (IEEEtypes_HTCap_t *)pcurrent_ptr;
 			pnew_entry->ht_cap_offset = (t_u16)((
 				t_s16)(pcurrent_ptr - pnew_entry->pbeacon_buf));
@@ -7490,20 +7580,28 @@ static void wlan_gen_non_trans_bssid_profile(mlan_private *pmpriv,
 {
 	mlan_adapter *pmadapter = pmpriv->adapter;
 	t_u8 *pcurrent_ptr = pmerged_profile;
-	IEEEtypes_ElementId_e element_id =
-		(IEEEtypes_ElementId_e)(*((t_u8 *)pcurrent_ptr));
+	IEEEtypes_ElementId_e element_id = 0;
 	IEEEtypes_MultiBSSIDIndex_t *pbssid_index = MNULL;
 	IEEEtypes_NotxBssCap_t *pcap = MNULL;
 	mlan_callbacks *pcb = (pmlan_callbacks)&pmadapter->callbacks;
 	BSSDescriptor_t *bss_new_entry = MNULL;
 	t_u8 *pbeacon_buf = MNULL, *pnew_beacon_buf = MNULL;
-	t_u8 element_len = *((t_u8 *)pcurrent_ptr + 1);
+	t_u8 element_len = 0;
 	t_u32 left_len = profile_len;
 	t_u32 ie_len = pbss_entry->beacon_buf_size - BEACON_FIX_SIZE;
 	t_u32 copied_len = 0;
 	t_u8 ret = MFALSE;
 
 	ENTER();
+	if (!pmerged_profile || profile_len < sizeof(IEEEtypes_Header_t)) {
+		PRINTM(MERROR, "Invalid NonTx BSSID profile length: %d\n",
+		       profile_len);
+		LEAVE();
+		return;
+	}
+
+	element_id = (IEEEtypes_ElementId_e)pcurrent_ptr[0];
+	element_len = pcurrent_ptr[1];
 	/* Check for NonTx BSSID Capability */
 	if (element_id != NONTX_BSSID_CAP || element_len != 2) {
 		PRINTM(MERROR,
@@ -7526,6 +7624,10 @@ static void wlan_gen_non_trans_bssid_profile(mlan_private *pmpriv,
 		/* Find the NonTx Capability */
 		if (element_id == NONTX_BSSID_CAP) {
 			pcap = (IEEEtypes_NotxBssCap_t *)pcurrent_ptr;
+			if (!pcap) {
+				PRINTM(MERROR, "Invalid pcap info\n");
+				goto done;
+			}
 			PRINTM(MINFO, "NonTx Cap =%x\n", pcap->cap);
 		}
 
@@ -7569,6 +7671,10 @@ static void wlan_gen_non_trans_bssid_profile(mlan_private *pmpriv,
 						    pbssid_index->bssid_index,
 						    max_bssid_indicator);
 
+		// coverity[dereference:SUPPRESS] :
+		// coverity[cert_exp34_c_violation:SUPPRESS]
+		// coverity[var_deref_op:SUPPRESS]
+		// coverity[forward_null:SUPPRESS]
 		memcpy_ext(pmadapter, &bss_new_entry->cap_info, &pcap->cap,
 			   sizeof(IEEEtypes_CapInfo_t),
 			   sizeof(IEEEtypes_CapInfo_t));
@@ -8240,6 +8346,7 @@ done:
  *
  *  @return             MLAN_STATUS_SUCCESS or MLAN_STATUS_FAILURE
  */
+// coverity[HIS_CCM:SUPPRESS]
 mlan_status wlan_handle_event_ext_scan_report(mlan_private *pmpriv,
 					      t_u8 link_idx, mlan_buffer *pmbuf)
 {
@@ -8253,10 +8360,24 @@ mlan_status wlan_handle_event_ext_scan_report(mlan_private *pmpriv,
 		(pmlan_event_scan_result)(pmbuf->pbuf + pmbuf->data_offset);
 	t_u8 *ptlv = (pmbuf->pbuf + pmbuf->data_offset +
 		      sizeof(mlan_event_scan_result));
-	t_u16 tlv_buf_left = wlan_le16_to_cpu(pevent_scan->buf_size);
+	t_u16 tlv_buf_left = 0;
 
 	DBG_HEXDUMP(MCMD_D, "EVENT EXT_SCAN", pmbuf->pbuf + pmbuf->data_offset,
 		    pmbuf->data_len);
+
+	/* The event has to be long enough to hold its own fixed part, and the
+	 * walk length it declares has to fit in what is left. The sibling
+	 * scan-status handler already makes both checks; this one did not, so
+	 * a firmware size drove the walk past the event buffer.
+	 */
+	if (pmbuf->data_len < sizeof(mlan_event_scan_result)) {
+		PRINTM(MERROR, "Wrong ext scan report event data length\n");
+		LEAVE();
+		return MLAN_STATUS_FAILURE;
+	}
+	tlv_buf_left = wlan_le16_to_cpu(pevent_scan->buf_size);
+	if (tlv_buf_left > (pmbuf->data_len - sizeof(mlan_event_scan_result)))
+		tlv_buf_left = pmbuf->data_len - sizeof(mlan_event_scan_result);
 
 	if (!pevent_scan->more_event)
 		pmadapter->scan_state |= SCAN_STATE_EXT_SCAN_RESULT |
@@ -8858,8 +8979,9 @@ mlan_status wlan_cmd_bgscan_config(mlan_private *pmpriv,
 			    (*bg_scan_in->ssid_list[ssid_idx].ssid ||
 			     bg_scan_in->ssid_list[ssid_idx].max_len));
 	     ssid_idx++) {
-		ssid_len = wlan_strlen(
-			(char *)bg_scan_in->ssid_list[ssid_idx].ssid);
+		ssid_len = wlan_strnlen(
+			(char *)bg_scan_in->ssid_list[ssid_idx].ssid,
+			MLAN_MAX_SSID_LENGTH);
 		pwildcard_ssid_tlv = (MrvlIEtypes_WildCardSsIdParamSet_t *)tlv;
 		pwildcard_ssid_tlv->header.type =
 			wlan_cpu_to_le16(TLV_TYPE_WILDCARDSSID);
@@ -9107,6 +9229,13 @@ mlan_status wlan_cmd_bgscan_config(mlan_private *pmpriv,
 		cmd_size += sizeof(MrvlIEtypes_EESParamSet_t);
 
 		if (bg_scan_in->network_count) {
+			/* The count comes from the caller and selects entries
+			 * of a fixed-size array, as well as driving one set of
+			 * appended elements per entry, so it is capped at that
+			 * array before either use.
+			 */
+			if (bg_scan_in->network_count > EES_MAX_SSIDS)
+				bg_scan_in->network_count = EES_MAX_SSIDS;
 			/* Fill EES network configuration */
 			tlv_ees_net_cfg = (MrvlIEtype_EESNetworkCfg_t *)tlv;
 			tlv_ees_net_cfg->header.type =
@@ -9124,9 +9253,10 @@ mlan_status wlan_cmd_bgscan_config(mlan_private *pmpriv,
 			cmd_size += sizeof(MrvlIEtype_EESNetworkCfg_t);
 			for (index = 0; index < bg_scan_in->network_count;
 			     index++) {
-				if (wlan_strlen((char *)bg_scan_in
-							->ees_ssid_cfg[index]
-							.ssid)) {
+				if (wlan_strnlen((char *)bg_scan_in
+							 ->ees_ssid_cfg[index]
+							 .ssid,
+						 MLAN_MAX_SSID_LENGTH)) {
 					/* Fill SSID settings */
 					tlv_ssid =
 						(MrvlIEtypes_SsIdParamSet_t *)

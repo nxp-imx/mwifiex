@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: GPL-2.0
 /** @file moal_cfg80211.c
  *
  * @brief This file contains the functions for CFG80211.
@@ -6,18 +5,27 @@
  *
  * Copyright 2011-2026 NXP
  *
- * This software file (the File) is distributed by NXP
- * under the terms of the GNU General Public License Version 2, June 1991
- * (the License).  You may use, redistribute and/or modify the File in
- * accordance with the terms and conditions of the License, a copy of which
- * is available by writing to the Free Software Foundation, Inc.,
- * 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA or on the
- * worldwide web at http://www.gnu.org/licenses/old-licenses/gpl-2.0.txt.
+ * NXP CONFIDENTIAL
+ * The source code contained or described herein and all documents related to
+ * the source code (Materials) are owned by NXP, its
+ * suppliers and/or its licensors. Title to the Materials remains with NXP,
+ * its suppliers and/or its licensors. The Materials contain
+ * trade secrets and proprietary and confidential information of NXP, its
+ * suppliers and/or its licensors. The Materials are protected by worldwide
+ * copyright and trade secret laws and treaty provisions. No part of the
+ * Materials may be used, copied, reproduced, modified, published, uploaded,
+ * posted, transmitted, distributed, or disclosed in any way without NXP's prior
+ * express written permission.
  *
- * THE FILE IS DISTRIBUTED AS-IS, WITHOUT WARRANTY OF ANY KIND, AND THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY OR FITNESS FOR A PARTICULAR PURPOSE
- * ARE EXPRESSLY DISCLAIMED.  The License provides additional details about
- * this warranty disclaimer.
+ * No license under any patent, copyright, trade secret or other intellectual
+ * property right is granted to or conferred upon you by disclosure or delivery
+ * of the Materials, either expressly, by implication, inducement, estoppel or
+ * otherwise. Any license under such intellectual property rights must be
+ * express and approved by NXP in writing.
+ *
+ *  Alternatively, this software may be distributed under the terms of GPL v2.
+ *
+ *  SPDX-License-Identifier: GPL-2.0
  *
  */
 
@@ -1985,6 +1993,18 @@ int woal_cfg80211_add_key(struct wiphy *wiphy,
 		PRINTM(MINFO, "Skip set keys during ft connecting\n");
 		return -EFAULT;
 	}
+#if CFG80211_VERSION_CODE >= KERNEL_VERSION(3, 8, 0)
+	/* During FT the supplicant probes the PTK install before (re)assoc; the
+	 * FW only takes it once associated, so skip the doomed round trip and
+	 * let the supplicant retry after reassociation. auth_alg is cleared
+	 * again at the start of woal_cfg80211_associate().
+	 */
+	if (pairwise && priv->auth_alg == WLAN_AUTH_FT) {
+		PRINTM(MINFO,
+		       "Skip pairwise key install before FT reassociation\n");
+		return -EFAULT;
+	}
+#endif /* CFG80211_VERSION_CODE >= KERNEL_VERSION(3, 8, 0) */
 
 	/** cancel pending scan */
 	woal_cancel_scan(priv, MOAL_IOCTL_WAIT);
@@ -3715,7 +3735,7 @@ int woal_cfg80211_mgmt_tx(struct wiphy *wiphy,
 			  bool dont_wait_for_ack,
 #endif
 #endif
-#if KERNEL_VERSION(7, 2, 0) <= CFG80211_VERSION_CODE
+#if KERNEL_VERSION(7, 3, 0) <= CFG80211_VERSION_CODE
 			  u64 cookie)
 {
 	u64 *cookie_ptr = &cookie;
@@ -3958,7 +3978,7 @@ int woal_cfg80211_mgmt_tx(struct wiphy *wiphy,
 	}
 #endif
 
-#if KERNEL_VERSION(7, 2, 0) <= CFG80211_VERSION_CODE
+#if KERNEL_VERSION(7, 3, 0) <= CFG80211_VERSION_CODE
 	/* cfg80211 pre-assigns the cookie since v7.2; do not overwrite it. */
 #elif KERNEL_VERSION(3, 8, 0) > LINUX_VERSION_CODE
 	*cookie_ptr = random32() | 1;
@@ -4326,10 +4346,14 @@ static t_u16 woal_get_specific_ie(const t_u8 *ie, size_t len, t_u8 *ie_out,
 					   p2p_oui[3]) {
 				if (mask & IE_MASK_P2P) {
 					/** only get first p2p ie here */
-					moal_memcpy_ext(NULL, ie_out + out_len,
+					if ((out_len + length + 2) <
+					    (int)ie_out_len) {
+						moal_memcpy_ext(
+							NULL, ie_out + out_len,
 							pos, length + 2,
 							ie_out_len - out_len);
-					out_len += length + 2;
+						out_len += length + 2;
+					}
 					break;
 				}
 			} else if (!memcmp(pvendor_ie->vend_hdr.oui, wps_oui,
@@ -4433,17 +4457,20 @@ static bool woal_search_ie(const t_u8 *ie, t_u8 ie_len, t_u8 eid, t_u8 ext_eid)
 {
 	const IEEEtypes_Header_t *pheader = NULL;
 	const t_u8 *pos = NULL;
-	t_u8 ret_len = 0;
+	int ret_len = 0;
 	t_u8 ret = false;
 	t_u8 id = 0;
 
 	ENTER();
 
 	pos = (const t_u8 *)ie;
-	ret_len = ie_len;
+	ret_len = (int)ie_len;
 	while (ret_len >= 2) {
 		pheader = (const IEEEtypes_Header_t *)pos;
-		if ((t_u8)(pheader->len + sizeof(IEEEtypes_Header_t)) >
+		/* Compute in int to avoid the t_u8 (len + 2) wrap that let a
+		 * crafted IE bypass the bound and walk past the frame.
+		 */
+		if (((int)pheader->len + (int)sizeof(IEEEtypes_Header_t)) >
 		    ret_len) {
 			PRINTM(MMSG, "invalid IE length = %d left len %d\n",
 			       pheader->len, ret_len);
@@ -4461,8 +4488,8 @@ static bool woal_search_ie(const t_u8 *ie, t_u8 ie_len, t_u8 eid, t_u8 ext_eid)
 			break;
 		}
 
-		ret_len -= pheader->len + sizeof(IEEEtypes_Header_t);
-		pos += pheader->len + sizeof(IEEEtypes_Header_t);
+		ret_len -= (int)pheader->len + (int)sizeof(IEEEtypes_Header_t);
+		pos += (int)pheader->len + (int)sizeof(IEEEtypes_Header_t);
 	}
 
 	LEAVE();
@@ -6333,6 +6360,7 @@ void woal_cfg80211_notify_channel(moal_private *priv,
 	if (chan)
 		link_idx = moal_get_link_idx_by_ieeeband(priv, chan->band);
 
+#if CFG80211_VERSION_CODE >= KERNEL_VERSION(5, 8, 0)
 	/* Spectrum prioritization: if connected STA's AP performs ECSA to a
 	 * VLP-restricted channel (1-29) in FCC region, deauthenticate. */
 	if (priv->bss_role == MLAN_BSS_ROLE_STA &&
@@ -6386,6 +6414,7 @@ void woal_cfg80211_notify_channel(moal_private *priv,
 			return;
 		}
 	}
+#endif
 
 	/* save the new channel for station interface */
 	if (priv->sme_current.ssid_len) {
@@ -6949,6 +6978,67 @@ void woal_update_channel_dfs_state(t_u8 channel, t_u8 dfs_state)
 				m_handle[index]->wiphy, channel, dfs_state);
 	}
 }
+
+/**
+ * @brief Calculate the size of 802.11ax HE Operations IE
+ *
+ * @param he_oper_ie	pointer to the HE Oper IE
+ * @return t_u8         length of the HE operation IE in bytes
+ */
+t_u8 woal_calculate_he_oper_size(const t_u8 *he_oper_ie)
+{
+	const IEEEtypes_HeOp_t *heoper_ie = (const void *)he_oper_ie;
+	t_u8 oper_len = sizeof(IEEEtypes_Header_t) +
+			sizeof(IEEEtypes_HeOpParam_t) +
+			sizeof(IEEEtypes_HeBssColorInfo_t) +
+			sizeof(IEEEtypes_HeMcsMap_t);
+
+	/* Make sure the input is not NULL */
+	if (!he_oper_ie)
+		return 0;
+
+	/* Calc required length */
+	if (heoper_ie->he_op_param.vht_op_info_present)
+		oper_len += 3;
+	if (heoper_ie->he_op_param.co_located_bss)
+		oper_len++;
+	if (heoper_ie->he_op_param.he_6g_op_info_present)
+		oper_len += sizeof(IEEEtypes_He6GOpInfo_t);
+	/* Add the first byte (extension ID) to the total length */
+	oper_len++;
+
+	return oper_len;
+}
+
+#if CFG80211_VERSION_CODE >= KERNEL_VERSION(5, 8, 0)
+/**
+ * @brief Extract and return a pointer to the 6GHz Operation IE from HE
+ * Operation IE
+ *
+ * @param he_oper_ie	pointer to the HE Oper IE
+ * @return t_u8*        pointer to the 6GHz Operation Info IE
+ */
+const IEEEtypes_He6GOpInfo_t *
+woal_extract_he_6ghz_oper_ie(const IEEEtypes_HeOp_t *he_oper_ie)
+{
+	const t_u8 *ret;
+
+	if (!he_oper_ie)
+		return NULL;
+
+	ret = (const void *)&he_oper_ie->option[0];
+
+	/* Return pointer to 6G Oper IE */
+	if (!(he_oper_ie->he_op_param.he_6g_op_info_present))
+		return NULL;
+	if (he_oper_ie->he_op_param.vht_op_info_present)
+		ret += 3;
+	if (he_oper_ie->he_op_param.co_located_bss)
+		ret++;
+
+	return (const void *)ret;
+}
+#endif
 
 #if CFG80211_VERSION_CODE >= KERNEL_VERSION(6, 1, 0)
 /**

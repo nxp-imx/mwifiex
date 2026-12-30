@@ -1,4 +1,3 @@
-/* SPDX-License-Identifier: GPL-2.0 */
 /** @file moal_main.h
  *
  * @brief This file contains wlan driver specific defines etc.
@@ -6,18 +5,27 @@
  *
  * Copyright 2008-2026 NXP
  *
- * This software file (the File) is distributed by NXP
- * under the terms of the GNU General Public License Version 2, June 1991
- * (the License).  You may use, redistribute and/or modify the File in
- * accordance with the terms and conditions of the License, a copy of which
- * is available by writing to the Free Software Foundation, Inc.,
- * 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA or on the
- * worldwide web at http://www.gnu.org/licenses/old-licenses/gpl-2.0.txt.
+ * NXP CONFIDENTIAL
+ * The source code contained or described herein and all documents related to
+ * the source code (Materials) are owned by NXP, its
+ * suppliers and/or its licensors. Title to the Materials remains with NXP,
+ * its suppliers and/or its licensors. The Materials contain
+ * trade secrets and proprietary and confidential information of NXP, its
+ * suppliers and/or its licensors. The Materials are protected by worldwide
+ * copyright and trade secret laws and treaty provisions. No part of the
+ * Materials may be used, copied, reproduced, modified, published, uploaded,
+ * posted, transmitted, distributed, or disclosed in any way without NXP's prior
+ * express written permission.
  *
- * THE FILE IS DISTRIBUTED AS-IS, WITHOUT WARRANTY OF ANY KIND, AND THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY OR FITNESS FOR A PARTICULAR PURPOSE
- * ARE EXPRESSLY DISCLAIMED.  The License provides additional details about
- * this warranty disclaimer.
+ * No license under any patent, copyright, trade secret or other intellectual
+ * property right is granted to or conferred upon you by disclosure or delivery
+ * of the Materials, either expressly, by implication, inducement, estoppel or
+ * otherwise. Any license under such intellectual property rights must be
+ * express and approved by NXP in writing.
+ *
+ *  Alternatively, this software may be distributed under the terms of GPL v2.
+ *
+ *  SPDX-License-Identifier: GPL-2.0
  *
  */
 
@@ -658,6 +666,22 @@ static inline void woal_cancel_timer(moal_drv_timer *timer)
 	timer->timer_is_canceled = MTRUE;
 	timer->time_period = 0;
 }
+
+/**
+ *  @brief Enable or disable throughput accounting under the driver lock
+ *
+ *  Both the proc writer and the private ioctl writer arm and tear down the same
+ *  timer and clear the same block, and the timer callback updates it. Without a
+ *  common lock one writer can clear the block, including the embedded timer,
+ *  while the other is arming it.
+ *
+ *  @param handle       A pointer to moal_handle structure
+ *  @param on           Non-zero to enable accounting
+ *  @param drop_point   Drop point to record when enabling
+ *
+ *  @return             N/A
+ */
+void woal_set_tp_acnt_state(moal_handle *handle, t_u32 on, t_u32 drop_point);
 
 #ifdef REASSOCIATION
 /*
@@ -2061,6 +2085,8 @@ struct _moal_private {
 	spinlock_t pmksa_list_lock;
 	struct pmksa_entry *target_ap_pmksa;
 	t_u8 okc_ie_len;
+	/** Bytes allocated for okc_roaming_ie */
+	t_u32 okc_roaming_ie_size;
 	t_u8 *okc_roaming_ie;
 #endif
 	/** Net device pointer */
@@ -3040,6 +3066,8 @@ typedef struct _moal_mod_para {
 
 	/** probe_req_rand_sn setting */
 	int probe_req_rand_sn;
+	/** Internal BTM enable/disable */
+	int ibtm;
 } moal_mod_para;
 
 void woal_tp_acnt_timer_func(void *context);
@@ -3193,6 +3221,8 @@ struct _moal_handle {
 	struct proc_dir_entry *proc_wlan;
 	/** Proc top level directory entry name */
 	char proc_wlan_name[32];
+	/*  proc adapter level status*/
+	int adapter_status;
 #endif
 #ifdef USB
 	/** Firmware download skip flag */
@@ -3249,6 +3279,8 @@ struct _moal_handle {
 	wait_queue_head_t init_wait_q __ATTRIB_ALIGN__;
 	/** Device suspend flag */
 	BOOLEAN is_suspended;
+	/** System suspend abort already requested (IRQ while suspended) */
+	BOOLEAN hs_irq_abort;
 #ifdef SDIO_SUSPEND_RESUME
 	/** suspend notify flag */
 	BOOLEAN suspend_notify_req;
@@ -3535,6 +3567,8 @@ struct _moal_handle {
 #ifdef STA_SUPPORT
 	/** Scan pending on blocked flag */
 	t_u8 scan_pending_on_block;
+	/** Internal BTM block flag (mirrored from mlan_adapter) */
+	t_u8 internal_btm_block;
 	/** Scan Private pointer */
 	moal_private *scan_priv;
 	/** Async scan semaphore */
@@ -4017,16 +4051,6 @@ static inline void woal_print(t_u32 level, char *fmt, ...)
 	} while (0)
 
 #endif /* DEBUG_LEVEL1 */
-
-/** Wait until a condition becomes true */
-#define MASSERT(cond)                                                          \
-	do {                                                                   \
-		if (!(cond)) {                                                 \
-			PRINTM(MFATAL, "ASSERT: %s: %i\n", __func__,           \
-			       __LINE__);                                      \
-			panic("Assert failed: Panic!");                        \
-		}                                                              \
-	} while (0)
 
 /** Log entry point for debugging */
 #define ENTER() PRINTM(MENTRY, "Enter: %s\n", __func__)
@@ -4940,6 +4964,8 @@ mlan_status woal_p2p_config(moal_private *priv, t_u32 action,
 int woal_11h_cancel_chan_report_ioctl(moal_private *priv, t_u8 wait_option);
 
 #ifdef CONFIG_PROC_FS
+/* write adapter status to /proc/mwlan/adapterX/wifi_status*/
+void woal_adapter_status_write(moal_handle *handle, int status);
 /** Initialize /proc/mwlan */
 mlan_status woal_root_proc_init(void);
 /** Remove /proc/mwlan */

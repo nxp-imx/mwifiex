@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: GPL-2.0
 /** @file  moal_priv.c
  *
  * @brief This file contains standard ioctl functions
@@ -6,18 +5,27 @@
  *
  * Copyright 2008-2026 NXP
  *
- * This software file (the File) is distributed by NXP
- * under the terms of the GNU General Public License Version 2, June 1991
- * (the License).  You may use, redistribute and/or modify the File in
- * accordance with the terms and conditions of the License, a copy of which
- * is available by writing to the Free Software Foundation, Inc.,
- * 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA or on the
- * worldwide web at http://www.gnu.org/licenses/old-licenses/gpl-2.0.txt.
+ * NXP CONFIDENTIAL
+ * The source code contained or described herein and all documents related to
+ * the source code (Materials) are owned by NXP, its
+ * suppliers and/or its licensors. Title to the Materials remains with NXP,
+ * its suppliers and/or its licensors. The Materials contain
+ * trade secrets and proprietary and confidential information of NXP, its
+ * suppliers and/or its licensors. The Materials are protected by worldwide
+ * copyright and trade secret laws and treaty provisions. No part of the
+ * Materials may be used, copied, reproduced, modified, published, uploaded,
+ * posted, transmitted, distributed, or disclosed in any way without NXP's prior
+ * express written permission.
  *
- * THE FILE IS DISTRIBUTED AS-IS, WITHOUT WARRANTY OF ANY KIND, AND THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY OR FITNESS FOR A PARTICULAR PURPOSE
- * ARE EXPRESSLY DISCLAIMED.  The License provides additional details about
- * this warranty disclaimer.
+ * No license under any patent, copyright, trade secret or other intellectual
+ * property right is granted to or conferred upon you by disclosure or delivery
+ * of the Materials, either expressly, by implication, inducement, estoppel or
+ * otherwise. Any license under such intellectual property rights must be
+ * express and approved by NXP in writing.
+ *
+ *  Alternatively, this software may be distributed under the terms of GPL v2.
+ *
+ *  SPDX-License-Identifier: GPL-2.0
  *
  */
 
@@ -147,10 +155,22 @@ static int woal_associate_ssid_bssid(moal_private *priv, struct iwreq *wrq)
 	/* Skip one space between the BSSID and start of the SSID */
 	i++;
 
+	/* Guard against i advancing to/past buflen so ssid_len does not
+	 * underflow and the copy below does not read past buf[].
+	 */
+	if (i + 1 >= buflen) {
+		PRINTM(MERROR, "Associate: no SSID present in input\n");
+		kfree(ssid_bssid);
+		LEAVE();
+		return -EINVAL;
+	}
+
 	/* Copy the SSID */
-	ssid_bssid->ssid.ssid_len = buflen - i - 1;
+	// coverity[misra_c_2012_rule_10_8_violation:SUPPRESS]
+	ssid_bssid->ssid.ssid_len =
+		MIN((t_u32)(buflen - i - 1), sizeof(ssid_bssid->ssid.ssid));
 	moal_memcpy_ext(priv->phandle, ssid_bssid->ssid.ssid, buf + i,
-			sizeof(ssid_bssid->ssid.ssid),
+			ssid_bssid->ssid.ssid_len,
 			sizeof(ssid_bssid->ssid.ssid));
 
 	PRINTM(MCMND, "iwpriv assoc: AP=[" MACSTR "], ssid(%d)=[%s]\n",
@@ -1845,116 +1865,142 @@ static int woal_get_log(moal_private *priv, struct iwreq *wrq)
 			 stats.wep_icv_error[2], stats.wep_icv_error[3],
 			 stats.bcn_rcv_cnt, stats.bcn_miss_cnt);
 		if (priv->phandle->fw_getlog_enable) {
-			snprintf(buf + strlen(buf), GETLOG_BUFSIZE,
+			snprintf(buf + strlen(buf),
+				 GETLOG_BUFSIZE - strlen(buf),
 				 "tx_frag_cnt       %u\n", stats.tx_frag_cnt);
-			snprintf(buf + strlen(buf), GETLOG_BUFSIZE,
+			snprintf(buf + strlen(buf),
+				 GETLOG_BUFSIZE - strlen(buf),
 				 "qos_tx_frag_cnt        ");
 			for (i = 0; i < 8; i++) {
-				snprintf(buf + strlen(buf), GETLOG_BUFSIZE,
-					 "%u ", stats.qos_tx_frag_cnt[i]);
+				snprintf(buf + strlen(buf),
+					 GETLOG_BUFSIZE - strlen(buf), "%u ",
+					 stats.qos_tx_frag_cnt[i]);
 			}
-			snprintf(buf + strlen(buf), GETLOG_BUFSIZE,
+			snprintf(buf + strlen(buf),
+				 GETLOG_BUFSIZE - strlen(buf),
 				 "\nqos_failed_cnt         ");
 			for (i = 0; i < 8; i++) {
-				snprintf(buf + strlen(buf), GETLOG_BUFSIZE,
-					 "%u ", stats.qos_failed_cnt[i]);
+				snprintf(buf + strlen(buf),
+					 GETLOG_BUFSIZE - strlen(buf), "%u ",
+					 stats.qos_failed_cnt[i]);
 			}
-			snprintf(buf + strlen(buf), GETLOG_BUFSIZE,
+			snprintf(buf + strlen(buf),
+				 GETLOG_BUFSIZE - strlen(buf),
 				 "\nqos_retry_cnt          ");
 			for (i = 0; i < 8; i++) {
-				snprintf(buf + strlen(buf), GETLOG_BUFSIZE,
-					 "%u ", stats.qos_retry_cnt[i]);
+				snprintf(buf + strlen(buf),
+					 GETLOG_BUFSIZE - strlen(buf), "%u ",
+					 stats.qos_retry_cnt[i]);
 			}
-			snprintf(buf + strlen(buf), GETLOG_BUFSIZE,
+			snprintf(buf + strlen(buf),
+				 GETLOG_BUFSIZE - strlen(buf),
 				 "\nqos_multi_retry_cnt    ");
 			for (i = 0; i < 8; i++) {
-				snprintf(buf + strlen(buf), GETLOG_BUFSIZE,
-					 "%u ", stats.qos_multi_retry_cnt[i]);
+				snprintf(buf + strlen(buf),
+					 GETLOG_BUFSIZE - strlen(buf), "%u ",
+					 stats.qos_multi_retry_cnt[i]);
 			}
-			snprintf(buf + strlen(buf), GETLOG_BUFSIZE,
+			snprintf(buf + strlen(buf),
+				 GETLOG_BUFSIZE - strlen(buf),
 				 "\nqos_frm_dup_cnt        ");
 			for (i = 0; i < 8; i++) {
-				snprintf(buf + strlen(buf), GETLOG_BUFSIZE,
-					 "%u ", stats.qos_frm_dup_cnt[i]);
+				snprintf(buf + strlen(buf),
+					 GETLOG_BUFSIZE - strlen(buf), "%u ",
+					 stats.qos_frm_dup_cnt[i]);
 			}
-			snprintf(buf + strlen(buf), GETLOG_BUFSIZE,
+			snprintf(buf + strlen(buf),
+				 GETLOG_BUFSIZE - strlen(buf),
 				 "\nqos_rts_suc_cnt        ");
 			for (i = 0; i < 8; i++) {
-				snprintf(buf + strlen(buf), GETLOG_BUFSIZE,
-					 "%u ", stats.qos_rts_suc_cnt[i]);
+				snprintf(buf + strlen(buf),
+					 GETLOG_BUFSIZE - strlen(buf), "%u ",
+					 stats.qos_rts_suc_cnt[i]);
 			}
-			snprintf(buf + strlen(buf), GETLOG_BUFSIZE,
+			snprintf(buf + strlen(buf),
+				 GETLOG_BUFSIZE - strlen(buf),
 				 "\nqos_rts_failure_cnt        ");
 			for (i = 0; i < 8; i++) {
-				snprintf(buf + strlen(buf), GETLOG_BUFSIZE,
-					 "%u ", stats.qos_rts_failure_cnt[i]);
+				snprintf(buf + strlen(buf),
+					 GETLOG_BUFSIZE - strlen(buf), "%u ",
+					 stats.qos_rts_failure_cnt[i]);
 			}
-			snprintf(buf + strlen(buf), GETLOG_BUFSIZE,
+			snprintf(buf + strlen(buf),
+				 GETLOG_BUFSIZE - strlen(buf),
 				 "\nqos_ack_failure_cnt    ");
 			for (i = 0; i < 8; i++) {
-				snprintf(buf + strlen(buf), GETLOG_BUFSIZE,
-					 "%u ", stats.qos_ack_failure_cnt[i]);
+				snprintf(buf + strlen(buf),
+					 GETLOG_BUFSIZE - strlen(buf), "%u ",
+					 stats.qos_ack_failure_cnt[i]);
 			}
-			snprintf(buf + strlen(buf), GETLOG_BUFSIZE,
+			snprintf(buf + strlen(buf),
+				 GETLOG_BUFSIZE - strlen(buf),
 				 "\nqos_rx_frag_cnt        ");
 			for (i = 0; i < 8; i++) {
-				snprintf(buf + strlen(buf), GETLOG_BUFSIZE,
-					 "%u ", stats.qos_rx_frag_cnt[i]);
+				snprintf(buf + strlen(buf),
+					 GETLOG_BUFSIZE - strlen(buf), "%u ",
+					 stats.qos_rx_frag_cnt[i]);
 			}
-			snprintf(buf + strlen(buf), GETLOG_BUFSIZE,
+			snprintf(buf + strlen(buf),
+				 GETLOG_BUFSIZE - strlen(buf),
 				 "\nqos_tx_frm_cnt         ");
 			for (i = 0; i < 8; i++) {
-				snprintf(buf + strlen(buf), GETLOG_BUFSIZE,
-					 "%u ", stats.qos_tx_frm_cnt[i]);
+				snprintf(buf + strlen(buf),
+					 GETLOG_BUFSIZE - strlen(buf), "%u ",
+					 stats.qos_tx_frm_cnt[i]);
 			}
-			snprintf(buf + strlen(buf), GETLOG_BUFSIZE,
+			snprintf(buf + strlen(buf),
+				 GETLOG_BUFSIZE - strlen(buf),
 				 "\nqos_discarded_frm_cnt  ");
 			for (i = 0; i < 8; i++) {
-				snprintf(buf + strlen(buf), GETLOG_BUFSIZE,
-					 "%u ", stats.qos_discarded_frm_cnt[i]);
+				snprintf(buf + strlen(buf),
+					 GETLOG_BUFSIZE - strlen(buf), "%u ",
+					 stats.qos_discarded_frm_cnt[i]);
 			}
-			snprintf(buf + strlen(buf), GETLOG_BUFSIZE,
+			snprintf(buf + strlen(buf),
+				 GETLOG_BUFSIZE - strlen(buf),
 				 "\nqos_mpdus_rx_cnt       ");
 			for (i = 0; i < 8; i++) {
-				snprintf(buf + strlen(buf), GETLOG_BUFSIZE,
-					 "%u ", stats.qos_mpdus_rx_cnt[i]);
+				snprintf(buf + strlen(buf),
+					 GETLOG_BUFSIZE - strlen(buf), "%u ",
+					 stats.qos_mpdus_rx_cnt[i]);
 			}
-			snprintf(buf + strlen(buf), GETLOG_BUFSIZE,
+			snprintf(buf + strlen(buf),
+				 GETLOG_BUFSIZE - strlen(buf),
 				 "\nqos_retries_rx_cnt     ");
 			for (i = 0; i < 8; i++) {
-				snprintf(buf + strlen(buf), GETLOG_BUFSIZE,
-					 "%u ", stats.qos_retries_rx_cnt[i]);
+				snprintf(buf + strlen(buf),
+					 GETLOG_BUFSIZE - strlen(buf), "%u ",
+					 stats.qos_retries_rx_cnt[i]);
 			}
-			snprintf(buf + strlen(buf), GETLOG_BUFSIZE,
-				 "\nmgmt_ccmp_replays      %u\n"
-				 "tx_amsdu_cnt           %u\n"
-				 "failed_amsdu_cnt       %u\n"
-				 "retry_amsdu_cnt        %u\n"
-				 "multi_retry_amsdu_cnt  %u\n"
-				 "tx_octets_in_amsdu_cnt %llu\n"
-				 "amsdu_ack_failure_cnt  %u\n"
-				 "rx_amsdu_cnt           %u\n"
-				 "rx_octets_in_amsdu_cnt %llu\n"
-				 "tx_ampdu_cnt           %u\n"
-				 "tx_mpdus_in_ampdu_cnt  %u\n"
-				 "tx_octets_in_ampdu_cnt %llu\n"
-				 "ampdu_rx_cnt           %u\n"
-				 "mpdu_in_rx_ampdu_cnt   %u\n"
-				 "rx_octets_in_ampdu_cnt %llu\n"
-				 "ampdu_delimiter_crc_error_cnt      %u\n",
-				 stats.mgmt_ccmp_replays, stats.tx_amsdu_cnt,
-				 stats.failed_amsdu_cnt, stats.retry_amsdu_cnt,
-				 stats.multi_retry_amsdu_cnt,
-				 stats.tx_octets_in_amsdu_cnt,
-				 stats.amsdu_ack_failure_cnt,
-				 stats.rx_amsdu_cnt,
-				 stats.rx_octets_in_amsdu_cnt,
-				 stats.tx_ampdu_cnt,
-				 stats.tx_mpdus_in_ampdu_cnt,
-				 stats.tx_octets_in_ampdu_cnt,
-				 stats.ampdu_rx_cnt, stats.mpdu_in_rx_ampdu_cnt,
-				 stats.rx_octets_in_ampdu_cnt,
-				 stats.ampdu_delimiter_crc_error_cnt);
+			snprintf(
+				buf + strlen(buf), GETLOG_BUFSIZE - strlen(buf),
+				"\nmgmt_ccmp_replays      %u\n"
+				"tx_amsdu_cnt           %u\n"
+				"failed_amsdu_cnt       %u\n"
+				"retry_amsdu_cnt        %u\n"
+				"multi_retry_amsdu_cnt  %u\n"
+				"tx_octets_in_amsdu_cnt %llu\n"
+				"amsdu_ack_failure_cnt  %u\n"
+				"rx_amsdu_cnt           %u\n"
+				"rx_octets_in_amsdu_cnt %llu\n"
+				"tx_ampdu_cnt           %u\n"
+				"tx_mpdus_in_ampdu_cnt  %u\n"
+				"tx_octets_in_ampdu_cnt %llu\n"
+				"ampdu_rx_cnt           %u\n"
+				"mpdu_in_rx_ampdu_cnt   %u\n"
+				"rx_octets_in_ampdu_cnt %llu\n"
+				"ampdu_delimiter_crc_error_cnt      %u\n",
+				stats.mgmt_ccmp_replays, stats.tx_amsdu_cnt,
+				stats.failed_amsdu_cnt, stats.retry_amsdu_cnt,
+				stats.multi_retry_amsdu_cnt,
+				stats.tx_octets_in_amsdu_cnt,
+				stats.amsdu_ack_failure_cnt, stats.rx_amsdu_cnt,
+				stats.rx_octets_in_amsdu_cnt,
+				stats.tx_ampdu_cnt, stats.tx_mpdus_in_ampdu_cnt,
+				stats.tx_octets_in_ampdu_cnt,
+				stats.ampdu_rx_cnt, stats.mpdu_in_rx_ampdu_cnt,
+				stats.rx_octets_in_ampdu_cnt,
+				stats.ampdu_delimiter_crc_error_cnt);
 		}
 		wrq->u.data.length = MIN(GETLOG_BUFSIZE - 1, strlen(buf) + 1);
 		if (copy_to_user(wrq->u.data.pointer, buf,
@@ -3941,6 +3987,7 @@ static int woal_get_key_ioctl(moal_private *priv, struct iwreq *wrq)
 {
 	int ret = 0;
 	unsigned int i;
+	unsigned int key_len = 0;
 	t_u8 key_ascii[256];
 	t_u8 *tmp;
 	mlan_ds_sec_cfg *sec = NULL;
@@ -3977,10 +4024,15 @@ static int woal_get_key_ioctl(moal_private *priv, struct iwreq *wrq)
 		goto done;
 	}
 	if (sec->param.encrypt_key.key_len) {
-		snprintf((char *)tmp, sizeof(key_ascii), "\n%s", "PTK: ");
+		snprintf((char *)tmp, sizeof(key_ascii) - (tmp - key_ascii),
+			 "\n%s", "PTK: ");
 		tmp += 5;
-		for (i = 0; i < sec->param.encrypt_key.key_len; i++)
-			tmp += snprintf((char *)tmp, sizeof(key_ascii), "%02x",
+		key_len = MIN(sec->param.encrypt_key.key_len,
+			      sizeof(sec->param.encrypt_key.key_material));
+		for (i = 0; i < key_len; i++)
+			tmp += snprintf((char *)tmp,
+					sizeof(key_ascii) - (tmp - key_ascii),
+					"%02x",
 					sec->param.encrypt_key.key_material[i]);
 	}
 
@@ -3998,10 +4050,15 @@ static int woal_get_key_ioctl(moal_private *priv, struct iwreq *wrq)
 		goto done;
 	}
 	if (sec->param.encrypt_key.key_len) {
-		snprintf((char *)tmp, sizeof(key_ascii), "\n%s", "GTK: ");
+		snprintf((char *)tmp, sizeof(key_ascii) - (tmp - key_ascii),
+			 "\n%s", "GTK: ");
 		tmp += 5;
-		for (i = 0; i < sec->param.encrypt_key.key_len; i++)
-			tmp += snprintf((char *)tmp, sizeof(key_ascii), "%02x",
+		key_len = MIN(sec->param.encrypt_key.key_len,
+			      sizeof(sec->param.encrypt_key.key_material));
+		for (i = 0; i < key_len; i++)
+			tmp += snprintf((char *)tmp,
+					sizeof(key_ascii) - (tmp - key_ascii),
+					"%02x",
 					sec->param.encrypt_key.key_material[i]);
 	}
 
@@ -4019,10 +4076,15 @@ static int woal_get_key_ioctl(moal_private *priv, struct iwreq *wrq)
 		goto done;
 	}
 	if (sec->param.encrypt_key.key_len) {
-		snprintf((char *)tmp, sizeof(key_ascii), "\n%s", "IGTK: ");
+		snprintf((char *)tmp, sizeof(key_ascii) - (tmp - key_ascii),
+			 "\n%s", "IGTK: ");
 		tmp += 6;
-		for (i = 0; i < sec->param.encrypt_key.key_len; i++)
-			tmp += snprintf((char *)tmp, sizeof(key_ascii), "%02x",
+		key_len = MIN(sec->param.encrypt_key.key_len,
+			      sizeof(sec->param.encrypt_key.key_material));
+		for (i = 0; i < key_len; i++)
+			tmp += snprintf((char *)tmp,
+					sizeof(key_ascii) - (tmp - key_ascii),
+					"%02x",
 					sec->param.encrypt_key.key_material[i]);
 	}
 
@@ -4300,7 +4362,9 @@ static int woal_tx_bf_cfg_ioctl(moal_private *priv, struct iwreq *wrq)
 	char_count = data_length - 1;
 	memset(buf, 0, sizeof(buf));
 	if (char_count) {
-		if (data_length > (int)sizeof(buf)) {
+		/* Reserve one byte so buf stays NUL-terminated for the
+		 * strstr/strlen walks below. */
+		if (data_length >= (int)sizeof(buf)) {
 			PRINTM(MERROR, "Too many arguments\n");
 			ret = -EINVAL;
 			goto done;
@@ -4500,46 +4564,59 @@ static int woal_tx_bf_cfg_ioctl(moal_private *priv, struct iwreq *wrq)
 		memset(buf, 0, sizeof(buf));
 		switch (bf_action) {
 		case BF_GLOBAL_CONFIGURATION:
+			data_length += snprintf(buf + data_length,
+						sizeof(buf) - data_length,
+						"%d ", (int)bf_global->bf_enbl);
 			data_length +=
-				snprintf(buf + data_length, MAX_IN_OUT_CHAR,
-					 "%d ", (int)bf_global->bf_enbl);
+				snprintf(buf + data_length,
+					 sizeof(buf) - data_length, "%d ",
+					 (int)bf_global->sounding_enbl);
+			data_length += snprintf(buf + data_length,
+						sizeof(buf) - data_length,
+						"%d ", (int)bf_global->fb_type);
 			data_length +=
-				snprintf(buf + data_length, MAX_IN_OUT_CHAR,
-					 "%d ", (int)bf_global->sounding_enbl);
+				snprintf(buf + data_length,
+					 sizeof(buf) - data_length, "%d ",
+					 (int)bf_global->snr_threshold);
 			data_length +=
-				snprintf(buf + data_length, MAX_IN_OUT_CHAR,
-					 "%d ", (int)bf_global->fb_type);
-			data_length +=
-				snprintf(buf + data_length, MAX_IN_OUT_CHAR,
-					 "%d ", (int)bf_global->snr_threshold);
-			data_length +=
-				snprintf(buf + data_length, MAX_IN_OUT_CHAR,
-					 "%d ",
+				snprintf(buf + data_length,
+					 sizeof(buf) - data_length, "%d ",
 					 (int)bf_global->sounding_interval);
-			data_length +=
-				snprintf(buf + data_length, MAX_IN_OUT_CHAR,
-					 "%d ", (int)bf_global->bf_mode);
+			data_length += snprintf(buf + data_length,
+						sizeof(buf) - data_length,
+						"%d ", (int)bf_global->bf_mode);
 			break;
 		case SET_GET_BF_PERIODICITY:
-			data_length +=
-				snprintf(buf + data_length, MAX_IN_OUT_CHAR,
-					 "%02x:%02x:%02x:%02x:%02x:%02x",
-					 bf_periodicity->peer_mac[0],
-					 bf_periodicity->peer_mac[1],
-					 bf_periodicity->peer_mac[2],
-					 bf_periodicity->peer_mac[3],
-					 bf_periodicity->peer_mac[4],
-					 bf_periodicity->peer_mac[5]);
 			data_length += snprintf(buf + data_length,
-						MAX_IN_OUT_CHAR, "%c", ' ');
+						sizeof(buf) - data_length,
+						"%02x:%02x:%02x:%02x:%02x:%02x",
+						bf_periodicity->peer_mac[0],
+						bf_periodicity->peer_mac[1],
+						bf_periodicity->peer_mac[2],
+						bf_periodicity->peer_mac[3],
+						bf_periodicity->peer_mac[4],
+						bf_periodicity->peer_mac[5]);
 			data_length +=
-				snprintf(buf + data_length, MAX_IN_OUT_CHAR,
-					 "%d", bf_periodicity->interval);
+				snprintf(buf + data_length,
+					 sizeof(buf) - data_length, "%c", ' ');
+			data_length += snprintf(buf + data_length,
+						sizeof(buf) - data_length, "%d",
+						bf_periodicity->interval);
 			break;
 		case TX_BF_FOR_PEER_ENBL:
 			for (i = 0; i < (int)bf_cfg.no_of_peers; i++) {
+				/* One record is at most 30 characters: a
+				 * 17-character address, a space, and three
+				 * byte-sized fields printed as up to three
+				 * digits plus a separator. Writing it needs
+				 * one more byte for the terminator, so stop
+				 * while that much room is not left.
+				 */
+				if (((int)sizeof(buf) - data_length) < 31)
+					break;
 				data_length += snprintf(
-					buf + data_length, MAX_IN_OUT_CHAR,
+					buf + data_length,
+					sizeof(buf) - data_length,
 					"%02x:%02x:%02x:%02x:%02x:%02x",
 					tx_bf_peer->peer_mac[0],
 					tx_bf_peer->peer_mac[1],
@@ -4549,24 +4626,29 @@ static int woal_tx_bf_cfg_ioctl(moal_private *priv, struct iwreq *wrq)
 					tx_bf_peer->peer_mac[5]);
 				data_length +=
 					snprintf(buf + data_length,
-						 MAX_IN_OUT_CHAR, "%c", ' ');
-				data_length += snprintf(buf + data_length,
-							MAX_IN_OUT_CHAR, "%d;",
-							tx_bf_peer->bf_enbl);
+						 sizeof(buf) - data_length,
+						 "%c", ' ');
 				data_length +=
 					snprintf(buf + data_length,
-						 MAX_IN_OUT_CHAR, "%d;",
+						 sizeof(buf) - data_length,
+						 "%d;", tx_bf_peer->bf_enbl);
+				data_length +=
+					snprintf(buf + data_length,
+						 sizeof(buf) - data_length,
+						 "%d;",
 						 tx_bf_peer->sounding_enbl);
-				data_length += snprintf(buf + data_length,
-							MAX_IN_OUT_CHAR, "%d ",
-							tx_bf_peer->fb_type);
+				data_length +=
+					snprintf(buf + data_length,
+						 sizeof(buf) - data_length,
+						 "%d ", tx_bf_peer->fb_type);
 				tx_bf_peer++;
 			}
 			break;
 		case SET_SNR_THR_PEER:
 			for (i = 0; i < (int)bf_cfg.no_of_peers; i++) {
 				data_length += snprintf(
-					buf + data_length, MAX_IN_OUT_CHAR,
+					buf + data_length,
+					sizeof(buf) - data_length,
 					"%02x:%02x:%02x:%02x:%02x:%02x",
 					bf_snr->peer_mac[0],
 					bf_snr->peer_mac[1],
@@ -4576,13 +4658,16 @@ static int woal_tx_bf_cfg_ioctl(moal_private *priv, struct iwreq *wrq)
 					bf_snr->peer_mac[5]);
 				data_length +=
 					snprintf(buf + data_length,
-						 MAX_IN_OUT_CHAR, "%c", ';');
-				data_length += snprintf(buf + data_length,
-							MAX_IN_OUT_CHAR, "%d",
-							bf_snr->snr);
+						 sizeof(buf) - data_length,
+						 "%c", ';');
 				data_length +=
 					snprintf(buf + data_length,
-						 MAX_IN_OUT_CHAR, "%c", ' ');
+						 sizeof(buf) - data_length,
+						 "%d", bf_snr->snr);
+				data_length +=
+					snprintf(buf + data_length,
+						 sizeof(buf) - data_length,
+						 "%c", ' ');
 				bf_snr++;
 			}
 			break;
@@ -4610,6 +4695,8 @@ done:
  *
  *  @return             MLAN_STATUS_SUCCESS --success, otherwise fail
  */
+// coverity[HIS_RETURN:SUPPRESS]
+// coverity[HIS_STMT:SUPPRESS]
 static int moal_ret_get_scan_table_ioctl(struct iwreq *wrq,
 					 mlan_scan_resp *scan_resp,
 					 t_u32 scan_start)
@@ -4622,18 +4709,36 @@ static int moal_ret_get_scan_table_ioctl(struct iwreq *wrq,
 	t_u8 *pcurrent;
 	t_u8 *pbuffer_end;
 	t_u32 num_scans_done;
+	t_u8 *kbuf = NULL;
+	t_u32 kbuf_len = 0;
+	t_u32 copy_len = 0;
 
 	ENTER();
 
 	num_scans_done = 0;
 	ret_code = MLAN_STATUS_SUCCESS;
 
-	prsp_info =
-		(wlan_ioctl_get_scan_table_info __force *)wrq->u.data.pointer;
+	/* The results used to be written straight through the pointer supplied
+	 * by user space. Build them in a kernel buffer of the size the caller
+	 * offered and copy that out once at the end instead.
+	 */
+	kbuf_len = wrq->u.data.length;
+	if (kbuf_len <= sizeof(wlan_ioctl_get_scan_table_info)) {
+		PRINTM(MERROR, "GetScanTable: buffer too small (%d)\n",
+		       (int)kbuf_len);
+		LEAVE();
+		return -EFAULT;
+	}
+	kbuf = kzalloc(kbuf_len, GFP_KERNEL);
+	if (!kbuf) {
+		LEAVE();
+		return -ENOMEM;
+	}
+
+	prsp_info = (wlan_ioctl_get_scan_table_info *)kbuf;
 	pcurrent = (t_u8 *)prsp_info->scan_table_entry_buf;
 
-	pbuffer_end =
-		(t_u8 __force *)wrq->u.data.pointer + wrq->u.data.length - 1;
+	pbuffer_end = kbuf + kbuf_len - 1;
 	space_left = pbuffer_end - pcurrent;
 	scan_table = (BSSDescriptor_t *)(scan_resp->pscan_table);
 
@@ -4674,9 +4779,39 @@ static int moal_ret_get_scan_table_ioctl(struct iwreq *wrq,
 	}
 
 	prsp_info->scan_number = num_scans_done;
-	ret_len = pcurrent - (t_u8 __force *)wrq->u.data.pointer;
+	ret_len = pcurrent - kbuf;
 
-	wrq->u.data.length = ret_len;
+	/* The cursor is advanced by the entry writer, which stops once an entry
+	 * would not fit in the room it is given, so the length is expected to
+	 * stay inside the buffer. That invariant lives in another function and
+	 * is carried by a by-reference counter, so it is checked here before
+	 * the length is handed to the copy. Narrowing it to an unsigned value
+	 * after the check is what the copy and the returned length use, so
+	 * neither can be given a negative or oversized count.
+	 */
+	if (ret_len < 0 || (t_u32)ret_len > kbuf_len) {
+		PRINTM(MERROR, "GetScanTable: bad ret_len %d, buffer %d\n",
+		       ret_len, (int)kbuf_len);
+		kfree(kbuf);
+		LEAVE();
+		return -EFAULT;
+	}
+	copy_len = (t_u32)ret_len;
+
+	/* copy_len is ret_len after the range check above rejects a negative
+	 * value or one past the buffer, so the analyzer's overflow model for
+	 * this argument cannot occur here.
+	 */
+	// coverity[integer_overflow:SUPPRESS]
+	if (copy_to_user(wrq->u.data.pointer, kbuf, copy_len)) {
+		PRINTM(MERROR, "GetScanTable: copy to user failed\n");
+		kfree(kbuf);
+		LEAVE();
+		return -EFAULT;
+	}
+	kfree(kbuf);
+
+	wrq->u.data.length = copy_len;
 
 	/* Return ret_code (EFAULT or E2BIG) in the case where no scan results
 	 * were successfully encoded.
@@ -4809,6 +4944,16 @@ static mlan_status woal_set_user_scan_ioctl(moal_private *priv,
 	}
 	handle->scan_pending_on_block = MTRUE;
 	handle->scan_priv = priv;
+
+	/* The mlan side casts scan_cfg_buf to wlan_user_scan_cfg and reads
+	 * its fixed fields; require the user supplied at least that many
+	 * bytes so mlan does not read past the allocated buffer.
+	 */
+	if (wrq->u.data.length < sizeof(wlan_user_scan_cfg)) {
+		PRINTM(MERROR, "user scan cfg too short: len=%d\n",
+		       wrq->u.data.length);
+		goto done;
+	}
 
 	/* Allocate an IOCTL request buffer */
 	req = woal_alloc_mlan_ioctl_req(sizeof(mlan_ds_scan) +
@@ -5044,6 +5189,17 @@ static int woal_cmd53rdwr_ioctl(moal_private *priv, struct iwreq *wrq)
 		}
 		wrq->u.data.length = total_len;
 	} else {
+		/* The write pattern starts at byte 11, so a command of 11 bytes
+		 * or less carries none and pattern_len becomes 0, which the
+		 * fill loop below uses as a divisor.
+		 */
+		if (wrq->u.data.length <= 11) {
+			PRINTM(MERROR,
+			       "CMD53 write: command length %d carries no pattern\n",
+			       wrq->u.data.length);
+			ret = -EINVAL;
+			goto done;
+		}
 		pattern_len = wrq->u.data.length - 11;
 		if (pattern_len > (int)total_len)
 			pattern_len = total_len;

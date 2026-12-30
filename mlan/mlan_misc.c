@@ -1,24 +1,33 @@
-// SPDX-License-Identifier: GPL-2.0
 /**
  * @file mlan_misc.c
  *
- *  @brief This file include miscellaneous functions for MLAN module
+ *  @brief This file include Miscellaneous functions for MLAN module
  *
  *
  *  Copyright 2009-2026 NXP
  *
- *  This software file (the File) is distributed by NXP
- *  under the terms of the GNU General Public License Version 2, June 1991
- *  (the License).  You may use, redistribute and/or modify the File in
- *  accordance with the terms and conditions of the License, a copy of which
- *  is available by writing to the Free Software Foundation, Inc.,
- *  51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA or on the
- *  worldwide web at http://www.gnu.org/licenses/old-licenses/gpl-2.0.txt.
+ *  NXP CONFIDENTIAL
+ *  The source code contained or described herein and all documents related to
+ *  the source code (Materials) are owned by NXP, its
+ *  suppliers and/or its licensors. Title to the Materials remains with NXP,
+ *  its suppliers and/or its licensors. The Materials contain
+ *  trade secrets and proprietary and confidential information of NXP, its
+ *  suppliers and/or its licensors. The Materials are protected by worldwide
+ *  copyright and trade secret laws and treaty provisions. No part of the
+ *  Materials may be used, copied, reproduced, modified, published, uploaded,
+ *  posted, transmitted, distributed, or disclosed in any way without NXP's
+ *  prior express written permission.
  *
- *  THE FILE IS DISTRIBUTED AS-IS, WITHOUT WARRANTY OF ANY KIND, AND THE
- *  IMPLIED WARRANTIES OF MERCHANTABILITY OR FITNESS FOR A PARTICULAR PURPOSE
- *  ARE EXPRESSLY DISCLAIMED.  The License provides additional details about
- *  this warranty disclaimer.
+ *  No license under any patent, copyright, trade secret or other intellectual
+ *  property right is granted to or conferred upon you by disclosure or delivery
+ *  of the Materials, either expressly, by implication, inducement, estoppel or
+ *  otherwise. Any license under such intellectual property rights must be
+ *  express and approved by NXP in writing.
+ *
+ *  Alternatively, this software may be distributed under the terms of GPL v2.
+ *
+ *  SPDX-License-Identifier: GPL-2.0
+ *
  *
  */
 
@@ -245,6 +254,9 @@ done:
  *  @return		MLAN_STATUS_SUCCESS --success, otherwise fail
  */
 
+// coverity[HIS_CCM:SUPPRESS]
+// coverity[HIS_STMT:SUPPRESS]
+// coverity[HIS_RETURN:SUPPRESS]
 static mlan_status wlan_custom_ioctl_auto_delete(pmlan_private pmpriv,
 						 pmlan_ioctl_req pioctl_req,
 						 custom_ie *ie_data, t_u16 idx)
@@ -257,6 +269,16 @@ static mlan_status wlan_custom_ioctl_auto_delete(pmlan_private pmpriv,
 	t_u8 *tmp_ie;
 
 	ENTER();
+	/* A zero-length delete pattern would make del_len 0; memcmp(.., 0)
+	 * always matches, so every populated slot would loop forever while
+	 * holding the driver wait lock. Reject it outright. */
+	if (ie_data->ie_length == 0) {
+		PRINTM(MERROR, "Custom IE delete with zero length rejected\n");
+		if (pioctl_req)
+			pioctl_req->status_code = MLAN_ERROR_IOCTL_FAIL;
+		LEAVE();
+		return MLAN_STATUS_FAILURE;
+	}
 	memset(pmpriv->adapter, del_ie, 0, MAX_IE_SIZE);
 	memcpy_ext(pmpriv->adapter, del_ie, ie_data->ie_buffer,
 		   ie_data->ie_length, MAX_IE_SIZE);
@@ -275,7 +297,23 @@ static mlan_status wlan_custom_ioctl_auto_delete(pmlan_private pmpriv,
 		tmp_len = pmpriv->mgmt_ie[index].ie_length;
 		cnt = 0;
 		while (tmp_len) {
+			/* Stop once fewer bytes remain than the pattern
+			 * length; otherwise memcmp would read del_len bytes
+			 * past the end of ie_buffer. */
+			if (tmp_len < del_len)
+				break;
 			if (!memcmp(pmpriv->adapter, tmp_ie, del_ie, del_len)) {
+				if (pmpriv->mgmt_ie[index].ie_length <
+				    del_len) {
+					break;
+				}
+				/* Never index the 256-byte stack buffer out of
+				 * range, and never copy unless the trailing IE
+				 * bytes actually exist. */
+				if (cnt >= MAX_IE_SIZE ||
+				    (cnt + del_len) >
+					    pmpriv->mgmt_ie[index].ie_length)
+					break;
 				memcpy_ext(pmpriv->adapter, ie,
 					   pmpriv->mgmt_ie[index].ie_buffer,
 					   cnt, MAX_IE_SIZE);
@@ -1636,8 +1674,8 @@ mlan_status wlan_misc_ioctl_custom_ie_list(pmlan_adapter pmadapter,
 										 .ie_buffer,
 									pmpriv->mgmt_ie[i]
 										.ie_length,
-									pmpriv->mgmt_ie[i]
-										.ie_length);
+									sizeof(pmpriv->mgmt_ie[i]
+										       .ie_buffer));
 								len += pmpriv->mgmt_ie[i]
 									       .ie_length;
 							}
@@ -1671,9 +1709,19 @@ mlan_status wlan_misc_ioctl_custom_ie_list(pmlan_adapter pmadapter,
 								 .ie_length,
 						&ie_data->ie_buffer,
 						ie_data->ie_length,
-						ie_data->ie_length);
+						sizeof(pmpriv->mgmt_ie[index]
+							       .ie_buffer) -
+							pmpriv->mgmt_ie[index]
+								.ie_length);
 					pmpriv->mgmt_ie[index].ie_length +=
 						ie_data->ie_length;
+					/* Never let the accumulated length grow
+					 * beyond the 256-byte ie_buffer. */
+					if (pmpriv->mgmt_ie[index].ie_length >
+					    MAX_IE_SIZE)
+						pmpriv->mgmt_ie[index]
+							.ie_length =
+							MAX_IE_SIZE;
 					pmpriv->mgmt_ie[index].ie_index = index;
 					pmpriv->mgmt_ie[index]
 						.mgmt_subtype_mask = mask;
@@ -1777,13 +1825,45 @@ mlan_status wlan_misc_ioctl_custom_ie_list(pmlan_adapter pmadapter,
 									ie_data->ie_length +
 									MLAN_CUSTOM_IE_HDR_SIZE;
 								if (ioctl_len >
-								    0)
-									// coverity[rw_too_many_arguments:SUPPRESS]
-									memmove(pmadapter,
-										(t_u8 *)ie_data,
+								    0) {
+									t_u8 *psrc =
 										ie_data->ie_buffer +
-											ie_data->ie_length,
-										ioctl_len);
+										ie_data->ie_length;
+									t_u8 *pend =
+										(t_u8 *)&misc
+											->param
+											.cust_ie +
+										sizeof(misc->param
+											       .cust_ie);
+									t_u32 move_len =
+										0;
+
+									/* only
+									 * the
+									 * bytes
+									 * that
+									 * follow
+									 * this
+									 * IE
+									 * may
+									 * be
+									 * moved
+									 * down
+									 */
+									if (psrc <
+									    pend)
+										// coverity[misra_c_2012_rule_10_8_violation:SUPPRESS]
+										move_len = MIN(
+											(t_u32)ioctl_len,
+											(t_u32)(pend -
+												psrc));
+									if (move_len)
+										// coverity[rw_too_many_arguments:SUPPRESS]
+										memmove(pmadapter,
+											(t_u8 *)ie_data,
+											psrc,
+											move_len);
+								}
 								continue;
 							}
 						}
@@ -1791,6 +1871,12 @@ mlan_status wlan_misc_ioctl_custom_ie_list(pmlan_adapter pmadapter,
 					memset(pmadapter,
 					       &pmpriv->mgmt_ie[index], 0,
 					       sizeof(custom_ie));
+					/* Clamp the stored IE length so a
+					 * firmware/app-supplied value can never
+					 * exceed the 256-byte ie_buffer. */
+					if (ie_data->ie_length > MAX_IE_SIZE)
+						ie_data->ie_length =
+							MAX_IE_SIZE;
 					memcpy_ext(pmadapter,
 						   &pmpriv->mgmt_ie[index],
 						   ie_data, sizeof(custom_ie),
@@ -2284,6 +2370,17 @@ mlan_status wlan_misc_ioctl_tdls_config(pmlan_adapter pmadapter,
 			tdls_all_cfg->u.host_tdls_cfg.cs_support;
 		pos = tdls_all_cfg->u.host_tdls_cfg.tlv_buffer;
 		remain_len = tdls_all_cfg->u.host_tdls_cfg.tlv_len;
+		/* tlv_buffer lives inside the MAX_TDLS_DATA_LEN tdls_data
+		 * union. Reject an outer tlv_len that overruns that buffer
+		 * before walking the inner TLVs.
+		 */
+		if (remain_len > MAX_TDLS_DATA_LEN) {
+			PRINTM(MERROR,
+			       "Host TDLS tlv_len %d exceeds buffer %d\n",
+			       remain_len, MAX_TDLS_DATA_LEN);
+			LEAVE();
+			return MLAN_STATUS_FAILURE;
+		}
 		while (remain_len > sizeof(MrvlIEtypesHeader_t)) {
 			remain_len -= sizeof(MrvlIEtypesHeader_t);
 			pMrvlTlv = (MrvlIEtypes_Data_t *)pos;
@@ -3452,7 +3549,8 @@ mlan_status wlan_process_802dot11_mgmt_pkt(mlan_private *priv, t_u8 *payload,
 
 	ENTER();
 
-	if (payload_len > (MAX_EVENT_SIZE - sizeof(mlan_event))) {
+	if (payload_len >
+	    (MAX_EVENT_SIZE - sizeof(mlan_event) - sizeof(pevent->event_id))) {
 		PRINTM(MERROR, "wlan[%d]: Dropping large mgmt frame,len =%d\n",
 		       link_idx, payload_len);
 		LEAVE();
@@ -3470,8 +3568,40 @@ mlan_status wlan_process_802dot11_mgmt_pkt(mlan_private *priv, t_u8 *payload,
 		LEAVE();
 		return ret;
 	}
-	if (pmadapter->enable_net_mon)
+	if (pmadapter->enable_net_mon) {
+		/* In monitor mode the frame carries a trailing check sequence
+		 * that is not part of the payload. The caller reports the body
+		 * length plus a full header, so a body shorter than the check
+		 * sequence would make the subtraction below wrap. Require the
+		 * check sequence to be present, and a header to remain, first.
+		 */
+		if (payload_len < (sizeof(wlan_802_11_header) + FCS_SIZE)) {
+			PRINTM(MERROR,
+			       "wlan[%d]: Dropping short monitored frame, len=%d\n",
+			       link_idx, payload_len);
+			LEAVE();
+			return ret;
+		}
 		payload_len -= FCS_SIZE;
+	}
+	/* Every mgmt frame eventified to the host carries the complete 802.11
+	 * header including addr4. The consumer of MLAN_EVENT_ID_DRV_MGMT_FRAME
+	 * strips addr4 with memmove(pkt + 24, pkt + 30, event_len - 34) and
+	 * derives sibling lengths as (event_len - 10); a frame shorter than the
+	 * header makes those unsigned expressions wrap and turns the memmove
+	 * into a multi-gigabyte copy. The monitor-mode path above already
+	 * enforces a floor, but it only runs when net_mon is enabled; only the
+	 * SUBTYPE_ACTION case below covers the normal path, so
+	 * auth/deauth/disassoc frames still reached the consumer unchecked.
+	 * Enforce the floor for every subtype.
+	 */
+	if (payload_len < sizeof(wlan_802_11_header)) {
+		PRINTM(MERROR,
+		       "wlan[%d]: Dropping short mgmt frame, subtype=%d len=%d\n",
+		       link_idx, sub_type, payload_len);
+		LEAVE();
+		return ret;
+	}
 	switch (sub_type) {
 	case SUBTYPE_ASSOC_REQUEST:
 	case SUBTYPE_REASSOC_REQUEST:
@@ -3765,6 +3895,7 @@ mlan_status wlan_process_802dot11_mgmt_pkt(mlan_private *priv, t_u8 *payload,
 			MAX_EVENT_SIZE - sizeof(mlan_event) -
 				sizeof(pevent->event_id));
 	}
+	// coverity[cert_str32_c_violation:SUPPRESS]
 	wlan_recv_event(priv, link_idx, pevent->event_id, pevent);
 	if (event_buf)
 		pcb->moal_mfree(pmadapter->pmoal_handle, event_buf);
@@ -4225,8 +4356,13 @@ static t_u8 wlan_get_multi_ap_ie(pmlan_adapter pmadapter, t_u8 *pbuf,
 			continue;
 		}
 
-		if (element_id == VENDOR_SPECIFIC_221) {
+		if ((element_id == VENDOR_SPECIFIC_221) &&
+		    (element_len >= sizeof(multi_ap_oui))) {
 			pvendor_ie = (IEEEtypes_Generic_t *)pcurrent_ptr;
+			/* The comparison below reads the organisation
+			 * identifier out of the element body, so the element
+			 * has to be long enough to carry it.
+			 */
 			if (!memcmp(pmadapter, pvendor_ie->data, multi_ap_oui,
 				    sizeof(multi_ap_oui))) {
 				memcpy_ext(pmadapter, multi_ap_ie, pvendor_ie,
@@ -7051,8 +7187,13 @@ mlan_status wlan_sec_ioctl_passphrase(pmlan_adapter pmadapter,
 					memset(pmadapter,
 					       &sec->param.passphrase.bssid, 0,
 					       MLAN_MAC_ADDR_LENGTH);
+					/* ssid[] is a fixed 32-byte array with
+					 * no guaranteed NUL; bound the %s to
+					 * ssid_len to avoid an OOB read. */
 					PRINTM(MINFO,
-					       "PSK_QUERY: found ssid=%s\n",
+					       "PSK_QUERY: found ssid=%.*s\n",
+					       (int)sec->param.passphrase.ssid
+						       .ssid_len,
 					       sec->param.passphrase.ssid.ssid);
 				}
 			} else
@@ -9173,6 +9314,14 @@ void print_chan_switch_block_event(t_u16 reason_code)
 	case BLOCK_6G_CHAN_SWITCH_REASON_MMH:
 		PRINTM(MEVENT,
 		       "EVENT: Mobile-AP does not support HE-Cap/WPA3 to switch to 6Ghz channel, leading to chan_switch failure");
+		break;
+	case BLOCK_6G_CHAN_SWITCH_REASON_INTERNAL_BTM_START:
+		PRINTM(MEVENT,
+		       "EVENT: Internal BTM started, hold ASSOCIATE cmd\n");
+		break;
+	case BLOCK_6G_CHAN_SWITCH_REASON_INTERNAL_BTM_DONE:
+		PRINTM(MEVENT,
+		       "EVENT: Internal BTM done, release ASSOCIATE cmd\n");
 		break;
 	default:
 		break;

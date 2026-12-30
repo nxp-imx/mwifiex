@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: GPL-2.0
 /** @file mlan_wmm.c
  *
  *  @brief This file contains functions for WMM.
@@ -6,18 +5,28 @@
  *
  *  Copyright 2008-2021, 2025-2026 NXP
  *
- *  This software file (the File) is distributed by NXP
- *  under the terms of the GNU General Public License Version 2, June 1991
- *  (the License).  You may use, redistribute and/or modify the File in
- *  accordance with the terms and conditions of the License, a copy of which
- *  is available by writing to the Free Software Foundation, Inc.,
- *  51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA or on the
- *  worldwide web at http://www.gnu.org/licenses/old-licenses/gpl-2.0.txt.
+ *  NXP CONFIDENTIAL
+ *  The source code contained or described herein and all documents related to
+ *  the source code (Materials) are owned by NXP, its
+ *  suppliers and/or its licensors. Title to the Materials remains with NXP,
+ *  its suppliers and/or its licensors. The Materials contain
+ *  trade secrets and proprietary and confidential information of NXP, its
+ *  suppliers and/or its licensors. The Materials are protected by worldwide
+ *  copyright and trade secret laws and treaty provisions. No part of the
+ *  Materials may be used, copied, reproduced, modified, published, uploaded,
+ *  posted, transmitted, distributed, or disclosed in any way without NXP's
+ *  prior express written permission.
  *
- *  THE FILE IS DISTRIBUTED AS-IS, WITHOUT WARRANTY OF ANY KIND, AND THE
- *  IMPLIED WARRANTIES OF MERCHANTABILITY OR FITNESS FOR A PARTICULAR PURPOSE
- *  ARE EXPRESSLY DISCLAIMED.  The License provides additional details about
- *  this warranty disclaimer.
+ *  No license under any patent, copyright, trade secret or other intellectual
+ *  property right is granted to or conferred upon you by disclosure or delivery
+ *  of the Materials, either expressly, by implication, inducement, estoppel or
+ *  otherwise. Any license under such intellectual property rights must be
+ *  express and approved by NXP in writing.
+ *
+ *  Alternatively, this software may be distributed under the terms of GPL v2.
+ *
+ *  SPDX-License-Identifier: GPL-2.0
+ *
  *
  */
 
@@ -1828,10 +1837,21 @@ static INLINE void wlan_send_processed_packet(pmlan_private priv,
 			wlan_advance_bss_on_pkt_push(
 				pmadapter,
 				&pmadapter->bssprio_tbl[priv->bss_priority]);
-			priv->wmm.pkts_queued[ptrindex]--;
-			util_scalar_decrement(pmadapter->pmoal_handle,
-					      &priv->wmm.tx_pkts_queued, MNULL,
-					      MNULL);
+			/* These counters must only be adjusted while the
+			 * ra_list is still queued. If the peer was torn down
+			 * during the unlocked host_to_card() above,
+			 * wlan_wmm_delete_peer_ralist() has already subtracted
+			 * this ra_list's total_pkts from pkts_queued[] and
+			 * rewritten tx_pkts_queued, so decrementing here again
+			 * underflows both counters and stalls TX scheduling
+			 * for that TID.
+			 */
+			if (wlan_is_ralist_valid(priv, ptr, ptrindex)) {
+				priv->wmm.pkts_queued[ptrindex]--;
+				util_scalar_decrement(pmadapter->pmoal_handle,
+						      &priv->wmm.tx_pkts_queued,
+						      MNULL, MNULL);
+			}
 			pmadapter->callbacks.moal_spin_unlock(
 				pmadapter->pmoal_handle,
 				priv->wmm.ra_list_spinlock);
@@ -1987,8 +2007,31 @@ static int wlan_dequeue_tx_packet(pmlan_adapter pmadapter)
 		}
 	}
 
-	if (ptr->sta && ptr->sta->ps_sleep)
-		wlan_update_ralist_tx_pause(priv, ptr->ra, 1);
+	/* The send helpers above released ra_list_spinlock, so 'ptr' and
+	 * 'ptr->sta' may already have been freed by a concurrent peer
+	 * teardown. Re-take the lock and re-validate the ra_list before
+	 * dereferencing it, and copy the RA out so
+	 * wlan_update_ralist_tx_pause() (which takes the same lock) is not
+	 * called with it held.
+	 */
+	{
+		t_u8 ps_ra[MLAN_MAC_ADDR_LENGTH];
+		t_u8 ps_sleep = MFALSE;
+
+		pmadapter->callbacks.moal_spin_lock(pmadapter->pmoal_handle,
+						    priv->wmm.ra_list_spinlock);
+		if (wlan_is_ralist_valid(priv, ptr, ptrindex) && ptr->sta &&
+		    ptr->sta->ps_sleep) {
+			memcpy_ext(pmadapter, ps_ra, ptr->ra,
+				   MLAN_MAC_ADDR_LENGTH, MLAN_MAC_ADDR_LENGTH);
+			ps_sleep = MTRUE;
+		}
+		pmadapter->callbacks.moal_spin_unlock(
+			pmadapter->pmoal_handle, priv->wmm.ra_list_spinlock);
+
+		if (ps_sleep)
+			wlan_update_ralist_tx_pause(priv, ps_ra, 1);
+	}
 
 	LEAVE();
 	return MLAN_STATUS_SUCCESS;
@@ -3635,6 +3678,21 @@ mlan_status wlan_ret_wmm_get_status(pmlan_private priv, t_u8 link_idx,
 			PRINTM(MEVENT, "WMM_STATUS: IEEE Action Frame\n");
 			ptlv_action = (MrvlIETypes_ActionFrame_t *)pcurrent;
 
+			/* Only the TLV header fit was checked above. The code
+			 * below byteswaps category/action in place and reads
+			 * deep TSPEC fields, so require that the TLV actually
+			 * carries the base action frame before touching it.
+			 */
+			if ((tlv_len + sizeof(ptlv_hdr->header)) <
+			    (sizeof(MrvlIETypes_ActionFrame_t) -
+			     sizeof(IEEEtypes_ActionFrame_t) +
+			     sizeof(IEEEtypes_WMM_Tspec_Action_Base_Tspec_t))) {
+				PRINTM(MERROR,
+				       "WMM get status: action frame TLV too short, len=%d\n",
+				       tlv_len);
+				break;
+			}
+
 			ptlv_action->actionFrame.wmmAc.tspecAct.category =
 				wlan_le32_to_cpu(ptlv_action->actionFrame.wmmAc
 							 .tspecAct.category);
@@ -3647,6 +3705,27 @@ mlan_status wlan_ret_wmm_get_status(pmlan_private priv, t_u8 link_idx,
 				switch (ptlv_action->actionFrame.wmmAc.tspecAct
 						.action) {
 				case TSPEC_ACTION_CODE_ADDTS_RSP:
+					/* Reads padd_ts_rsp->tspecIE and
+					 * ->statusCode, which live past the
+					 * base TSPEC action header. A short
+					 * record only invalidates this one
+					 * event, so skip it and let the walk
+					 * continue; 'break' here leaves the
+					 * action switch, not the TLV loop,
+					 * which is deliberate.
+					 */
+					if ((tlv_len +
+					     sizeof(ptlv_hdr->header)) <
+					    (sizeof(MrvlIETypes_ActionFrame_t) -
+					     sizeof(IEEEtypes_ActionFrame_t) +
+					     util_offsetof(
+						     IEEEtypes_Action_WMM_AddTsRsp_t,
+						     subElem))) {
+						PRINTM(MERROR,
+						       "WMM get status: ADDTS_RSP TLV too short, len=%d\n",
+						       tlv_len);
+						break;
+					}
 					padd_ts_rsp = &ptlv_action->actionFrame
 							       .wmmAc.addTsRsp;
 					wlan_send_wmmac_host_event(
@@ -3660,6 +3739,22 @@ mlan_status wlan_ret_wmm_get_status(pmlan_private priv, t_u8 link_idx,
 					break;
 
 				case TSPEC_ACTION_CODE_DELTS:
+					/* Reads pdel_ts->tspecIE and
+					 * ->reasonCode, likewise past the
+					 * base TSPEC action header. As above,
+					 * the skip is per-record and
+					 * deliberate.
+					 */
+					if ((tlv_len +
+					     sizeof(ptlv_hdr->header)) <
+					    (sizeof(MrvlIETypes_ActionFrame_t) -
+					     sizeof(IEEEtypes_ActionFrame_t) +
+					     sizeof(IEEEtypes_Action_WMM_DelTs_t))) {
+						PRINTM(MERROR,
+						       "WMM get status: DELTS TLV too short, len=%d\n",
+						       tlv_len);
+						break;
+					}
 					pdel_ts = &ptlv_action->actionFrame
 							   .wmmAc.delTs;
 					wlan_send_wmmac_host_event(
@@ -4249,7 +4344,7 @@ mlan_status wlan_cmd_wmm_host_delts_req(pmlan_private pmpriv,
 
 	pcmd_delts->tsid = pdelts->tsid;
 	memcpy_ext(pmpriv->adapter, pcmd_delts->peer_addr, pdelts->peer,
-		   sizeof(pcmd_delts->peer_addr), sizeof(MLAN_MAC_ADDR_LENGTH));
+		   sizeof(pcmd_delts->peer_addr), MLAN_MAC_ADDR_LENGTH);
 
 	LEAVE();
 
@@ -4273,6 +4368,12 @@ mlan_status wlan_cmd_wmm_addts_req(pmlan_private pmpriv,
 	ENTER();
 
 	cmd->command = wlan_cpu_to_le16(HostCmd_CMD_WMM_ADDTS_REQ);
+	/* The copy below is bounded by the specification area, so the command
+	 * length has to be bounded the same way; a caller length beyond it
+	 * would send bytes from past the command buffer to the device.
+	 */
+	if (paddts->ie_data_len > WMM_TSPEC_SIZE)
+		paddts->ie_data_len = WMM_TSPEC_SIZE;
 	cmd->size = wlan_cpu_to_le16(sizeof(pcmd_addts->dialog_token) +
 				     sizeof(pcmd_addts->timeout_ms) +
 				     sizeof(pcmd_addts->command_result) +
@@ -4451,6 +4552,7 @@ mlan_status wlan_cmd_wmm_queue_stats(pmlan_private pmpriv,
 	pcmd_qstats->action = pqstats->action;
 	pcmd_qstats->select_is_userpri = 1;
 	pcmd_qstats->select_bin = pqstats->user_priority;
+	pcmd_qstats->clear_flag = pqstats->clear_flag; /* NEW: 0=get 1=clear */
 	pcmd_qstats->pkt_count = wlan_cpu_to_le16(pqstats->pkt_count);
 	pcmd_qstats->pkt_loss = wlan_cpu_to_le16(pqstats->pkt_loss);
 	pcmd_qstats->avg_queue_delay =
@@ -5566,4 +5668,63 @@ void wlan_update_sta_ps_state(pmlan_private priv, t_u8 *mac, t_u8 sleep)
 			      priv->wmm.ra_list_spinlock);
 	if (resume_sta)
 		wlan_update_ralist_tx_pause(priv, mac, 0);
+}
+
+/**
+ *  @brief FW does not send PEER_PS_MODE_CHANGE while host sleep is
+ *  configured (or while the PCIe link is down), so the per-STA PS state can
+ *  be stale after host sleep. Mark all uAP STAs awake (FW still buffers
+ *  frames for STAs that are really in PS); the next PEER_PS_MODE_CHANGE
+ *  event corrects the state.
+ *
+ *  @param pmadapter    A pointer to mlan_adapter
+ *
+ *  @return N/A
+ */
+void wlan_reset_all_sta_ps_state(pmlan_adapter pmadapter)
+{
+	mlan_callbacks *cbs = &pmadapter->callbacks;
+	pmlan_private priv;
+	mlan_linked_list *sta_entry;
+	t_u8 mac[MLAN_MAC_ADDR_LENGTH];
+	t_bool found;
+	int i;
+
+	if (!pmadapter->mclient_tx_supported)
+		return;
+
+	for (i = 0; i < pmadapter->priv_num; i++) {
+		priv = pmadapter->priv[i];
+		if (!priv || GET_BSS_ROLE(priv) != MLAN_BSS_ROLE_UAP)
+			continue;
+		do {
+			found = MFALSE;
+			cbs->moal_spin_lock(pmadapter->pmoal_handle,
+					    priv->wmm.ra_list_spinlock);
+			for (sta_entry =
+				     util_peek_list_nl(pmadapter->pmoal_handle,
+						       &priv->wmm.all_stas);
+			     sta_entry &&
+			     sta_entry != (void *)&priv->wmm.all_stas;
+			     sta_entry = sta_entry->pnext) {
+				struct wmm_sta_table *sta =
+					util_container_of(sta_entry,
+							  struct wmm_sta_table,
+							  all_stas_entry);
+
+				if (sta->ps_sleep) {
+					sta->ps_sleep = MFALSE;
+					memcpy_ext(pmadapter, mac, sta->ra,
+						   MLAN_MAC_ADDR_LENGTH,
+						   MLAN_MAC_ADDR_LENGTH);
+					found = MTRUE;
+					break;
+				}
+			}
+			cbs->moal_spin_unlock(pmadapter->pmoal_handle,
+					      priv->wmm.ra_list_spinlock);
+			if (found)
+				wlan_update_ralist_tx_pause(priv, mac, 0);
+		} while (found);
+	}
 }

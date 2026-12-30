@@ -1,4 +1,3 @@
-/* SPDX-License-Identifier: GPL-2.0 */
 /** @file mlan_main.h
  *
  *  @brief This file defines the private and adapter data
@@ -8,18 +7,28 @@
  *
  *  Copyright 2008-2026 NXP
  *
- *  This software file (the File) is distributed by NXP
- *  under the terms of the GNU General Public License Version 2, June 1991
- *  (the License).  You may use, redistribute and/or modify the File in
- *  accordance with the terms and conditions of the License, a copy of which
- *  is available by writing to the Free Software Foundation, Inc.,
- *  51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA or on the
- *  worldwide web at http://www.gnu.org/licenses/old-licenses/gpl-2.0.txt.
+ *  NXP CONFIDENTIAL
+ *  The source code contained or described herein and all documents related to
+ *  the source code (Materials) are owned by NXP, its
+ *  suppliers and/or its licensors. Title to the Materials remains with NXP,
+ *  its suppliers and/or its licensors. The Materials contain
+ *  trade secrets and proprietary and confidential information of NXP, its
+ *  suppliers and/or its licensors. The Materials are protected by worldwide
+ *  copyright and trade secret laws and treaty provisions. No part of the
+ *  Materials may be used, copied, reproduced, modified, published, uploaded,
+ *  posted, transmitted, distributed, or disclosed in any way without NXP's
+ *  prior express written permission.
  *
- *  THE FILE IS DISTRIBUTED AS-IS, WITHOUT WARRANTY OF ANY KIND, AND THE
- *  IMPLIED WARRANTIES OF MERCHANTABILITY OR FITNESS FOR A PARTICULAR PURPOSE
- *  ARE EXPRESSLY DISCLAIMED.  The License provides additional details about
- *  this warranty disclaimer.
+ *  No license under any patent, copyright, trade secret or other intellectual
+ *  property right is granted to or conferred upon you by disclosure or delivery
+ *  of the Materials, either expressly, by implication, inducement, estoppel or
+ *  otherwise. Any license under such intellectual property rights must be
+ *  express and approved by NXP in writing.
+ *
+ *  Alternatively, this software may be distributed under the terms of GPL v2.
+ *
+ *  SPDX-License-Identifier: GPL-2.0
+ *
  *
  */
 
@@ -2205,6 +2214,8 @@ typedef struct _mlan_init_para {
 	t_u16 amsdu_rx_size;
 	/* random SN in probe req */
 	t_u8 probe_req_rand_sn;
+	/** Internal BTM enable/disable */
+	t_u8 ibtm;
 } mlan_init_para, *pmlan_init_para;
 
 #ifdef SDIO
@@ -2331,6 +2342,8 @@ typedef struct _mlan_sdio_card {
 	t_u8 *rx_buf;
 	/** allocated buf for receive */
 	t_u8 *rx_buffer;
+	/** usable bytes in rx_buf, set wherever rx_buffer is allocated */
+	t_u32 rx_buf_len;
 	/** max blk count */
 	t_u32 max_blk_count;
 	/** sdio blk size */
@@ -2402,6 +2415,8 @@ typedef struct _mlan_sdio_card {
 #define MLAN_INVALID_TXRX_INDEX_VAL (MLAN_MAX_TXRX_BD + 1)
 /** 8 Event buffer ring */
 #define MLAN_MAX_EVT_BD 0x08
+/** event_cause of an event slot that FW did not write (dropped) */
+#define MLAN_STALE_EVENT 0xFFFFFFFF
 
 typedef struct _mlan_pcie_card_reg {
 	/* TX buffer description rd pointer */
@@ -3011,6 +3026,12 @@ struct _mlan_adapter {
 	t_u16 scan_chan_gap;
 	/** Scan block flag */
 	t_u8 scan_block;
+	/** Flag to hold ASSOCIATE cmd during internal BTM */
+	t_u8 internal_btm_block;
+	/** Timer for internal BTM fallback (INTERNAL_BTM_BLOCK_TIMEOUT_MS) */
+	t_void *p_internal_btm_timer;
+	/** Flag indicating internal BTM timer is set */
+	t_u8 internal_btm_timer_is_set;
 	/** Extended scan or legacy scan */
 	t_u8 ext_scan;
 	t_u32 bcn_buf_size;
@@ -3267,6 +3288,8 @@ struct _mlan_adapter {
 	t_u32 tx_power_table_6g_size;
 	t_u8 tx_power_table_6g_rows;
 	t_u8 tx_power_table_6g_cols;
+	/** PT Base Version from region power table */
+	t_u8 pt_base_version;
 	/**mlan adapter operations*/
 	mlan_adapter_operations ops;
 	/** TP accounting mode 1-enable 0-disable */
@@ -3534,6 +3557,13 @@ mlan_status wlan_prepare_cmd(pmlan_private priv, t_u8 link_idx, t_u16 cmd_no,
 
 /** cmd timeout handler */
 t_void wlan_cmd_timeout_func(t_void *function_context);
+/** Internal BTM block fallback timeout (ms): force-release the held ASSOCIATE
+ *  cmd if the FW never sends BLOCK_6G_CHAN_SWITCH_REASON_INTERNAL_BTM_DONE. */
+#define INTERNAL_BTM_BLOCK_TIMEOUT_MS 1100
+t_void wlan_internal_btm_timeout_func(t_void *function_context);
+/** Shared Internal BTM release/teardown, used by the BTM-DONE event and the
+ *  fallback timeout so the two release paths stay in sync. */
+t_void wlan_internal_btm_release(pmlan_adapter pmadapter);
 
 /**
  *  @brief check if Tx pending
@@ -5018,6 +5048,9 @@ mlan_status wlan_cmd_chan_region_cfg(pmlan_private pmpriv,
 mlan_status wlan_ret_chan_region_cfg(pmlan_private pmpriv,
 				     HostCmd_DS_COMMAND *resp,
 				     mlan_ioctl_req *pioctl_buf);
+mlan_status wlan_ret_region_power_cfg(pmlan_private pmpriv,
+				      HostCmd_DS_COMMAND *resp,
+				      mlan_ioctl_req *pioctl_buf);
 #ifdef SDIO
 mlan_status wlan_cmd_sdio_pull_ctl(pmlan_private pmpriv,
 				   HostCmd_DS_COMMAND *cmd, t_u16 cmd_action);
@@ -5167,6 +5200,27 @@ static INLINE t_u32 wlan_strlen(const char *str)
 	t_u32 i;
 
 	for (i = 0; str[i] != 0; i++)
+		;
+
+	return i;
+}
+
+/**
+ *  @brief strnlen
+ *
+ *  @param str		        A pointer to string
+ *  @param maxlen           The maximum length of the string
+ *
+ *  @return                 Length of string or maxlen
+ */
+static INLINE t_u32 wlan_strnlen(const char *str, t_u32 maxlen)
+{
+	t_u32 i;
+
+	/* The bound is tested before the character, so a string with no
+	 * terminator is never read past maxlen.
+	 */
+	for (i = 0; i < maxlen && str[i] != 0; i++)
 		;
 
 	return i;
@@ -5589,6 +5643,7 @@ void wlan_wmm_contention_init(
 	mlan_private *mlan,
 	const IEEEtypes_WmmAcParameters_t ac_params[MAX_AC_QUEUES]);
 void wlan_update_sta_ps_state(pmlan_private priv, t_u8 *mac, t_u8 sleep);
+void wlan_reset_all_sta_ps_state(pmlan_adapter pmadapter);
 mlan_status wlan_cmd_sta_tx_rate_req(pmlan_private pmpriv,
 				     HostCmd_DS_COMMAND *cmd, t_u16 cmd_action,
 				     t_pvoid pdata_buf);

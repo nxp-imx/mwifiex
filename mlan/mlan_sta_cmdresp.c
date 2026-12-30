@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: GPL-2.0
 /** @file mlan_sta_cmdresp.c
  *
  *  @brief This file contains the handling of command
@@ -7,18 +6,28 @@
  *
  *  Copyright 2008-2026 NXP
  *
- *  This software file (the File) is distributed by NXP
- *  under the terms of the GNU General Public License Version 2, June 1991
- *  (the License).  You may use, redistribute and/or modify the File in
- *  accordance with the terms and conditions of the License, a copy of which
- *  is available by writing to the Free Software Foundation, Inc.,
- *  51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA or on the
- *  worldwide web at http://www.gnu.org/licenses/old-licenses/gpl-2.0.txt.
+ *  NXP CONFIDENTIAL
+ *  The source code contained or described herein and all documents related to
+ *  the source code (Materials) are owned by NXP, its
+ *  suppliers and/or its licensors. Title to the Materials remains with NXP,
+ *  its suppliers and/or its licensors. The Materials contain
+ *  trade secrets and proprietary and confidential information of NXP, its
+ *  suppliers and/or its licensors. The Materials are protected by worldwide
+ *  copyright and trade secret laws and treaty provisions. No part of the
+ *  Materials may be used, copied, reproduced, modified, published, uploaded,
+ *  posted, transmitted, distributed, or disclosed in any way without NXP's
+ *  prior express written permission.
  *
- *  THE FILE IS DISTRIBUTED AS-IS, WITHOUT WARRANTY OF ANY KIND, AND THE
- *  IMPLIED WARRANTIES OF MERCHANTABILITY OR FITNESS FOR A PARTICULAR PURPOSE
- *  ARE EXPRESSLY DISCLAIMED.  The License provides additional details about
- *  this warranty disclaimer.
+ *  No license under any patent, copyright, trade secret or other intellectual
+ *  property right is granted to or conferred upon you by disclosure or delivery
+ *  of the Materials, either expressly, by implication, inducement, estoppel or
+ *  otherwise. Any license under such intellectual property rights must be
+ *  express and approved by NXP in writing.
+ *
+ *  Alternatively, this software may be distributed under the terms of GPL v2.
+ *
+ *  SPDX-License-Identifier: GPL-2.0
+ *
  *
  */
 
@@ -146,6 +155,7 @@ wlan_process_cmdreps_error_tdls_operation(mlan_private *pmpriv,
  *
  *  @return             N/A
  */
+// coverity[HIS_PATH:SUPPRESS]
 static mlan_status wlan_process_cmdresp_error(mlan_private *pmpriv,
 					      t_u8 link_idx,
 					      HostCmd_DS_COMMAND *resp,
@@ -297,9 +307,31 @@ static mlan_status wlan_process_cmdresp_error(mlan_private *pmpriv,
 
 		cust_ie = (mlan_ds_misc_custom_ie *)&pmgmt_ie_list->ds_mgmt_ie;
 		if (cust_ie) {
+			t_u16 err_ie_max = 0;
+
 			cust_ie->type = wlan_le16_to_cpu(cust_ie->type);
 			resp_len = cust_ie->len =
 				wlan_le16_to_cpu(cust_ie->len);
+			/* This length is echoed back by the firmware and drives
+			 * the walk below, which converts values in place, so it
+			 * has to fit inside the reply that was received. The
+			 * success-path handler makes the same check.
+			 */
+			if (resp->size < (S_DS_GEN + sizeof(t_u16) +
+					  sizeof(MrvlIEtypesHeader_t))) {
+				PRINTM(MERROR,
+				       "MGMT_IE_LIST error resp too short, size=%d\n",
+				       resp->size);
+				break;
+			}
+			err_ie_max = resp->size - (S_DS_GEN + sizeof(t_u16) +
+						   sizeof(MrvlIEtypesHeader_t));
+			if (resp_len > err_ie_max) {
+				PRINTM(MERROR,
+				       "MGMT_IE_LIST error len %d exceeds resp room %d\n",
+				       resp_len, err_ie_max);
+				break;
+			}
 			travel_len = 0;
 			/* conversion for index, mask, len */
 			if (resp_len == sizeof(t_u16))
@@ -325,6 +357,18 @@ static mlan_status wlan_process_cmdresp_error(mlan_private *pmpriv,
 					      sizeof(custom_ie) - MAX_IE_SIZE;
 				resp_len -= cptr->ie_length +
 					    sizeof(custom_ie) - MAX_IE_SIZE;
+				/* The index is echoed back by the firmware and
+				 * selects an entry of mgmt_ie[]. The validation
+				 * done when the command was built does not
+				 * cover the echo, so it has to be repeated
+				 * before the entry is compared or cleared.
+				 */
+				if (index >= MAX_MGMT_IE_INDEX) {
+					PRINTM(MERROR,
+					       "Invalid echoed custom IE index %d\n",
+					       index);
+					break;
+				}
 				if ((pmpriv->mgmt_ie[index].mgmt_subtype_mask ==
 				     cptr->mgmt_subtype_mask) &&
 				    (pmpriv->mgmt_ie[index].ie_length ==
@@ -412,6 +456,12 @@ static mlan_status wlan_ret_802_11_rssi_info_ext(pmlan_private pmpriv,
 				break;
 			}
 
+			/* Bound tlv_num BEFORE writing signal_ext[tlv_num];
+			 * valid indices are 0..MAX_PATH_NUM-1 (the old check
+			 * ran after the write and used '>' not '>=').
+			 */
+			if (tlv_num >= MAX_PATH_NUM)
+				break;
 			signal = (mlan_ds_get_signal *)&info->param
 					 .signal_ext[tlv_num];
 			/* PATH ID */
@@ -462,7 +512,7 @@ static mlan_status wlan_ret_802_11_rssi_info_ext(pmlan_private pmpriv,
 					     &signal_info_tlv, TYPE_PTR))
 				break;
 			tlv_num++;
-			if (tlv_num > MAX_PATH_NUM)
+			if (tlv_num >= MAX_PATH_NUM)
 				break;
 		}
 
@@ -1044,6 +1094,15 @@ static mlan_status wlan_ret_tx_power_cfg(pmlan_private pmpriv,
 	switch (action) {
 	case HostCmd_ACT_GEN_GET:
 		ppg_tlv->length = wlan_le16_to_cpu(ppg_tlv->length);
+		/* resp->size is firmware-controlled. Guard the subtract below
+		 * against unsigned underflow (resp->size < the fixed headers),
+		 * which would otherwise let any ppg_tlv->length pass the check.
+		 */
+		if (resp->size < (sizeof(HostCmd_DS_TXPWR_CFG) +
+				  sizeof(MrvlTypes_Power_Group_t) + S_DS_GEN)) {
+			LEAVE();
+			return MLAN_STATUS_FAILURE;
+		}
 		if (ppg_tlv->length >
 		    (resp->size -
 		     (sizeof(HostCmd_DS_TXPWR_CFG) +
@@ -1440,6 +1499,15 @@ static mlan_status wlan_ret_802_11_key_material(pmlan_private pmpriv,
 					wlan_le16_to_cpu(
 						pkey->key_param_set.key_params
 							.wapi.key_len);
+				/* The stored length is handed to callers that
+				 * use it as a loop bound, so it is capped at
+				 * the key it describes, as on the other key
+				 * types below.
+				 */
+				sec->param.encrypt_key.key_len = MIN(
+					sec->param.encrypt_key.key_len,
+					sizeof(pkey->key_param_set.key_params
+						       .wapi.key));
 				memcpy_ext(
 					pmpriv->adapter,
 					sec->param.encrypt_key.key_material,
@@ -1459,6 +1527,10 @@ static mlan_status wlan_ret_802_11_key_material(pmlan_private pmpriv,
 					wlan_le16_to_cpu(
 						pkey->key_param_set.key_params
 							.tkip.key_len);
+				sec->param.encrypt_key.key_len = MIN(
+					sec->param.encrypt_key.key_len,
+					sizeof(pkey->key_param_set.key_params
+						       .tkip.key));
 				memcpy_ext(
 					pmpriv->adapter,
 					sec->param.encrypt_key.key_material,
@@ -1550,6 +1622,7 @@ static mlan_status wlan_ret_802_11_key_material(pmlan_private pmpriv,
  *  @return        MLAN_STATUS_SUCCESS
  */
 static mlan_status
+// coverity[HIS_RETURN:SUPPRESS]
 wlan_ret_802_11_supplicant_profile(pmlan_private pmpriv,
 				   HostCmd_DS_COMMAND *resp,
 				   mlan_ioctl_req *pioctl_buf)
@@ -1565,6 +1638,15 @@ wlan_ret_802_11_supplicant_profile(pmlan_private pmpriv,
 
 	ENTER();
 
+	/* The fixed part is subtracted from the reply length and the result is
+	 * used as a walk length, so a reply too short to hold it would wrap.
+	 */
+	if (resp->size < (S_DS_GEN + sizeof(t_u16))) {
+		PRINTM(MERROR, "SUPPLICANT_PROFILE resp too short, size=%d\n",
+		       resp->size);
+		LEAVE();
+		return MLAN_STATUS_FAILURE;
+	}
 	len = resp->size - S_DS_GEN - sizeof(t_u16);
 	tlv = psup_profile->tlv_buf;
 	if (pioctl_buf) {
@@ -1595,7 +1677,9 @@ wlan_ret_802_11_supplicant_profile(pmlan_private pmpriv,
 				       sec->param.esupp_mode.act_groupcipher);
 				break;
 			}
-			len -= (head->len - sizeof(MrvlIEtypesHeader_t));
+			if (len < (head->len + sizeof(MrvlIEtypesHeader_t)))
+				break;
+			len -= (head->len + sizeof(MrvlIEtypesHeader_t));
 			tlv = tlv + (head->len + sizeof(MrvlIEtypesHeader_t));
 		}
 	}
@@ -1651,6 +1735,9 @@ static mlan_status wlan_ret_802_11_rf_channel(pmlan_private pmpriv,
  *
  *  @return             MLAN_STATUS_SUCCESS
  */
+// coverity[HIS_STMT:SUPPRESS]
+// coverity[HIS_LEVEL:SUPPRESS]
+// coverity[HIS_CCM:SUPPRESS]
 static mlan_status wlan_ret_mgmt_ie_list(pmlan_private pmpriv,
 					 HostCmd_DS_COMMAND *resp,
 					 mlan_ioctl_req *pioctl_buf)
@@ -1679,8 +1766,31 @@ static mlan_status wlan_ret_mgmt_ie_list(pmlan_private pmpriv,
 	misc = (mlan_ds_misc_cfg *)pioctl_buf->pbuf;
 	cust_ie = (mlan_ds_misc_custom_ie *)&pmgmt_ie_list->ds_mgmt_ie;
 	if (cust_ie) {
+		t_u16 cust_ie_max = 0;
+
 		cust_ie->type = wlan_le16_to_cpu(cust_ie->type);
 		resp_len = cust_ie->len = wlan_le16_to_cpu(cust_ie->len);
+		/* The length is supplied by the firmware and drives both the
+		 * entry walk below and the placement of the second element, so
+		 * it has to fit inside the reply the firmware actually sent.
+		 */
+		if (resp->size <
+		    (S_DS_GEN + sizeof(t_u16) + sizeof(MrvlIEtypesHeader_t))) {
+			PRINTM(MERROR, "MGMT_IE_LIST resp too short, size=%d\n",
+			       resp->size);
+			LEAVE();
+			return MLAN_STATUS_FAILURE;
+		}
+		cust_ie_max = resp->size - (S_DS_GEN + sizeof(t_u16) +
+					    sizeof(MrvlIEtypesHeader_t));
+		if (cust_ie->len > cust_ie_max) {
+			PRINTM(MERROR,
+			       "MGMT_IE_LIST len %d exceeds resp room %d\n",
+			       cust_ie->len, cust_ie_max);
+			LEAVE();
+			return MLAN_STATUS_FAILURE;
+		}
+		resp_len = cust_ie->len;
 		travel_len = 0;
 		/* conversion for index, mask, len */
 		if (resp_len == sizeof(t_u16))
@@ -1708,13 +1818,46 @@ static mlan_status wlan_ret_mgmt_ie_list(pmlan_private pmpriv,
 		max_mgmt_ie =
 			(tlvbuf_max_mgmt_ie *)((t_u8 *)cust_ie + cust_ie->len +
 					       sizeof(MrvlIEtypesHeader_t));
+		/* The second element only exists if the reply is long enough to
+		 * carry it after the custom element; the uAP handler makes the
+		 * same check before dereferencing it.
+		 */
+		if (resp->size <= (S_DS_GEN + sizeof(t_u16) + cust_ie->len +
+				   sizeof(MrvlIEtypesHeader_t))) {
+			PRINTM(MINFO,
+			       "MGMT_IE_LIST: max_mgmt_ie not present\n");
+			LEAVE();
+			return MLAN_STATUS_SUCCESS;
+		}
 		if (max_mgmt_ie) {
 			max_mgmt_ie->type = wlan_le16_to_cpu(max_mgmt_ie->type);
 			if (max_mgmt_ie->type == TLV_TYPE_MAX_MGMT_IE) {
+				t_u16 dest_off = cust_ie->len +
+						 sizeof(MrvlIEtypesHeader_t);
+
 				max_mgmt_ie->len =
 					wlan_le16_to_cpu(max_mgmt_ie->len);
+				/* The declared length has to fit the element,
+				 * whose info[] the walk below converts in
+				 * place inside the reply buffer.
+				 */
+				if (max_mgmt_ie->len >
+				    (sizeof(tlvbuf_max_mgmt_ie) -
+				     sizeof(MrvlIEtypesHeader_t))) {
+					PRINTM(MERROR,
+					       "MGMT_IE_LIST max_mgmt_ie len %d too large\n",
+					       max_mgmt_ie->len);
+					LEAVE();
+					return MLAN_STATUS_FAILURE;
+				}
 				max_mgmt_ie->count =
 					wlan_le16_to_cpu(max_mgmt_ie->count);
+				/* info[] holds MAX_MGMT_IE_INDEX tuples; the
+				 * count is a separate firmware field and is
+				 * not implied by the length checked above.
+				 */
+				if (max_mgmt_ie->count > MAX_MGMT_IE_INDEX)
+					max_mgmt_ie->count = MAX_MGMT_IE_INDEX;
 				for (i = 0; i < max_mgmt_ie->count; i++) {
 					max_mgmt_ie->info[i]
 						.buf_size = wlan_le16_to_cpu(
@@ -1723,18 +1866,21 @@ static mlan_status wlan_ret_mgmt_ie_list(pmlan_private pmpriv,
 						.buf_count = wlan_le16_to_cpu(
 						max_mgmt_ie->info[i].buf_count);
 				}
-				/* Append max_mgmt_ie TLV after custom_ie */
-				memcpy_ext(
-					pmpriv->adapter,
-					(t_u8 *)&misc->param.cust_ie +
-						(cust_ie->len +
-						 sizeof(MrvlIEtypesHeader_t)),
-					max_mgmt_ie,
-					max_mgmt_ie->len +
-						sizeof(MrvlIEtypesHeader_t),
-					sizeof(misc->param.cust_ie) -
-						(cust_ie->len +
-						 sizeof(MrvlIEtypesHeader_t)));
+				/* Append max_mgmt_ie TLV after custom_ie. The
+				 * destination offset is firmware-derived, so
+				 * the remaining room is computed rather than
+				 * subtracted, which would wrap.
+				 */
+				if (dest_off < sizeof(misc->param.cust_ie))
+					memcpy_ext(
+						pmpriv->adapter,
+						(t_u8 *)&misc->param.cust_ie +
+							dest_off,
+						max_mgmt_ie,
+						max_mgmt_ie->len +
+							sizeof(MrvlIEtypesHeader_t),
+						sizeof(misc->param.cust_ie) -
+							dest_off);
 			}
 		}
 	}
@@ -1787,6 +1933,7 @@ static void wlan_set_tdls_powermode(pmlan_private pmpriv, t_u8 powermode)
  *
  *  @return             MLAN_STATUS_SUCCESS or MLAN_STATUS_FAILURE
  */
+// coverity[HIS_LEVEL:SUPPRESS]
 static mlan_status wlan_ret_tdls_config(pmlan_private pmpriv,
 					HostCmd_DS_COMMAND *resp,
 					mlan_ioctl_req *pioctl_buf)
@@ -1800,6 +1947,7 @@ static mlan_status wlan_ret_tdls_config(pmlan_private pmpriv,
 		&(resp->params.tdls_config_data);
 	pmlan_adapter pmadapter = pmpriv->adapter;
 	tdls_each_link_status *link_ptr = MNULL;
+	t_u8 *resp_end = MNULL;
 
 	ENTER();
 
@@ -1837,6 +1985,16 @@ static mlan_status wlan_ret_tdls_config(pmlan_private pmpriv,
 				tdls_all_cfg->u.tdls_discovery_resp.payload_len);
 		tdls_all_cfg->u.tdls_discovery_resp.cap_info = wlan_le16_to_cpu(
 			tdls_all_cfg->u.tdls_discovery_resp.cap_info);
+		/* The reply length has the fixed header subtracted from it to
+		 * give the copy length, so a reply too short to hold that
+		 * header would wrap the result.
+		 */
+		if (resp->size < S_DS_GEN) {
+			PRINTM(MERROR, "TDLS resp too short, size=%d\n",
+			       resp->size);
+			LEAVE();
+			return MLAN_STATUS_FAILURE;
+		}
 		memcpy_ext(pmpriv->adapter, &misc->param.tdls_config,
 			   &ptdls_config_data->tdls_info,
 			   (resp->size - S_DS_GEN),
@@ -1920,9 +2078,22 @@ static mlan_status wlan_ret_tdls_config(pmlan_private pmpriv,
 			wlan_le16_to_cpu(tdls_all_cfg->u.tdls_link_status_resp
 						 .payload_len);
 		link_ptr = tdls_all_cfg->u.tdls_link_status_resp.link_stats;
+		/* The loop below is driven by a firmware link count and each
+		 * step advances by a firmware key length, writing converted
+		 * values in place. Both come from the reply, so the walk is
+		 * kept inside the bytes the reply actually occupies.
+		 */
+		resp_end = (t_u8 *)resp + resp->size;
 		for (i = 0;
 		     i < tdls_all_cfg->u.tdls_link_status_resp.active_links;
 		     i++) {
+			if (((t_u8 *)link_ptr + sizeof(tdls_each_link_status)) >
+			    resp_end) {
+				PRINTM(MERROR,
+				       "TDLS link status: record %d past resp\n",
+				       i);
+				break;
+			}
 			link_ptr->active_channel =
 				wlan_le32_to_cpu(link_ptr->active_channel);
 			link_ptr->data_rssi_last =
@@ -1954,6 +2125,12 @@ static mlan_status wlan_ret_tdls_config(pmlan_private pmpriv,
 			link_ptr =
 				(tdls_each_link_status *)(((t_u8 *)link_ptr) +
 							  link_length);
+		}
+		if (resp->size < S_DS_GEN) {
+			PRINTM(MERROR, "TDLS resp too short, size=%d\n",
+			       resp->size);
+			LEAVE();
+			return MLAN_STATUS_FAILURE;
 		}
 		memcpy_ext(pmpriv->adapter, &misc->param.tdls_config,
 			   &ptdls_config_data->tdls_info,
@@ -2115,8 +2292,13 @@ static mlan_status wlan_ret_sysclock_cfg(pmlan_private pmpriv,
 			wlan_le16_to_cpu(clk_cfg->cur_sys_clk);
 		mis_ccfg->param.sys_clock.sys_clk_type =
 			wlan_le16_to_cpu(clk_cfg->sys_clk_type);
-		mis_ccfg->param.sys_clock.sys_clk_num =
-			wlan_le16_to_cpu(clk_cfg->sys_clk_len) / sizeof(t_u16);
+		/* sys_clk[] holds MLAN_MAX_CLK_NUM entries; the firmware length
+		 * is a 16-bit count of bytes, so without this cap the loop
+		 * below would walk far past the reply buffer.
+		 */
+		mis_ccfg->param.sys_clock.sys_clk_num = MIN(
+			wlan_le16_to_cpu(clk_cfg->sys_clk_len) / sizeof(t_u16),
+			MLAN_MAX_CLK_NUM);
 		for (i = 0; i < mis_ccfg->param.sys_clock.sys_clk_num; i++)
 			mis_ccfg->param.sys_clock.sys_clk[i] =
 				wlan_le16_to_cpu(clk_cfg->sys_clk[i]);
@@ -2663,6 +2845,12 @@ static mlan_status wlan_ret_ipv6_ra_offload(pmlan_private pmpriv,
 				  .ipv6_ra_offload;
 		ipv6_ra->enable = ipv6_ra_resp->enable;
 		ipv6_ra->ipv6_addrs_count = ipv6_ra_resp->ipv6_addr_count;
+		/* The count comes from the reply and drives the copy below, so
+		 * it is capped at what the firmware can actually store, the
+		 * same bound the set path uses when it fills this buffer.
+		 */
+		if (ipv6_ra->ipv6_addrs_count > MAX_IPV6_RA_OFFLOAD_ADDR)
+			ipv6_ra->ipv6_addrs_count = MAX_IPV6_RA_OFFLOAD_ADDR;
 		memcpy_ext(pmpriv->adapter, ipv6_ra->ipv6_addrs,
 			   ipv6_ra_resp->ipv6_addr_param.ipv6_addrs,
 			   (ipv6_ra->ipv6_addrs_count * IPADDR_LEN),

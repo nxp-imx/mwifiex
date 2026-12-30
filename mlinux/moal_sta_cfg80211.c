@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: GPL-2.0
 /** @file moal_sta_cfg80211.c
  *
  * @brief This file contains the functions for STA CFG80211.
@@ -6,18 +5,27 @@
  *
  * Copyright 2011-2026 NXP
  *
- * This software file (the File) is distributed by NXP
- * under the terms of the GNU General Public License Version 2, June 1991
- * (the License).  You may use, redistribute and/or modify the File in
- * accordance with the terms and conditions of the License, a copy of which
- * is available by writing to the Free Software Foundation, Inc.,
- * 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA or on the
- * worldwide web at http://www.gnu.org/licenses/old-licenses/gpl-2.0.txt.
+ * NXP CONFIDENTIAL
+ * The source code contained or described herein and all documents related to
+ * the source code (Materials) are owned by NXP, its
+ * suppliers and/or its licensors. Title to the Materials remains with NXP,
+ * its suppliers and/or its licensors. The Materials contain
+ * trade secrets and proprietary and confidential information of NXP, its
+ * suppliers and/or its licensors. The Materials are protected by worldwide
+ * copyright and trade secret laws and treaty provisions. No part of the
+ * Materials may be used, copied, reproduced, modified, published, uploaded,
+ * posted, transmitted, distributed, or disclosed in any way without NXP's prior
+ * express written permission.
  *
- * THE FILE IS DISTRIBUTED AS-IS, WITHOUT WARRANTY OF ANY KIND, AND THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY OR FITNESS FOR A PARTICULAR PURPOSE
- * ARE EXPRESSLY DISCLAIMED.  The License provides additional details about
- * this warranty disclaimer.
+ * No license under any patent, copyright, trade secret or other intellectual
+ * property right is granted to or conferred upon you by disclosure or delivery
+ * of the Materials, either expressly, by implication, inducement, estoppel or
+ * otherwise. Any license under such intellectual property rights must be
+ * express and approved by NXP in writing.
+ *
+ *  Alternatively, this software may be distributed under the terms of GPL v2.
+ *
+ *  SPDX-License-Identifier: GPL-2.0
  *
  */
 
@@ -88,6 +96,8 @@ static const u32 cfg80211_akm_suites[] = {
 };
 #endif
 
+#if CFG80211_VERSION_CODE >= KERNEL_VERSION(5, 8, 0)
+
 #define AP_MODE_IND HE_6G_REG_MODE_IND
 #define AP_MODE_SP HE_6G_REG_MODE_SP
 #define AP_MODE_VLP HE_6G_REG_MODE_VLP
@@ -141,6 +151,7 @@ rmp_table_t rmp_table_sta_6G[] = {
 		mode_psd_sta_JP_6G,
 	},
 };
+#endif
 
 #ifdef UAP_SUPPORT
 #if CFG80211_VERSION_CODE >= KERNEL_VERSION(3, 8, 0)
@@ -275,7 +286,7 @@ woal_cfg80211_remain_on_channel(struct wiphy *wiphy,
 #if CFG80211_VERSION_CODE < KERNEL_VERSION(3, 8, 0)
 				enum nl80211_channel_type channel_type,
 #endif
-#if CFG80211_VERSION_CODE >= KERNEL_VERSION(7, 2, 0)
+#if CFG80211_VERSION_CODE >= KERNEL_VERSION(7, 3, 0)
 				unsigned int duration, u64 cookie
 #else
 				unsigned int duration, u64 *cookie
@@ -2104,6 +2115,21 @@ mlan_status woal_inform_bss_from_scan_result(moal_private *priv,
 			moal_memcpy_ext(priv->phandle, &cap_info,
 					&scan_table[i].cap_info,
 					sizeof(cap_info), sizeof(cap_info));
+			/* Entries whose beacon storage failed carry a NULL
+			 * buffer and/or beacon_buf_size 0. The subtraction
+			 * below is unsigned, so such an entry would be
+			 * reported to cfg80211 with ielen ~0xFFFFFFF4.
+			 */
+			if (!scan_table[i].pbeacon_buf ||
+			    scan_table[i].beacon_buf_size <
+				    WLAN_802_11_FIXED_IE_SIZE) {
+				PRINTM(MCMND,
+				       "Skip BSS " MACSTR
+				       " with invalid beacon buffer, size=%d\n",
+				       MAC2STR(scan_table[i].mac_address),
+				       (int)scan_table[i].beacon_buf_size);
+				continue;
+			}
 			pub = cfg80211_inform_bss(
 				priv->wdev->wiphy, chan,
 #if CFG80211_VERSION_CODE >= KERNEL_VERSION(3, 18, 0)
@@ -2766,6 +2792,14 @@ static mlan_status woal_get_common_rates(struct net_device *dev,
 		LEAVE();
 		return MLAN_STATUS_FAILURE;
 	}
+	/* If the scan table was non-empty but no BSSID matched, prate stays
+	 * NULL. Bail out instead of dereferencing a NULL rate pointer.
+	 */
+	if (!prate) {
+		PRINTM(MMSG, "bssid not found in scan list\n");
+		LEAVE();
+		return MLAN_STATUS_FAILURE;
+	}
 	// Calculate rate index value for rate defined in baserates
 	// which is supported by both AP and STA
 	for (j = 0; (j < WLAN_SUPPORTED_RATES && prate[j] != 0); j++) {
@@ -2981,6 +3015,7 @@ static int woal_cfg80211_authenticate(struct wiphy *wiphy,
 	t_u8 *pbuf = NULL;
 	t_u32 pkt_type, tx_control;
 	t_u16 packet_len = 0, auth_alg;
+	t_u32 total_len = 0;
 	t_u16 pkt_len;
 	t_u8 addr[] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
 	int ret = 0;
@@ -3260,12 +3295,24 @@ static int woal_cfg80211_authenticate(struct wiphy *wiphy,
 	// 6   = auth_alg + auth_transaction +auth_status
 #define AUTH_BODY_LEN 6
 #if CFG80211_VERSION_CODE >= KERNEL_VERSION(4, 10, 0)
+	total_len = (t_u32)req->ie_len + (t_u32)req->auth_data_len +
+		    MGMT_HEADER_LEN + AUTH_BODY_LEN + HEADER_SIZE +
+		    sizeof(packet_len);
 	packet_len = (t_u16)req->ie_len + req->auth_data_len + MGMT_HEADER_LEN +
 		     AUTH_BODY_LEN;
 #else
+	total_len = (t_u32)req->ie_len + (t_u32)req->sae_data_len +
+		    MGMT_HEADER_LEN + AUTH_BODY_LEN + HEADER_SIZE +
+		    sizeof(packet_len);
 	packet_len = (t_u16)req->ie_len + req->sae_data_len + MGMT_HEADER_LEN +
 		     AUTH_BODY_LEN;
 #endif
+	if (total_len > MRVDRV_SIZE_OF_CMD_BUFFER) {
+		PRINTM(MERROR, "Auth frame too large, total_len=%u\n",
+		       (unsigned int)total_len);
+		ret = -EINVAL;
+		goto done;
+	}
 	if (priv->phandle->cmd_tx_data) {
 		ioctl_req = woal_alloc_mlan_ioctl_req(sizeof(mlan_ds_misc_cfg));
 		if (ioctl_req == NULL) {
@@ -3577,7 +3624,6 @@ static mlan_status woal_host_mlme_fallback_to_prev_ap(moal_private *priv)
 	if (moal_is_link_media_connected(priv) &&
 	    priv->phandle->params.make_before_break &&
 	    priv->sme_current.auth_type != NL80211_AUTHTYPE_SHARED_KEY &&
-	    priv->sme_current.auth_type != NL80211_AUTHTYPE_FT &&
 	    assoc_info->assoc_req_len && assoc_info->assoc_resp_len) {
 #if ((KERNEL_VERSION(6, 0, 0) <= CFG80211_VERSION_CODE) ||                     \
      (defined(ANDROID_SDK_VERSION) && ANDROID_SDK_VERSION >= 31))
@@ -4141,6 +4187,7 @@ static int woal_cfg80211_associate(struct wiphy *wiphy, struct net_device *dev,
 #if CFG80211_VERSION_CODE >= KERNEL_VERSION(5, 8, 0)
 	struct cfg80211_bss *assoc_bss = NULL;
 	const IEEEtypes_HeOp_t *heoper_ie = NULL;
+	const IEEEtypes_He6GOpInfo_t *he6gop_ie = NULL;
 	t_u8 reg_mode = 0, chan_6g = 0;
 #endif
 
@@ -4261,19 +4308,21 @@ static int woal_cfg80211_associate(struct wiphy *wiphy, struct net_device *dev,
 					assoc_bss->beacon_ies->len,
 					HE_OPERATION);
 			if (heoper_ie)
-				DBG_HEXDUMP(MCMD_D, "HE Oper",
-					    (const t_u8 *)heoper_ie, 14);
+				DBG_HEXDUMP(MCMD_D, "==== HE Oper ====",
+					    (const t_u8 *)heoper_ie,
+					    woal_calculate_he_oper_size(
+						    (const t_u8 *)heoper_ie));
 
-			// Extract the reg mode and primary channel for the
+			// Extract the 6E reg mode and primary channel for the
 			// Assoc BSS
-			if (heoper_ie &&
-			    heoper_ie->he_op_param.he_6g_op_info_present) {
-				reg_mode = (heoper_ie->option[1] &
-					    HE_OPER_CTRL_MASK) >>
-					   3;
-				chan_6g = heoper_ie->option[0];
-				PRINTM(MCMND,
-				       "===== 6E Reg Mode: %x %d =====\n",
+			he6gop_ie = woal_extract_he_6ghz_oper_ie(heoper_ie);
+			if (he6gop_ie) {
+				/* regulatory_info is already a 3-bit bitfield
+				 * in IEEEtypes_6G_control_t; no further
+				 * mask/shift needed */
+				reg_mode = he6gop_ie->control.regulatory_info;
+				chan_6g = he6gop_ie->primary_channel;
+				PRINTM(MCMND, "==== 6E Reg Mode: %x %d ====\n",
 				       reg_mode, chan_6g);
 			}
 
@@ -5322,6 +5371,16 @@ create_custom_regdomain(moal_private *priv,
 	struct ieee80211_regdomain *regd = NULL;
 	int regd_size;
 	const struct ieee80211_freq_range *freq_range = NULL;
+	t_u32 freq_span;
+	/* Only split rules on regulatory-significant flags (PASSIVE, DFS).
+	 * NO_OFDM, NO_CCK are rate capabilities that vary per-channel in
+	 * rgpower.bin but should not split frequency ranges -- actual rate
+	 * control is done by FW TRPC tables. Bandwidth flags (NOHT40/80/160)
+	 * DO split rules so max_bandwidth_khz stays accurate.
+	 */
+	const t_u16 chflags_split_mask =
+		NXP_CHANNEL_PASSIVE | NXP_CHANNEL_DFS | NXP_CHANNEL_DISABLED |
+		NXP_CHANNEL_NOHT160 | NXP_CHANNEL_NOHT80 | NXP_CHANNEL_NOHT40;
 
 	num_chan = custom_reg->num_bg_chan;
 	num_chan += custom_reg->num_a_chan;
@@ -5382,29 +5441,45 @@ create_custom_regdomain(moal_private *priv,
 
 		pwr = custom_reg->cfp_tbl[idx].max_tx_power;
 
-		if (idx == 0 || prev_chflags != chflags || prev_bw != bw ||
+		/* Start a new rule when regulatory-significant flags or
+		 * frequency contiguity changes. Power and NO_OFDM/NO_CCK
+		 * differences do NOT split rules.
+		 */
+		if (idx == 0 ||
+		    (prev_chflags & chflags_split_mask) !=
+			    (chflags & chflags_split_mask) ||
 		    freq - prev_freq > 20) {
-			valid_rules++;
-			new_rule = true;
-		}
-		if (!new_rule && pwr != prev_pwr) {
 			valid_rules++;
 			new_rule = true;
 		}
 
 		rule = &regd->reg_rules[valid_rules - 1];
 
-		rule->freq_range.end_freq_khz = MHZ_TO_KHZ(freq + 10);
+		rule->freq_range.end_freq_khz =
+			// coverity[misra_c_2012_rule_10_8_violation:SUPPRESS]
+			max(rule->freq_range.end_freq_khz,
+			    // coverity[misra_c_2012_rule_10_8_violation:SUPPRESS]
+			    (t_u32)MHZ_TO_KHZ(freq + 10));
 
 		prev_chflags = chflags;
 		prev_freq = freq;
 		prev_bw = bw;
 
-		if (!new_rule)
+		if (!new_rule) {
+			rule->power_rule.max_eirp =
+				// coverity[misra_c_2012_rule_10_8_violation:SUPPRESS]
+				max(rule->power_rule.max_eirp,
+				    (t_u32)DBM_TO_MBM(pwr));
+			rule->freq_range.max_bandwidth_khz =
+				// coverity[misra_c_2012_rule_10_8_violation:SUPPRESS]
+				max(rule->freq_range.max_bandwidth_khz, bw);
 			continue;
+		}
 
-		rule->freq_range.start_freq_khz = MHZ_TO_KHZ(freq - 10);
-		rule->power_rule.max_eirp = DBM_TO_MBM(pwr);
+		// coverity[misra_c_2012_rule_10_8_violation:SUPPRESS]
+		rule->freq_range.start_freq_khz = (t_u32)MHZ_TO_KHZ(freq - 10);
+		// coverity[misra_c_2012_rule_10_8_violation:SUPPRESS]
+		rule->power_rule.max_eirp = (t_u32)DBM_TO_MBM(pwr);
 		prev_pwr = pwr;
 
 		rule->flags = 0;
@@ -5419,6 +5494,14 @@ create_custom_regdomain(moal_private *priv,
 	}
 
 	regd->n_reg_rules = valid_rules;
+
+	for (idx = 0; idx < valid_rules; idx++) {
+		rule = &regd->reg_rules[idx];
+		freq_span = rule->freq_range.end_freq_khz -
+			    rule->freq_range.start_freq_khz;
+		if (rule->freq_range.max_bandwidth_khz > freq_span)
+			rule->freq_range.max_bandwidth_khz = freq_span;
+	}
 
 	if (custom_reg->region.country_code[0] == 'W' &&
 	    custom_reg->region.country_code[1] == 'W') {
@@ -5636,11 +5719,13 @@ void woal_regulatory_work_queue(struct work_struct *work)
 		if (priv->phandle->fw_bands & BAND_A) {
 			priv->phandle->band = IEEE80211_BAND_5GHZ;
 			woal_send_domain_info_cmd_fw(priv, MOAL_IOCTL_WAIT);
+			woal_dnld_chan_attr(priv, MFALSE, MOAL_IOCTL_WAIT);
 		}
 #if CFG80211_VERSION_CODE >= KERNEL_VERSION(5, 8, 0)
 		if (priv->phandle->fw_bands & BAND_6G) {
 			priv->phandle->band = IEEE80211_BAND_6GHZ;
 			woal_send_domain_info_cmd_fw(priv, MOAL_IOCTL_WAIT);
+			woal_dnld_chan_attr(priv, MTRUE, MOAL_IOCTL_WAIT);
 		}
 #endif
 		priv->phandle->band = band;
@@ -6086,6 +6171,13 @@ static int woal_cfg80211_scan(struct wiphy *wiphy, struct net_device *dev,
 		woal_sched_timeout(200);
 	if (priv->phandle->scan_pending_on_block == MTRUE) {
 		PRINTM(MCMND, "scan already in processing...\n");
+		LEAVE();
+		return -EAGAIN;
+	}
+	/* Reject scan early during internal BTM block to avoid
+	 * channel list processing overhead that delays hostapd's
+	 * NL80211_CMD_SET_BEACON netlink response handling (~250ms). */
+	if (priv->phandle->internal_btm_block) {
 		LEAVE();
 		return -EAGAIN;
 	}
@@ -7136,8 +7228,10 @@ static int woal_cfg80211_connect(struct wiphy *wiphy, struct net_device *dev,
 		       MAC2STR(priv->cfg_bssid));
 		spin_unlock_irqrestore(&priv->connect_lock, flags);
 		cfg80211_connect_result(
-			priv->netdev, priv->cfg_bssid, assoc_req->assoc_req_buf,
-			assoc_req->assoc_req_len, passoc_rsp->ie_buffer,
+			priv->netdev, priv->cfg_bssid,
+			assoc_req ? assoc_req->assoc_req_buf : NULL,
+			assoc_req ? assoc_req->assoc_req_len : 0,
+			passoc_rsp->ie_buffer,
 			assoc_rsp->assoc_resp_len - ASSOC_RESP_FIXED_SIZE,
 			WLAN_STATUS_SUCCESS, GFP_KERNEL);
 	} else {
@@ -7510,7 +7604,9 @@ static int woal_cfg80211_get_station(struct wiphy *wiphy,
 		PRINTM(MERROR, "cfg80211: Failed to get station info\n");
 		ret = -EFAULT;
 	}
+#if CFG80211_VERSION_CODE >= KERNEL_VERSION(3, 2, 0)
 	woal_check_auto_tdls(wiphy, dev);
+#endif
 	LEAVE();
 	return ret;
 }
@@ -8246,7 +8342,7 @@ woal_cfg80211_remain_on_channel(struct wiphy *wiphy, struct wireless_dev *wdev,
 #if CFG80211_VERSION_CODE < KERNEL_VERSION(3, 8, 0)
 				enum nl80211_channel_type channel_type,
 #endif
-#if CFG80211_VERSION_CODE >= KERNEL_VERSION(7, 2, 0)
+#if CFG80211_VERSION_CODE >= KERNEL_VERSION(7, 3, 0)
 				unsigned int duration, u64 cookie
 #else
 				unsigned int duration, u64 *cookie
@@ -8291,7 +8387,7 @@ woal_cfg80211_remain_on_channel(struct wiphy *wiphy, struct net_device *dev,
 	int ret = 0;
 	t_u8 status = 1;
 	moal_private *remain_priv = NULL;
-#if CFG80211_VERSION_CODE >= KERNEL_VERSION(7, 2, 0)
+#if CFG80211_VERSION_CODE >= KERNEL_VERSION(7, 3, 0)
 	u64 *cookie_ptr = &cookie;
 #else
 	u64 *cookie_ptr = cookie;
@@ -8353,8 +8449,8 @@ woal_cfg80211_remain_on_channel(struct wiphy *wiphy, struct net_device *dev,
 
 	/* remain on channel operation success */
 	/* we need update the value cookie */
-#if CFG80211_VERSION_CODE >= KERNEL_VERSION(7, 2, 0)
-	/* cfg80211 pre-assigns the cookie since v7.2; do not overwrite it. */
+#if CFG80211_VERSION_CODE >= KERNEL_VERSION(7, 3, 0)
+	/* cfg80211 pre-assigns the cookie since v7.3.0; do not overwrite it. */
 #elif LINUX_VERSION_CODE < KERNEL_VERSION(3, 8, 0)
 	*cookie_ptr = (u64)random32() | 1;
 #elif LINUX_VERSION_CODE < KERNEL_VERSION(6, 1, 0)
@@ -8480,7 +8576,7 @@ int woal_cfg80211_sched_scan_start(struct wiphy *wiphy, struct net_device *dev,
 #if CFG80211_VERSION_CODE >= KERNEL_VERSION(3, 19, 0)
 	t_u8 buf[ETH_ALEN];
 #endif
-	int index = 0;
+	t_u32 index = 0;
 	int j = 0;
 	struct cfg80211_ssid *match_ssid = NULL;
 #ifdef WIFI_DIRECT_SUPPORT
@@ -8527,6 +8623,8 @@ int woal_cfg80211_sched_scan_start(struct wiphy *wiphy, struct net_device *dev,
 	if (priv->phandle->scan_pending_on_block)
 		priv->scan_cfg.start_later = MTRUE;
 	for (i = 0; i < request->n_ssids; i++) {
+		if (index >= (t_u32)MRVDRV_MAX_SSID_LIST_LENGTH)
+			break;
 		ssid = &request->ssids[i];
 		moal_strncpy(priv->scan_cfg.ssid_list[index].ssid, ssid->ssid,
 			     ssid->ssid_len);
@@ -8538,6 +8636,8 @@ int woal_cfg80211_sched_scan_start(struct wiphy *wiphy, struct net_device *dev,
 	}
 
 	for (i = 0; i < request->n_match_sets; i++) {
+		if (index >= (t_u32)MRVDRV_MAX_SSID_LIST_LENGTH)
+			break;
 		match_ssid = &request->match_sets[i].ssid;
 		for (j = 0; j < request->n_ssids; j++) {
 			ssid = &request->ssids[j];
@@ -8898,6 +8998,10 @@ static t_bool is_wowlan_pattern_supported(moal_private *priv,
 	for (j = 0; j < DIV_ROUND_UP(pat->pattern_len, 8); j++) {
 		for (k = 0; k < 8; k++) {
 			if (pat->mask[j] & 1 << k) {
+				/* Mask bits past pattern_len must not index the
+				 * pattern buffer (up to 7-byte OOB read). */
+				if ((j * 8 + k) >= (int)pat->pattern_len)
+					break;
 				moal_memcpy_ext(priv->phandle,
 						byte_seq + valid_byte_cnt,
 						&pat->pattern[j * 8 + k], 1, 1);
@@ -9014,6 +9118,8 @@ int woal_cfg80211_suspend(struct wiphy *wiphy, struct cfg80211_wowlan *wow)
 	mef_entry->action = MEF_ACTION_ALLOW_AND_WAKEUP_HOST;
 
 	for (i = 0; i < wow->n_patterns; i++) {
+		if (filt_num >= MAX_NUM_FILTERS)
+			break;
 		memset(byte_seq, 0, sizeof(byte_seq));
 		if (!is_wowlan_pattern_supported(priv, &wow->patterns[i],
 						 byte_seq)) {
@@ -9066,7 +9172,7 @@ int woal_cfg80211_suspend(struct wiphy *wiphy, struct cfg80211_wowlan *wow)
 #endif
 	}
 
-	if (wow->magic_pkt) {
+	if (wow->magic_pkt && (filt_num < (MAX_NUM_FILTERS - 1))) {
 		mef_cfg.criteria |= CRITERIA_UNICAST | CRITERIA_BROADCAST |
 				    CRITERIA_MULTICAST;
 		mef_entry->filter_item[filt_num].fill_flag =
@@ -9616,6 +9722,10 @@ static int woal_construct_tdls_data_frame(moal_private *priv, const t_u8 *peer,
 	mlan_fw_info fw_info;
 	t_u16 setup_flag = 0;
 	t_u16 confirm_flag = 0;
+	/* Byte counts of the optional TDLS elements, computed once so the
+	 * tailroom check below compares plain variables. */
+	t_u32 supp_chan_len = 0;
+	t_u32 reg_class_len = 0;
 
 	ENTER();
 
@@ -9735,7 +9845,10 @@ static int woal_construct_tdls_data_frame(moal_private *priv, const t_u8 *peer,
 	if (action_code == WLAN_TDLS_SETUP_REQUEST ||
 	    action_code == WLAN_TDLS_SETUP_RESPONSE) {
 		/* supported chanel ie*/
-		if (tdls_ies->supp_chan[0] == SUPPORTED_CHANNELS) {
+		supp_chan_len = (t_u32)sizeof(IEEEtypes_Header_t) +
+				tdls_ies->supp_chan[1];
+		if (tdls_ies->supp_chan[0] == SUPPORTED_CHANNELS &&
+		    skb_tailroom(skb) >= (int)supp_chan_len) {
 			pSupp_chan = (void *)skb_put(
 				skb, sizeof(IEEEtypes_Header_t) +
 					     tdls_ies->supp_chan[1]);
@@ -9750,7 +9863,10 @@ static int woal_construct_tdls_data_frame(moal_private *priv, const t_u8 *peer,
 						tdls_ies->supp_chan[1]);
 		}
 		/* supported regulatory class ie*/
-		if (tdls_ies->regulatory_class[0] == REGULATORY_CLASS) {
+		reg_class_len = (t_u32)sizeof(IEEEtypes_Header_t) +
+				tdls_ies->regulatory_class[1];
+		if (tdls_ies->regulatory_class[0] == REGULATORY_CLASS &&
+		    skb_tailroom(skb) >= (int)reg_class_len) {
 			pRegulatory_class = (void *)skb_put(
 				skb, sizeof(IEEEtypes_Header_t) +
 					     tdls_ies->regulatory_class[1]);
@@ -10861,6 +10977,15 @@ static int woal_cfg80211_add_station(struct wiphy *wiphy,
 		sta_node->aid = params->aid;
 		sta_node->is_valid = MFALSE;
 		/** AID should start from 1 to MAX_STA_COUNT */
+		/* The identifier is used as the slot index less one, so a zero
+		 * identifier would select the entry before the array.
+		 */
+		if (params->aid == 0) {
+			PRINTM(MERROR, "add_station: AID 0 is not valid\n");
+			kfree(sta_node);
+			LEAVE();
+			return -EINVAL;
+		}
 		priv->vlan_sta_list[(params->aid - 1) % MAX_STA_COUNT] =
 			sta_node;
 		ret = woal_cfg80211_uap_add_station(wiphy, dev, mac, params);
@@ -11181,6 +11306,8 @@ static int woal_update_okc_roaming_ie(moal_private *priv,
 	t_u8 *okc_ie_pos;
 	t_u8 id, ie_len;
 	int left_len;
+	t_u32 okc_buf_size;
+	size_t okc_need;
 
 	ENTER();
 
@@ -11196,17 +11323,34 @@ static int woal_update_okc_roaming_ie(moal_private *priv,
 		goto done;
 	}
 
-	if (!priv->okc_roaming_ie) {
-		t_u32 okc_ie_len =
-			MIN(UINT_MAX, sme->ie_len + sizeof(t_u16) + PMKID_LEN);
+	/* ie_len is size_t, so clamp to UINT_MAX before storing into the
+	 * 32-bit okc_buf_size to avoid a truncated, too-small allocation.
+	 */
+	okc_need = sme->ie_len + sizeof(t_u16) + PMKID_LEN;
+	okc_buf_size = (okc_need > UINT_MAX) ? UINT_MAX : (t_u32)okc_need;
 
+	/* The buffer is kept until disconnect while the element set is taken
+	 * fresh on every roam, so a later roam carrying more elements than the
+	 * first one needs a larger buffer than is already held. Grow it when
+	 * that happens rather than writing the new size into the old
+	 * allocation.
+	 */
+	if (priv->okc_roaming_ie && priv->okc_roaming_ie_size < okc_buf_size) {
+		kfree(priv->okc_roaming_ie);
+		priv->okc_roaming_ie = NULL;
+		priv->okc_roaming_ie_size = 0;
+		priv->okc_ie_len = 0;
+	}
+
+	if (!priv->okc_roaming_ie) {
 		/** Alloc new buffer for okc roaming ie */
-		priv->okc_roaming_ie = kzalloc(okc_ie_len, GFP_KERNEL);
+		priv->okc_roaming_ie = kzalloc(okc_buf_size, GFP_KERNEL);
 		if (!priv->okc_roaming_ie) {
 			PRINTM(MERROR, "Fail to allocate assoc req ie\n");
 			ret = MLAN_STATUS_FAILURE;
 			goto done;
 		}
+		priv->okc_roaming_ie_size = okc_buf_size;
 	}
 
 	/* Build OKC RSN IE with PMKID list
@@ -11276,8 +11420,37 @@ static int woal_update_okc_roaming_ie(moal_private *priv,
 				PMKID_COUNT_OFFSET(pairwise_count + akm_count);
 			sme_ptr = (const t_u8 *)(sme_pos + rsn_offset);
 
+			/* PMKID_COUNT_OFFSET assumes a 2-byte RSN Capabilities
+			 * field beyond the AKM list. Reject unless that field
+			 * is actually present within this element, otherwise
+			 * rsn_offset reads/copies past the RSN IE (and past the
+			 * output buffer once the u16 + PMKID are appended).
+			 */
+			if (rsn_offset + 2 > ie_len + 2) {
+				PRINTM(MERROR,
+				       "RSN IE too short for RSN Cap, rsn_offset=%d ie_len=%d\n",
+				       rsn_offset, ie_len);
+				ret = MLAN_STATUS_FAILURE;
+				goto done;
+			}
+			/* Ensure the RSN prefix plus the inserted PMKID entry
+			 * fits within the allocated okc buffer.
+			 */
+			// coverity[misra_c_2012_rule_10_8_violation:SUPPRESS]
+			if ((t_u32)(okc_ie_pos - priv->okc_roaming_ie) +
+				    rsn_offset + sizeof(t_u16) + PMKID_LEN >
+			    okc_buf_size) {
+				PRINTM(MERROR,
+				       "OKC IE buffer overflow, rsn_offset=%d\n",
+				       rsn_offset);
+				ret = MLAN_STATUS_FAILURE;
+				goto done;
+			}
+
 			moal_memcpy_ext(priv->phandle, okc_ie_pos, sme_pos,
-					rsn_offset, rsn_offset);
+					rsn_offset,
+					okc_buf_size - (okc_ie_pos -
+							priv->okc_roaming_ie));
 			rsn_ie_len = okc_ie_pos + 1;
 			okc_ie_pos += rsn_offset;
 			*(t_u16 *)okc_ie_pos = 1;
@@ -11297,23 +11470,40 @@ static int woal_update_okc_roaming_ie(moal_private *priv,
 				rsn_offset += (sizeof(t_u16) +
 					       PMKID_LEN * pmkid_count);
 				if ((ie_len + 2) > rsn_offset) {
+					t_u32 okc_used = okc_ie_pos -
+							 priv->okc_roaming_ie;
+					t_u32 tail_len =
+						(ie_len + 2 - rsn_offset);
+
 					sme_ptr += (sizeof(t_u16) +
 						    PMKID_LEN * pmkid_count);
+					/* Do not write past the okc buffer */
+					if (okc_used + tail_len > okc_buf_size)
+						tail_len =
+							okc_buf_size - okc_used;
 					moal_memcpy_ext(
 						priv->phandle, okc_ie_pos,
-						sme_ptr,
-						(ie_len + 2 - rsn_offset),
-						(ie_len + 2 - rsn_offset));
-					okc_ie_pos += (ie_len + 2 - rsn_offset);
-					priv->okc_ie_len +=
-						(ie_len + 2 - rsn_offset);
-					*rsn_ie_len +=
-						(ie_len + 2 - rsn_offset);
+						sme_ptr, tail_len,
+						okc_buf_size - okc_used);
+					okc_ie_pos += tail_len;
+					priv->okc_ie_len += tail_len;
+					*rsn_ie_len += tail_len;
 				}
 			}
 		} else {
+			t_u32 okc_used = okc_ie_pos - priv->okc_roaming_ie;
+
+			/* Never copy past the end of the okc buffer */
+			// coverity[misra_c_2012_rule_10_8_violation:SUPPRESS]
+			if (okc_used + (t_u32)(ie_len + 2) > okc_buf_size) {
+				PRINTM(MERROR,
+				       "OKC IE buffer overflow copying IE id=%d len=%d\n",
+				       id, ie_len);
+				ret = MLAN_STATUS_FAILURE;
+				goto done;
+			}
 			moal_memcpy_ext(priv->phandle, okc_ie_pos, sme_pos,
-					ie_len + 2, ie_len + 2);
+					ie_len + 2, okc_buf_size - okc_used);
 			okc_ie_pos += ie_len + 2;
 			priv->okc_ie_len += ie_len + 2;
 		}
@@ -11327,6 +11517,7 @@ done:
 		if (priv->okc_roaming_ie) {
 			kfree(priv->okc_roaming_ie);
 			priv->okc_roaming_ie = NULL;
+			priv->okc_roaming_ie_size = 0;
 			priv->okc_ie_len = 0;
 		}
 	}
@@ -11911,7 +12102,7 @@ done:
  */
 static int woal_cfg80211_probe_client(struct wiphy *wiphy,
 				      struct net_device *dev, const u8 *peer,
-#if CFG80211_VERSION_CODE >= KERNEL_VERSION(7, 2, 0)
+#if CFG80211_VERSION_CODE >= KERNEL_VERSION(7, 3, 0)
 				      u64 cookie)
 #else
 				      u64 *cookie)
@@ -12628,7 +12819,9 @@ mlan_status woal_register_cfg80211(moal_private *priv)
 		woal_cfg80211_ops.disconnect = NULL;
 		woal_cfg80211_ops.connect = NULL;
 #ifdef UAP_SUPPORT
-#if CFG80211_VERSION_CODE >= KERNEL_VERSION(7, 3, 0)
+#if (defined(ANDROID_SDK_VERSION) &&                                           \
+     CFG80211_VERSION_CODE >= KERNEL_VERSION(6, 18, 24)) ||                    \
+	(CFG80211_VERSION_CODE >= KERNEL_VERSION(7, 3, 0))
 		woal_cfg80211_ops.probe_peer = woal_cfg80211_probe_client;
 #else
 		woal_cfg80211_ops.probe_client = woal_cfg80211_probe_client;
@@ -13221,6 +13414,7 @@ done:
 }
 #endif /* KERNEL_VERSION(3, 8, 0) */
 
+#if CFG80211_VERSION_CODE >= KERNEL_VERSION(5, 8, 0)
 /**
  *  @brief This function downloads the STA 6E PSD table based on
  *		   ex-AP operation mode
@@ -13235,10 +13429,11 @@ void woal_dnld_sta_6e_psd_table(moal_private *priv, t_u8 *resp_buf,
 				chan_band_reginfo_t *psta_reg_info)
 {
 	const IEEEtypes_HeOp_t *heoper_ie = NULL;
+	const IEEEtypes_He6GOpInfo_t *he6gop_ie = NULL;
 	t_u8 *ie_buffer = NULL;
 	mode_psd_t *mode_psd_6G = NULL;
 	t_u8 country_code[COUNTRY_CODE_LEN];
-	t_u8 reg_info = 0;
+	t_u8 reg_info = 0, chan_6g = 0;
 	char tmp[64];
 	ENTER();
 	/* Set the Country Code */
@@ -13266,14 +13461,22 @@ void woal_dnld_sta_6e_psd_table(moal_private *priv, t_u8 *resp_buf,
 						  ASSOC_RESP_FIXED_SIZE)),
 					HE_OPERATION);
 		if (heoper_ie)
-			DBG_HEXDUMP(MCMD_D, "HE Oper", (const t_u8 *)heoper_ie,
-				    14);
+			DBG_HEXDUMP(MCMD_D, "==== HE Oper ====",
+				    (const t_u8 *)heoper_ie,
+				    woal_calculate_he_oper_size(
+					    (const t_u8 *)heoper_ie));
 
-		/* Download the correct PSD table based on AP mode */
-		if (heoper_ie && heoper_ie->he_op_param.he_6g_op_info_present) {
-			reg_info =
-				(heoper_ie->option[1] & HE_OPER_CTRL_MASK) >> 3;
-			PRINTM(MCMND, "===== 6E Reg Mode: %x =====", reg_info);
+		/* Extract the 6E reg mode and primary channel for the Assoc BSS
+		 */
+		he6gop_ie = woal_extract_he_6ghz_oper_ie(heoper_ie);
+		if (he6gop_ie) {
+			/* regulatory_info is already a 3-bit bitfield in
+			 * IEEEtypes_6G_control_t; no further mask/shift needed
+			 */
+			reg_info = he6gop_ie->control.regulatory_info;
+			chan_6g = he6gop_ie->primary_channel;
+			PRINTM(MCMND, "===== 6E Reg Mode: %x %d =====\n",
+			       reg_info, chan_6g);
 		}
 	}
 
@@ -13539,3 +13742,4 @@ done:
 	LEAVE();
 	return status;
 }
+#endif
