@@ -10,5 +10,5 @@
     -   wpa\_supplicant \(version 2.11\)
     -   hostapd \(version 2.11\)
 
-**Parent topic:**[PCIe-UART AW693](../topics/pcie_uart_aw693.md)
+**Parent topic:**[ PCIe-UART AW693/IW693/IW623](../topics/pcie_uart_aw693.md)
 

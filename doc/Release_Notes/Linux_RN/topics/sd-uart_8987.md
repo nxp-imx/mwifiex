@@ -4,9 +4,9 @@
 
 ## Package information
 
-- BSP version: Linux 6.18.37_2.1.0
+- BSP version: Linux 6.18.54_2.2.0
 - Wi-Fi and Bluetooth/Bluetooth LE Firmware version 16.92.21.p156.4
-- Driver version: MM6X16552.p22-GPL
+- Driver version: MM6X16585.p2-GPL
 
 ## Version information
 
@@ -16,16 +16,16 @@
     - 92 - Feature pack
     - 21 - Release version
     - p156.4 - Patch number
-- Driver Version: MM6X16552.p22-GPL
+- Driver Version: MM6X16585.p2-GPL
     - 6X - Linux 6.x Kernel
-    - 16552 - Release version
-    - p22 - Patch number
+    - 16585 - Release version
+    - p2 - Patch number
     - GPL - General Public License v2
 
 ## Host platform
 
 - MCIMX8M-EVK platform running Linux
-- Supported Linux kernel versions: From 2.6.32 to 7.1
+- Supported Linux kernel versions: From 2.6.32 to 7.3.0
 - Interface used
     - Wi-Fi over SDIO \(SDIO 3.0 support, Clock speed: 200 MHz\)
     - Bluetooth/Bluetooth LE over UART

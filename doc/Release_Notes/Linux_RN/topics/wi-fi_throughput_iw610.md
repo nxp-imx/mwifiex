@@ -55,45 +55,45 @@ STA Mode Throughput - BGN Mode|2.4 GHz Band|20 MHz (HT)
 |Protocol|TCP \(Mbit/s\)|TCP \(Mbit/s\) |UDP \(Mbit/s\)|UDP \(Mbit/s\)|
 |--------|--------------|---------------|--------------|--------------|
 |Direction|TX|RX|TX|RX|
-|Open Security|56|59|63|59|
-|WPA2-AES|55|60|63|62|
-|WPA3-SAE|55|60|63|62|
+|Open Security|57|60|63|63|
+|WPA2-AES|56|59|63|62|
+|WPA3-SAE|56|59|63|62|
 
 STA Mode Throughput - AN Mode|5 GHz Band|20 MHz (HT)
 
 |Protocol|TCP \(Mbit/s\)|TCP \(Mbit/s\) |UDP \(Mbit/s\)|UDP \(Mbit/s\)|
 |--------|--------------|---------------|--------------|--------------|
 |Direction|TX|RX|TX|RX|
-|Open Security|56|63|65|66|
-|WPA2-AES|56|62|65|65|
-|WPA3-SAE|57|62|65|65|
+|Open Security|56|62|65|65|
+|WPA2-AES|55|62|65|65|
+|WPA3-SAE|55|62|65|65|
 
 STA Mode Throughput - AC Mode|5 GHz Band|20 MHz (VHT)
 
 |Protocol|TCP \(Mbit/s\)|TCP \(Mbit/s\) |UDP \(Mbit/s\)|UDP \(Mbit/s\)|
 |--------|--------------|---------------|--------------|--------------|
 |Direction|TX|RX|TX|RX|
-|Open Security|73|75|78|75|
-|WPA2-AES|72|73|78|76|
-|WPA3-SAE|72|73|78|77|
+|Open Security|73|75|78|78|
+|WPA2-AES|72|75|78|78|
+|WPA3-SAE|72|74|78|78|
 
 STA Mode Throughput - AX Mode|2.5 GHz Band|20 MHz (HE)
 
 |Protocol|TCP \(Mbit/s\)|TCP \(Mbit/s\) |UDP \(Mbit/s\)|UDP \(Mbit/s\)|
 |--------|--------------|---------------|--------------|--------------|
 |Direction|TX|RX|TX|RX|
-|Open Security|88|97|100|100|
-|WPA2-AES|87|96|99|100|
-|WPA3-SAE|88|96|100|100|
+|Open Security|89|96|100|100|
+|WPA2-AES|88|96|100|99|
+|WPA3-SAE|88|95|100|99|
 
 STA Mode Throughput - AX Mode|5 GHz Band|20 MHz (HE)
 
 |Protocol|TCP \(Mbit/s\)|TCP \(Mbit/s\) |UDP \(Mbit/s\)|UDP \(Mbit/s\)|
 |--------|--------------|---------------|--------------|--------------|
 |Direction|TX|RX|TX|RX|
-|Open Security|92|99|103|104|
-|WPA2-AES|91|99|103|103|
-|WPA3-SAE|91|99|103|103|
+|Open Security|91|99|103|103|
+|WPA2-AES|90|99|103|103|
+|WPA3-SAE|90|98|103|102|
 
 <a name="p2pgo-throughput"></a>
 ## P2P-GO throughput
@@ -103,28 +103,28 @@ P2P - GO Mode Throughput - BGN Mode|2.4 GHz Band|20 MHz
 |Protocol|TCP \(Mbit/s\)|TCP \(Mbit/s\) |UDP \(Mbit/s\)|UDP \(Mbit/s\)|
 |--------|--------------|---------------|--------------|--------------|
 |Direction|TX|RX|TX|RX|
-|WPA2-AES|61|58|63|63|
+|WPA2-AES|62|57|65|62|
 
 P2P - GO Mode Throughput - BGN Mode|5 GHz Band|20 MHz
 
 |Protocol|TCP \(Mbit/s\)|TCP \(Mbit/s\) |UDP \(Mbit/s\)|UDP \(Mbit/s\)|
 |--------|--------------|---------------|--------------|--------------|
 |Direction|TX|RX|TX|RX|
-|WPA2-AES|63|57|65|63|
+|WPA2-AES|63|61|65|65|
 
 P2P - GO Mode Throughput - HE Mode|2.4 GHz Band|20 MHz
 
 |Protocol|TCP \(Mbit/s\)|TCP \(Mbit/s\) |UDP \(Mbit/s\)|UDP \(Mbit/s\)|
 |--------|--------------|---------------|--------------|--------------|
 |Direction|TX|RX|TX|RX|
-|WPA2-AES|96|93|100|98|
+|WPA2-AES|96|93|101|99|
 
 P2P - GO Mode Throughput - HE Mode|5 GHz Band|20 MHz
 
 |Protocol|TCP \(Mbit/s\)|TCP \(Mbit/s\) |UDP \(Mbit/s\)|UDP \(Mbit/s\)|
 |--------|--------------|---------------|--------------|--------------|
 |Direction|TX|RX|TX|RX|
-|WPA2-AES|97|94|102|99|
+|WPA2-AES|94|99|101|103|
 
 <a name="p2pgc-throughput"></a>
 ## P2P-GC throughput
@@ -134,28 +134,28 @@ P2P - GC Mode Throughput - BGN Mode|2.4 GHz Band|20 MHz
 |Protocol|TCP \(Mbit/s\)|TCP \(Mbit/s\) |UDP \(Mbit/s\)|UDP \(Mbit/s\)|
 |--------|--------------|---------------|--------------|--------------|
 |Direction|TX|RX|TX|RX|
-|WPA2-AES|60|56|63|61|
+|WPA2-AES|62|58|65|61|
 
 P2P - GC Mode Throughput - BGN Mode|5 GHz Band|20 MHz
 
 |Protocol|TCP \(Mbit/s\)|TCP \(Mbit/s\) |UDP \(Mbit/s\)|UDP \(Mbit/s\)|
 |--------|--------------|---------------|--------------|--------------|
 |Direction|TX|RX|TX|RX|
-|WPA2-AES|63|59|65|63|
+|WPA2-AES|63|61|65|65|
 
 P2P - GC Mode Throughput - HE Mode|2.4 GHz Band|20 MHz
 
 |Protocol|TCP \(Mbit/s\)|TCP \(Mbit/s\) |UDP \(Mbit/s\)|UDP \(Mbit/s\)|
 |--------|--------------|---------------|--------------|--------------|
 |Direction|TX|RX|TX|RX|
-|WPA2-AES|98|93|101|100|
+|WPA2-AES|99|97|103|100|
 
 P2P - GC Mode Throughput - HE Mode|5 GHz Band|20 MHz
 
 |Protocol|TCP \(Mbit/s\)|TCP \(Mbit/s\) |UDP \(Mbit/s\)|UDP \(Mbit/s\)|
 |--------|--------------|---------------|--------------|--------------|
 |Direction|TX|RX|TX|RX|
-|WPA2-AES|98|93|103|100|
+|WPA2-AES|100|100|103|103|
 
 <a name="mobile-ap-throughput"></a>
 ## Mobile AP throughput
@@ -167,45 +167,45 @@ Mobile AP Mode Throughput - BGN Mode|2.4 GHz Band|20 MHz
 |Protocol|TCP \(Mbit/s\)|TCP \(Mbit/s\) |UDP \(Mbit/s\)|UDP \(Mbit/s\)|
 |--------|--------------|---------------|--------------|--------------|
 |Direction|TX|RX|TX|RX|
-|Open Security|58|59|63|62|
-|WPA2-AES|53|59|63|61|
-|WPA3-SAE|54|59|63|60|
+|Open Security|59|59|61|61|
+|WPA2-AES|56|56|61|59|
+|WPA3-SAE|56|56|61|61|
 
 Mobile AP Mode Throughput - AN Mode|5 GHz Band|20 MHz
 
 |Protocol|TCP \(Mbit/s\)|TCP \(Mbit/s\) |UDP \(Mbit/s\)|UDP \(Mbit/s\)|
 |--------|--------------|---------------|--------------|--------------|
 |Direction|TX|RX|TX|RX|
-|Open Security|59|63|65|66|
-|WPA2-AES|55|62|65|65|
-|WPA3-SAE|55|62|65|65|
+|Open Security|60|62|62|65|
+|WPA2-AES|57|60|62|65|
+|WPA3-SAE|57|60|62|65|
 
 Mobile AP Mode Throughput - AC Mode|5 GHz Band|20 MHz
 
 |Protocol|TCP \(Mbit/s\)|TCP \(Mbit/s\) |UDP \(Mbit/s\)|UDP \(Mbit/s\)|
 |--------|--------------|---------------|--------------|--------------|
 |Direction|TX|RX|TX|RX|
-|Open Security|70|75|77|73|
-|WPA2-AES|70|75|77|73|
-|WPA3-SAE|70|75|77|73|
+|Open Security|72|75|74|78|
+|WPA2-AES|69|72|74|75|
+|WPA3-SAE|69|72|74|75|
 
 Mobile AP Mode Throughput - AX Mode|2.4 GHz Band|20 MHz
 
 |Protocol|TCP \(Mbit/s\)|TCP \(Mbit/s\) |UDP \(Mbit/s\)|UDP \(Mbit/s\)|
 |--------|--------------|---------------|--------------|--------------|
 |Direction|TX|RX|TX|RX|
-|Open Security|85|95|99|100|
-|WPA2-AES|84|95|99|98|
-|WPA3-SAE|85|95|99|99|
+|Open Security|94|95|97|99|
+|WPA2-AES|91|95|97|98|
+|WPA3-SAE|91|94|97|98|
 
 Mobile AP Mode Throughput - AX Mode|5 GHz Band|20 MHz
 
 |Protocol|TCP \(Mbit/s\)|TCP \(Mbit/s\) |UDP \(Mbit/s\)|UDP \(Mbit/s\)|
 |--------|--------------|---------------|--------------|--------------|
 |Direction|TX|RX|TX|RX|
-|Open Security|88|98|100|104|
-|WPA2-AES|89|99|102|103|
-|WPA3-SAE|88|99|102|102|
+|Open Security|97|99|99|103|
+|WPA2-AES|94|99|99|103|
+|WPA3-SAE|94|99|99|103|
 
 <a name="openthread-throughput-test"></a>
 ## OpenThread throughput test

@@ -147,3 +147,16 @@
 **ZIgbee**
 - Added a workaround for an assert in zdo_secur.c during network join, preventing the crash and allowing devices to join successfully.
 - Added BRF support to enable or disable 15.4 channel-26 transmit power clamping
+
+## Firmware version 18.99.8.p136 to 18.99.8.p145
+
+**Wi-Fi**
+- Fixed incorrect antenna stream feature on USB IW610.
+- Fixed a heap overflow in non-transmitted BSS descriptor update.
+- Fixed an out-of-bounds heap read in non-transmitted BSS descriptor update by adding the missing IE length bounds check before consuming each IE.
+- Fixed a possible out-of-bounds read in wlan_gen_new_ie by adding IE bounds checks and validating the length of EXTENSION IEs.
+- Fixed a heap overflow in non-transmitted BSS descriptor update by capping the supported-rates IE length.
+- Fixed a bounds-check bypass in wlan_gen_non_trans_bssid_profile by removing the 8-bit truncation of the IE length comparison.
+- Fixed a possible out-of-bounds write when copying non-transmitted BSS extended supported rates by passing the correct remaining destination size.
+- Fixed a possible kernel stack overflow from a malformed OBSS Scan Parameters IE by validating the IE length before copying.
+- Fixed incorrect power table on IW610 by filling the OTP region code from the country code when the region info TLV carries only a country code.

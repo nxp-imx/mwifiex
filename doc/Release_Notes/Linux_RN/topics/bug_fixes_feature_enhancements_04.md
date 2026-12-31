@@ -354,3 +354,19 @@ Crash occurs during execution of Bluetooth Classic TX/RX test.
 **Zigbee**
 - Added a workaround for an assert in zdo_secur.c seen during network join, preventing the crash and allowing joining to complete.
 - Fixed zb_mux keeping high CPU load after the application terminated; CPU usage now returns to normal once the ZigBee stack stops
+
+## Firmware version 18.99.8.p136 to 18.99.8.p145
+
+**Wi-Fi**
+- Fixed stale data at the end of host-injected QoS Data frames.
+- Fixed firmware hang and command timeouts during scan channel switch.
+- Fixed command timeout during Wi-Fi streaming via phone.
+- Fixed missing self-managed regulatory table after radio remove/re-insert by not downloading the 0x242 channel-attribute set command when force_reg is set, so OTP channel info is preserved.
+- Fixed antenna diversity failure.
+
+**Bluetooth**
+- Fixed an issue where audio cuts and distortion occurred during A2DP bridge streaming (phone to headset) when a BLE scan was running at the same time.
+- Fixed an issue where Wi-Fi throughput dropped significantly when a 2.4 GHz SoftAP ran concurrently with A2DP streaming.
+- Fixed a regression where the BT Classic host wake-up (wake on connection or page scan) did not work over the UART interface.
+- Fixed an issue where the controller stopped sending HCI LE Extended Advertising Report events to the host during continuous BLE extended scanning.
+- Fixed an issue where the BLE controller stopped sending advertising reports during continuous passive scanning.

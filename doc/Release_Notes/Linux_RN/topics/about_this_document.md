@@ -4,7 +4,7 @@
 
 This document includes information about the supported features, driver and firmware release versions, fixed/known issues, and the performance of the Wi-Fi, Bluetooth and coexistence.
 
-The release has been tested for the wireless products listed below with Linux BSP version v.6.18.37_2.1.0.
+The release has been tested for the wireless products listed below with Linux BSP version v.6.18.54_2.2.0.
 
 ## Supported products
 
@@ -14,9 +14,6 @@ The release has been tested for the wireless products listed below with Linux BS
 88W9098
 -   PCIE-Wi-Fi-UART-BT-FP92-88W9098
 -   SD-Wi-Fi-UART-BT-FP92-88W9098
-
-IW416
--   SD-Wi-Fi-UART-BT-FP92-IW416
 
 IW611
 -   SD-Wi-Fi-UART-BT-FP99-IW611
@@ -36,4 +33,4 @@ IW623
 
 **Notes**:
 - Support for the 88W8997 has been deprecated starting from Linux BSP version v6.18.2_1.0.0
-- IW416 support will be discontinued in future releases. This release (v6.18.2_1.0.0) is the final release with IW416 support.
+- Support for the IW416 has been deprecated starting from Linux BSP version v6.18.54_2.2.0.

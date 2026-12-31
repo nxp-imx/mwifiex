@@ -1,31 +1,31 @@
 [Link to index page](../index.md)
 
-# PCIe-UART AW693
+#  PCIe-UART AW693/IW693/IW623
 
 ## Package information
 
-- BSP version: Linux 6.18.37_2.1.0
-- Wi-Fi and Bluetooth/Bluetooth LE Firmware version 18.99.7.p308
-- Driver version: MM6X18552.p22-GPL
+- BSP version: Linux 6.18.54_2.2.0
+- Wi-Fi and Bluetooth/Bluetooth LE Firmware version 18.99.7.p346
+- Driver version: MM6X18585.p2-GPL
 
 ## Version information
 
 - Wireless SoC: AW693
-- Wi-Fi and Bluetooth/Bluetooth LE Firmware version 18.99.7.p308
+- Wi-Fi and Bluetooth/Bluetooth LE Firmware version 18.99.7.p346
     - 18 - Major revision
     - 99 - Feature pack
     - 7 - Release version
-    - p308 - Patch number
-- Driver Version: MM6X18552.p22-GPL
+    - p346 - Patch number
+- Driver Version: MM6X18585.p2-GPL
     - 6X - Linux 6.x Kernel
-    - 18552 - Release version
-    - p22 - Patch number
+    - 18585 - Release version
+    - p2 - Patch number
     - GPL - General Public License V2
 
 ## Host platform
 
 - i.MX95 platform running Linux
-- Supported Linux kernel versions: From 2.6.32 to 7.1
+- Supported Linux kernel versions: From 2.6.32 to 7.3.0
 - Supported Android Version: up to Android 16
 - Interface used
     - Wi-Fi over PCIe Interface

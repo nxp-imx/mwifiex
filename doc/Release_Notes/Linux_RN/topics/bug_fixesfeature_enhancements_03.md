@@ -185,3 +185,15 @@ None.
 - Fixed an issue where the STA sent unencrypted ping (data) frames during roaming.
 - Fixed a firmware crash observed during stress testing when running network monitor (netmon) concurrently on multiple interfaces.
 - Fixed internal power-state flags on sleep-confirm timeout so the device reliably transitions back to full-power mode.
+
+# Firmware version 17.92.1.p149.159 to 17.92.1.p149.168
+
+**Wi-Fi**
+- Fixed command timeout (0xa4 not reaching firmware) caused by ADMA getting stuck.
+- Fixed incorrect Region in link statistics after a country code change by reporting the country code actually set in the driver.
+- Fixed scancfg parameters being reset after disconnection from the external AP by keeping user-configured scan settings when the system interface is disconnected.
+- Fixed custom scancfg partially reverting to firmware defaults after disconnect.
+
+**Bluetooth**
+- Reduced Bluetooth initialization time on the 88W9098. Firmware start-up after download is shorter, and the first HCI Reset command now responds faster.
+- Fixed an issue where LE Extended Advertising and LE Periodic Advertising were disabled after an HCI Reset in FP92. Both features now stay enabled after reset.

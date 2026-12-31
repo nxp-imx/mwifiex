@@ -7,7 +7,6 @@
 |i.MX 93|—|—|NXP IW612 \(Murata BES5PL2EL\)|
 |i.MX91|—|—|NXP IW610 \(Murata LBES5PL2LL\)|
 |8 QM/QXP/DX/DXL|—|NXP 88W9098 \(Murata LBEE5ZZ1XL<sup>1</sup>\)|—|
-|8 ULP|—|—|NXP IW416 \(Murata LBEE5CJ1XK<sup>1</sup>\)|
 |8M Nano|NXP 88W8987 \(AzureWave AW-CM358 SM/MA<sup>1</sup>\)|—|NXP 88W8987 \(Murata M.2 LBEE5QD1ZM\)|
 |8M Mini|NXP 88W8987 \(AzureWave AW-CM358 SM/MA<sup>1</sup>\)|—|NXP 88W8987 \(Murata M.2 LBEE5QD1ZM\)|
 |8M Plus|—|NXP 88Q9098 \(Murata LBEE6ZZ-1TA<sup>1</sup>\)|NXP 88Q9098 \(Murata LBEE5ZZ1XL<sup>1</sup>\)|

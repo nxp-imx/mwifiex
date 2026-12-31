@@ -100,3 +100,24 @@
 **Coex**
 - WLAN RX throughput optimization when doing Paging/Inq parallelly with other BT profile active.
 - Wifi Throughput optimization in low Wi-Fi and BT antenna isolation (~15db).
+
+## Firmware version 18.99.7.p308 to 18.99.7.p346
+
+**WI-Fi**
+**WI-Fi**
+- Ping packet loss observed during communication with Cisco Meraki AP
+- Wi-Fi Firmware self-TX nanosecond timestamp on a different time base than RX
+- FW crash during long duration of Rx traffic run from P2P GC to P2P GO
+- Command timeout during Wi-Fi and BT on/off stress test
+- Issues with BTM cross-band eCSA with MBSS configuration when STA performs connect/disconnect.
+
+**Bluetooth**
+- Link disconnected with 'Connection Rejected Due To Security Reasons' when 1st link has eSCO and Role Switch is performed multiple times on 2nd ACL link. 
+- No response from Controller for HCI_Remote_Name_Request command from host
+- FW Crash observed in stress test after eSCO connection complete event 
+- HCI_Encryption_Change returns Insufficient Security (0x2F) when connecting to iPhone 17
+- BLE link disconnection due to MIC error 
+- Invalid ACL handle for HCI_Read_Clock_Offset_Complete event from controller 
+
+**Coexistance**
+- BT FW download sometimes fails during stress test when wlan is loaded first
